@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "visutwin-viz",
+  "version-string": "0.1.0",
+  "description": "Scientific visualization pipeline for VisuTwin, built on visutwin-canvas",
+  "license": "Apache-2.0",
+  "builtin-baseline": "1e199d32ad53aab1defda61ce41c380302e3f95c",
+  "dependencies": [
+    {
+      "name": "spdlog",
+      "version>=": "1.17.0",
+      "default-features": false,
+      "features": [ "tz-offset" ]
+    },
+    { "name": "sdl3",           "version>=": "3.4.0" },
+    { "name": "tinyobjloader" },
+    { "name": "tinygltf" },
+    { "name": "draco" },
+    { "name": "assimp" },
+    { "name": "boost-core" },
+    {
+      "name": "imgui",
+      "default-features": false,
+      "features": [ "docking-experimental", "metal-binding", "sdl3-binding" ]
+    },
+    { "name": "implot" }
+  ]
+}
