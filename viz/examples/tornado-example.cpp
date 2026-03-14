@@ -51,12 +51,12 @@ SDL_Renderer* renderer;
 
 using namespace visutwin::canvas;
 
-const std::string rootPath = "/Users/arnis/dev/visutwin/visutwin-engine";
+const std::string rootPath = "/Users/arnis/dev/visutwin/visutwin-canvas";
 
 const auto helipad = std::make_unique<Asset>(
     "helipad-env-atlas",
     AssetType::TEXTURE,
-    rootPath + "/static/assets/cubemaps/helipad-env-atlas.png",
+    rootPath + "/assets/cubemaps/helipad-env-atlas.png",
     AssetData{
         .type = TextureType::TEXTURETYPE_RGBP,
         .mipmaps = false

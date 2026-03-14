@@ -12,6 +12,8 @@ cmake-build-release
 *.launch
 .settings/
 *.sublime-workspace
+/.cache
+/.claude
 
 # IDE - VSCode
 .vscode/*

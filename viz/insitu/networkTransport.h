@@ -169,10 +169,12 @@ namespace vis
 
     // ── NetworkServerTransport ───────────────────────────────────────
 
-    /// Server-side TCP transport.  Listens for one client connection.
+    /// Server-side TCP transport.  Listens for client connections.
     ///
     /// Designed for the visualization side: starts a server, waits for
-    /// the simulation to connect, then exchanges data.
+    /// the simulation to connect, then exchanges data.  Supports
+    /// reconnection: after the client disconnects, call waitForReconnect()
+    /// to accept a new client on the same listen socket.
     class NetworkServerTransport final : public Transport
     {
     public:
@@ -215,20 +217,27 @@ namespace vis
                 return false;
             }
 
-            // Accept (blocking)
-            struct sockaddr_in clientAddr{};
-            socklen_t clientLen = sizeof(clientAddr);
-            clientFd_ = ::accept(listenFd_,
-                                 reinterpret_cast<struct sockaddr*>(&clientAddr),
-                                 &clientLen);
-            if (clientFd_ < 0) {
+            if (!acceptClient()) {
                 ::close(listenFd_); listenFd_ = -1;
                 return false;
             }
 
-            if (config_.nodelay) {
-                detail::setNoDelay(clientFd_, true);
-            }
+            isOpen_ = true;
+            return true;
+        }
+
+        /// Close the current client and wait for a new connection on the
+        /// same listen socket.  BLOCKS until a new client connects.
+        /// Returns false if the listen socket is gone.
+        bool waitForReconnect()
+        {
+            // Close only the client, keep the listen socket
+            if (clientFd_ >= 0) { ::close(clientFd_); clientFd_ = -1; }
+            isOpen_ = false;
+
+            if (listenFd_ < 0) return false;
+
+            if (!acceptClient()) return false;
 
             isOpen_ = true;
             return true;
@@ -258,6 +267,21 @@ namespace vis
         [[nodiscard]] const NetworkConfig& config() const { return config_; }
 
     private:
+        bool acceptClient()
+        {
+            struct sockaddr_in clientAddr{};
+            socklen_t clientLen = sizeof(clientAddr);
+            clientFd_ = ::accept(listenFd_,
+                                 reinterpret_cast<struct sockaddr*>(&clientAddr),
+                                 &clientLen);
+            if (clientFd_ < 0) return false;
+
+            if (config_.nodelay) {
+                detail::setNoDelay(clientFd_, true);
+            }
+            return true;
+        }
+
         NetworkConfig config_;
         int listenFd_ = -1;
         int clientFd_ = -1;

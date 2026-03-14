@@ -36,12 +36,14 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include "inSituAdaptor.h"
+#include "networkTransport.h"
 #include "snapshotSerialization.h"
 #include "transport.h"
 
@@ -260,9 +262,15 @@ namespace vis
         }
 
         /// Signal the receive thread to stop and join it.
+        /// Closes the transport to unblock any pending accept()/recv().
         void stop()
         {
             running_.store(false, std::memory_order_release);
+            // Close the transport to unblock accept() or recv() in the
+            // receive thread — otherwise join() hangs forever.
+            if (transport_) {
+                transport_->close();
+            }
             if (thread_.joinable()) {
                 thread_.join();
             }
@@ -319,6 +327,17 @@ namespace vis
 
                 if (status == TransportStatus::Disconnected ||
                     status == TransportStatus::Error) {
+                    if (!running_.load(std::memory_order_acquire)) break;
+                    // Try to re-accept a new client on the same listen socket.
+                    auto* server = dynamic_cast<NetworkServerTransport*>(transport_.get());
+                    if (server) {
+                        std::fprintf(stderr, "[TransportReceiver] client disconnected, waiting for reconnect on port %u...\n",
+                            server->config().port);
+                        if (server->waitForReconnect()) {
+                            std::fprintf(stderr, "[TransportReceiver] new client connected\n");
+                            continue;
+                        }
+                    }
                     break;
                 }
 
@@ -334,6 +353,10 @@ namespace vis
                 auto snapshot = deserializeSnapshot(msg);
                 if (!snapshot) {
                     ++stats_.deserializeErrors;
+                    if (stats_.deserializeErrors <= 5) {
+                        std::fprintf(stderr, "[TransportReceiver] deserialize failed (%zu bytes, error #%llu)\n",
+                            msg.size(), static_cast<unsigned long long>(stats_.deserializeErrors));
+                    }
                     continue;
                 }
 
