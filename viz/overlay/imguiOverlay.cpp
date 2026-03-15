@@ -93,6 +93,39 @@ namespace visutwin::canvas
         ImGui_ImplSDL3_InitForMetal(_window);
         ImGui_ImplMetal_Init(_device->raw());  // MTL::Device* → void*
 
+        // ── Load system font (SF Pro) for crisp Retina rendering ────
+        {
+            const float dpiScale = SDL_GetWindowDisplayScale(_window);
+            const float baseFontSize = 15.0f;  // logical pixels
+            const float fontPx = baseFontSize * dpiScale;
+
+            // SF Pro (macOS system UI font) — fallback to Helvetica Neue
+            const char* fontPaths[] = {
+                "/System/Library/Fonts/SFNS.ttf",
+                "/System/Library/Fonts/HelveticaNeue.ttc",
+                "/Library/Fonts/Inter-Regular.ttf",
+                nullptr
+            };
+
+            bool fontLoaded = false;
+            for (const char** p = fontPaths; *p != nullptr; ++p) {
+                ImFont* font = io.Fonts->AddFontFromFileTTF(*p, fontPx);
+                if (font) {
+                    spdlog::info("Loaded UI font: {} @ {:.0f}px (scale={:.1f}x)",
+                                 *p, fontPx, dpiScale);
+                    fontLoaded = true;
+                    break;
+                }
+            }
+
+            if (!fontLoaded) {
+                spdlog::warn("No system font found, using ImGui default");
+            }
+
+            // Scale style so logical sizes stay consistent on Retina
+            io.FontGlobalScale = 1.0f / dpiScale;
+        }
+
         // Apply digital twin theme
         applyDigitalTwinTheme();
 
