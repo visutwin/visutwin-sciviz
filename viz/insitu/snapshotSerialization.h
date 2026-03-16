@@ -59,6 +59,7 @@ namespace vis
         VectorField = 1,
         Sensors     = 2,
         Mesh        = 3,
+        Annotations = 4,
     };
 
     // ── Packed header structs ────────────────────────────────────────
@@ -367,6 +368,39 @@ namespace vis
             return mesh;
         }
 
+        inline std::vector<uint8_t> encodeAnnotationsChunk(
+            const std::string& name, const AnnotationSet& annotations)
+        {
+            std::vector<uint8_t> buf;
+            appendString(buf, name);
+            const auto count = static_cast<uint32_t>(annotations.annotations.size());
+            appendRaw(buf, count);
+            for (const auto& ann : annotations.annotations) {
+                appendString(buf, ann.id);
+                appendString(buf, ann.text);
+                appendRaw(buf, ann.severity);
+                appendRaw(buf, ann.timestamp);
+            }
+            return buf;
+        }
+
+        inline std::shared_ptr<AnnotationSet> decodeAnnotationsChunk(
+            const uint8_t* data, size_t len, size_t& offset)
+        {
+            auto set = std::make_shared<AnnotationSet>();
+            uint32_t count = 0;
+            if (!readRaw(data, len, offset, count)) return nullptr;
+            set->annotations.resize(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                auto& a = set->annotations[i];
+                if (!readString(data, len, offset, a.id)) return nullptr;
+                if (!readString(data, len, offset, a.text)) return nullptr;
+                if (!readRaw(data, len, offset, a.severity)) return nullptr;
+                if (!readRaw(data, len, offset, a.timestamp)) return nullptr;
+            }
+            return set;
+        }
+
     }  // namespace detail
 
     // ── Public API ───────────────────────────────────────────────────
@@ -426,6 +460,18 @@ namespace vis
             entry.desc.nameLength = static_cast<uint32_t>(name.size());
             entry.desc.version = mesh->version;
             entry.data = detail::encodeMeshChunk(name, *mesh);
+            entry.desc.dataLength = entry.data.size();
+            chunks.push_back(std::move(entry));
+        }
+
+        // Annotations
+        for (const auto& [name, annotations] : snapshot.annotations) {
+            if (!annotations) continue;
+            ChunkEntry entry;
+            entry.desc.type = ChunkType::Annotations;
+            entry.desc.nameLength = static_cast<uint32_t>(name.size());
+            entry.desc.version = annotations->version;
+            entry.data = detail::encodeAnnotationsChunk(name, *annotations);
             entry.desc.dataLength = entry.data.size();
             chunks.push_back(std::move(entry));
         }
@@ -535,6 +581,13 @@ namespace vis
                     if (!mesh) return std::nullopt;
                     mesh->version = desc.version;
                     snap.meshes[name] = std::move(mesh);
+                    break;
+                }
+                case ChunkType::Annotations: {
+                    auto ann = detail::decodeAnnotationsChunk(data, len, offset);
+                    if (!ann) return std::nullopt;
+                    ann->version = desc.version;
+                    snap.annotations[name] = std::move(ann);
                     break;
                 }
                 default:

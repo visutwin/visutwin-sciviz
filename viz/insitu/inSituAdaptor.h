@@ -72,6 +72,24 @@ namespace vis
         [[nodiscard]] bool hasColors() const { return colors.size() == positions.size(); }
     };
 
+    // ── Annotation: text data from simulation ──────────────────────
+
+    /// A single text annotation (explanation, recommendation, etc.).
+    struct Annotation
+    {
+        std::string id;
+        std::string text;
+        float severity = 0.0f;
+        double timestamp = 0.0;
+    };
+
+    /// Named set of text annotations published by a simulation.
+    struct AnnotationSet
+    {
+        std::vector<Annotation> annotations;
+        uint64_t version = 0;
+    };
+
     // ── Channel type enum ──────────────────────────────────────────
 
     /// Types of data channels an in-situ adaptor can publish.
@@ -155,6 +173,7 @@ namespace vis
             std::unordered_map<std::string, std::shared_ptr<VectorField3D>> fields;
             std::unordered_map<std::string, std::shared_ptr<SensorDataSet>> sensors;
             std::unordered_map<std::string, std::shared_ptr<SimMesh>> meshes;
+            std::unordered_map<std::string, std::shared_ptr<AnnotationSet>> annotations;
 
             void clear()
             {
@@ -162,6 +181,7 @@ namespace vis
                 fields.clear();
                 sensors.clear();
                 meshes.clear();
+                annotations.clear();
                 time = 0.0;
                 step = -1;
             }
@@ -200,6 +220,12 @@ namespace vis
         {
             std::lock_guard lock(stagingMutex_);
             staging_.meshes[name] = std::move(mesh);
+        }
+
+        void publishAnnotations(const std::string& name, std::shared_ptr<AnnotationSet> annotations)
+        {
+            std::lock_guard lock(stagingMutex_);
+            staging_.annotations[name] = std::move(annotations);
         }
 
         /// Swap staging → live.  After this call, the render thread sees the
@@ -248,6 +274,14 @@ namespace vis
             std::lock_guard lock(liveMutex_);
             auto it = live_.meshes.find(name);
             return (it != live_.meshes.end()) ? it->second : nullptr;
+        }
+
+        /// Get a named annotation set from the live snapshot.
+        [[nodiscard]] std::shared_ptr<AnnotationSet> getAnnotations(const std::string& name) const
+        {
+            std::lock_guard lock(liveMutex_);
+            auto it = live_.annotations.find(name);
+            return (it != live_.annotations.end()) ? it->second : nullptr;
         }
 
         /// Get a copy of the full live snapshot.

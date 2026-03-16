@@ -374,6 +374,9 @@ namespace vis
                 for (auto& [name, mesh] : snapshot->meshes) {
                     store_->publishMesh(name, std::move(mesh));
                 }
+                for (auto& [name, annotations] : snapshot->annotations) {
+                    store_->publishAnnotations(name, std::move(annotations));
+                }
                 store_->endTimestep();
 
                 ++stats_.receivedSnapshots;
