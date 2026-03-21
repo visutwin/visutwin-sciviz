@@ -61,6 +61,7 @@
 #include "platform/graphics/graphicsDeviceCreate.h"
 #include "platform/graphics/metal/metalGraphicsDevice.h"
 #include "core/shape/boundingBox.h"
+#include "scene/materials/standardMaterial.h"
 
 // Viz pipeline
 #include "../algorithms/integralLineTracer3d.h"
@@ -124,6 +125,8 @@ namespace vis
     constexpr int WINDOW_HEIGHT = 900;
 
     static const std::string rootPath = "/Users/arnis/dev/visutwin/visutwin-engine";
+    static const std::string canvasPath = "/Users/arnis/dev/visutwin/visutwin-canvas";
+    static const std::string examplesAssetsPath = "/Users/arnis/dev/visutwin/visutwin-playcanvas-examples/assets";
 
     // ── Globals (owned resources kept alive for the scene graph) ─────────
 
@@ -133,6 +136,7 @@ namespace vis
     static std::vector<IsosurfaceBridgeResult> s_isoResources;
     static std::vector<SensorGlyphResult> s_glyphResources;
     static std::vector<IsosurfaceBridgeResult> s_mode5Resources;  // Mode 5 temporal
+    static std::shared_ptr<visutwin::canvas::StandardMaterial> s_groundMaterial;  // legacy, kept for compat
 
     // ── Helper: compute entity AABB ─────────────────────────────────────
 
@@ -188,6 +192,120 @@ namespace vis
 
         return entity;
     }
+
+    // ── Helper: spherical cap mesh (top portion of a sphere) ──────────
+    //
+    // Creates a sphere cap as an engine Mesh directly (bypasses IsosurfaceMesh).
+    // thetaMax controls how much of the sphere to emit:
+    //   PI/6  = 30° cap (small, gentle curve)
+    //   PI/4  = 45° cap
+    //   PI/2  = hemisphere
+    //   PI    = full sphere
+    static std::shared_ptr<Mesh> createSphericalCapMesh(
+        GraphicsDevice* device,
+        float radius,
+        int latBands,
+        int lonBands,
+        float thetaMax = 3.14159265f * 0.5f)  // hemisphere by default
+    {
+        constexpr float PI_F = 3.14159265f;
+        constexpr int floatsPerVertex = 14;
+
+        std::vector<float> interleaved;
+        std::vector<uint32_t> indices;
+
+        Vector3 minB(1e30f, 1e30f, 1e30f);
+        Vector3 maxB(-1e30f, -1e30f, -1e30f);
+
+        for (int lat = 0; lat <= latBands; ++lat) {
+            const float theta = static_cast<float>(lat) * thetaMax / static_cast<float>(latBands);
+            const float sinT = std::sin(theta);
+            const float cosT = std::cos(theta);
+
+            for (int lon = 0; lon <= lonBands; ++lon) {
+                const float phi = static_cast<float>(lon) * 2.0f * PI_F / static_cast<float>(lonBands);
+                const float sinP = std::sin(phi);
+                const float cosP = std::cos(phi);
+
+                const float nx = cosP * sinT;
+                const float ny = cosT;
+                const float nz = sinP * sinT;
+                const float px = nx * radius;
+                const float py = ny * radius;
+                const float pz = nz * radius;
+                const float u = static_cast<float>(lon) / static_cast<float>(lonBands);
+                const float v = static_cast<float>(lat) / static_cast<float>(latBands);
+
+                // Tangent: derivative w.r.t. phi
+                const float tx = -sinP;
+                const float ty = 0.0f;
+                const float tz = cosP;
+
+                minB = Vector3(std::min(minB.getX(), px), std::min(minB.getY(), py), std::min(minB.getZ(), pz));
+                maxB = Vector3(std::max(maxB.getX(), px), std::max(maxB.getY(), py), std::max(maxB.getZ(), pz));
+
+                interleaved.insert(interleaved.end(), {
+                    px, py, pz,
+                    nx, ny, nz,
+                    u, v,
+                    tx, ty, tz, 1.0f,
+                    u, v
+                });
+            }
+        }
+
+        for (int lat = 0; lat < latBands; ++lat) {
+            for (int lon = 0; lon < lonBands; ++lon) {
+                const auto first  = static_cast<uint32_t>(lat * (lonBands + 1) + lon);
+                const auto second = first + static_cast<uint32_t>(lonBands + 1);
+                indices.push_back(first);
+                indices.push_back(second);
+                indices.push_back(first + 1u);
+                indices.push_back(first + 1u);
+                indices.push_back(second);
+                indices.push_back(second + 1u);
+            }
+        }
+
+        const int vertexCount = static_cast<int>(interleaved.size() / floatsPerVertex);
+        const int indexCount  = static_cast<int>(indices.size());
+
+        std::vector<uint8_t> vbBytes(interleaved.size() * sizeof(float));
+        std::memcpy(vbBytes.data(), interleaved.data(), vbBytes.size());
+        VertexBufferOptions vbOpts;
+        vbOpts.data = std::move(vbBytes);
+        auto vfmt = std::make_shared<VertexFormat>(floatsPerVertex * static_cast<int>(sizeof(float)), true, false);
+        auto vb = device->createVertexBuffer(vfmt, vertexCount, vbOpts);
+
+        std::vector<uint8_t> ibBytes(indices.size() * sizeof(uint32_t));
+        std::memcpy(ibBytes.data(), indices.data(), ibBytes.size());
+        auto ib = device->createIndexBuffer(INDEXFORMAT_UINT32, indexCount, ibBytes);
+
+        auto mesh = std::make_shared<Mesh>();
+        mesh->setVertexBuffer(vb);
+        mesh->setIndexBuffer(ib, 0);
+
+        Primitive prim;
+        prim.type = PRIMITIVE_TRIANGLES;
+        prim.base = 0;
+        prim.baseVertex = 0;
+        prim.count = indexCount;
+        prim.indexed = true;
+        mesh->setPrimitive(prim, 0);
+
+        const auto center = (minB + maxB) * 0.5f;
+        const auto half   = (maxB - minB) * 0.5f;
+        BoundingBox bounds;
+        bounds.setCenter(center);
+        bounds.setHalfExtents(half);
+        mesh->setAabb(bounds);
+
+        return mesh;
+    }
+
+    // Persistent storage for ground mesh resources
+    static std::shared_ptr<Mesh> s_groundMesh;
+    static std::shared_ptr<StandardMaterial> s_groundMat;
 
     // ── Mode builders ───────────────────────────────────────────────────
 
@@ -434,10 +552,10 @@ namespace vis
 
             // Generate tube mesh with turbo colormap
             TubeMeshParams tubeParams;
-            tubeParams.radius = 0.008f;
-            tubeParams.segments = 8;
+            tubeParams.radius = 0.012f;
+            tubeParams.segments = 12;
             tubeParams.capEnds = false;
-            tubeParams.transferFn = presets::turbo();
+            tubeParams.transferFn = presets::plasma();
             tubeParams.speedMin = 0.0f;
             tubeParams.speedMax = std::max(lines.maxSpeed(), 0.001f);
 
@@ -446,8 +564,8 @@ namespace vis
 
             if (!tubeMesh.empty()) {
                 TubeMaterialParams matParams;
-                matParams.metalness = 0.05f;
-                matParams.gloss = 0.7f;
+                matParams.metalness = 0.25f;
+                matParams.gloss = 0.85f;
                 auto bridgeResult = createEngineMesh(device, tubeMesh, matParams);
 
                 if (bridgeResult.mesh) {
@@ -461,8 +579,8 @@ namespace vis
                 }
             }
 
-            // 2. Thermal plume isosurface
-            const Vec3i plumeDims = {64, 96, 64};
+            // 2. Thermal plume isosurface — higher resolution, multi-layer
+            const Vec3i plumeDims = {96, 128, 96};
             const Domain3D plumeDomain{{-1.5f, -1.0f, -1.5f}, {1.5f, 2.0f, 1.5f}};
             volumeGenerators3d::GaussianPlumeParams pp;
             pp.coreRadius = 0.2f;
@@ -472,16 +590,40 @@ namespace vis
             auto plumeVolume = volumeGenerators3d::makeGaussianPlume(plumeDims, plumeDomain, 0.0f, pp);
             auto [pMin, pMax] = volumeGenerators3d::valueRange(*plumeVolume);
 
+            // Outer shell — translucent warm glow
+            {
+                MarchingCubesParams mc;
+                mc.isovalue = pMax * 0.12f;
+                mc.computeNormals = true;
+                const auto iso = MarchingCubes::extract(*plumeVolume, mc);
+                if (!iso.empty()) {
+                    IsosurfaceMaterialParams mat;
+                    mat.baseColor = Color(1.0f, 0.5f, 0.15f, 0.25f);
+                    mat.metalness = 0.0f;
+                    mat.gloss = 0.3f;
+                    mat.twoSidedLighting = true;
+                    auto result = createIsosurfaceMesh(device, iso, mat);
+                    if (result.mesh) {
+                        auto* entity = createEntityWithMeshInstance(
+                            engine, result.mesh.get(), result.material.get(),
+                            {0, 0, 0}, 10.0f);
+                        root->addChild(entity);
+                        s_isoResources.push_back(std::move(result));
+                    }
+                }
+            }
+
+            // Core — opaque hot center
             MarchingCubesParams mcParams;
-            mcParams.isovalue = pMax * 0.25f;
+            mcParams.isovalue = pMax * 0.35f;
             mcParams.computeNormals = true;
             const auto plumeIso = MarchingCubes::extract(*plumeVolume, mcParams);
 
             if (!plumeIso.empty()) {
                 IsosurfaceMaterialParams isoMatParams;
-                isoMatParams.baseColor = Color(1.0f, 0.6f, 0.2f, 0.7f);  // warm orange
-                isoMatParams.metalness = 0.0f;
-                isoMatParams.gloss = 0.4f;
+                isoMatParams.baseColor = Color(1.0f, 0.35f, 0.05f, 0.85f);  // deep orange
+                isoMatParams.metalness = 0.15f;
+                isoMatParams.gloss = 0.65f;
                 isoMatParams.twoSidedLighting = true;
 
                 auto isoResult = createIsosurfaceMesh(device, plumeIso, isoMatParams);
@@ -714,33 +856,55 @@ namespace vis
         auto* root = new Entity();
         root->setEngine(engine);
 
-        // Metaballs isosurface
+        // Metaballs isosurface — complex cluster with many balls
         {
-            const Vec3i dims = {64, 64, 64};
-            const Domain3D domain{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+            const Vec3i dims = {128, 128, 128};
+            const Domain3D domain{{-0.2f, -0.2f, -0.2f}, {1.2f, 1.2f, 1.2f}};
 
             volumeGenerators3d::MetaballParams mp;
+            mp.balls = {
+                // Central cluster
+                {{0.50f, 0.50f, 0.50f}, 0.22f, 1.2f},
+                {{0.35f, 0.45f, 0.55f}, 0.18f, 1.0f},
+                {{0.65f, 0.55f, 0.45f}, 0.19f, 1.0f},
+                {{0.50f, 0.70f, 0.50f}, 0.16f, 0.9f},
+                {{0.50f, 0.30f, 0.50f}, 0.17f, 0.9f},
+                // Arms reaching outward
+                {{0.20f, 0.60f, 0.40f}, 0.13f, 0.8f},
+                {{0.80f, 0.40f, 0.60f}, 0.14f, 0.8f},
+                {{0.40f, 0.50f, 0.80f}, 0.12f, 0.7f},
+                {{0.60f, 0.50f, 0.20f}, 0.12f, 0.7f},
+                // Satellite blobs
+                {{0.15f, 0.75f, 0.65f}, 0.10f, 0.6f},
+                {{0.85f, 0.25f, 0.35f}, 0.11f, 0.6f},
+                {{0.30f, 0.20f, 0.75f}, 0.09f, 0.5f},
+                {{0.70f, 0.80f, 0.25f}, 0.10f, 0.5f},
+                // Small detail blobs
+                {{0.25f, 0.35f, 0.30f}, 0.08f, 0.5f},
+                {{0.75f, 0.65f, 0.70f}, 0.08f, 0.5f},
+                {{0.45f, 0.85f, 0.35f}, 0.07f, 0.4f},
+                {{0.55f, 0.15f, 0.65f}, 0.07f, 0.4f},
+            };
             auto metaVol = volumeGenerators3d::makeMetaballs(dims, domain, mp);
             auto [mMin, mMax] = volumeGenerators3d::valueRange(*metaVol);
 
             MarchingCubesParams mc;
-            mc.isovalue = mMax * 0.35f;
+            mc.isovalue = mMax * 0.25f;
             mc.computeNormals = true;
             const auto iso = MarchingCubes::extract(*metaVol, mc);
 
             if (!iso.empty()) {
                 IsosurfaceMaterialParams mat;
-                mat.baseColor = Color(0.8f, 0.4f, 0.7f, 1.0f);  // purple-pink
-                mat.metalness = 0.3f;
-                mat.gloss = 0.8f;
+                mat.baseColor = Color(0.85f, 0.55f, 0.20f, 1.0f);  // warm copper
+                mat.metalness = 0.7f;
+                mat.gloss = 0.92f;
                 mat.twoSidedLighting = true;
 
                 auto result = createIsosurfaceMesh(device, iso, mat);
                 if (result.mesh) {
-                    // Offset metaballs to the left
                     auto* entity = createEntityWithMeshInstance(
                         engine, result.mesh.get(), result.material.get(),
-                        {-8.0f, 0.0f, 0.0f}, 12.0f);
+                        {-8.0f, 0.0f, 0.0f}, 14.0f);
                     root->addChild(entity);
                     s_isoResources.push_back(std::move(result));
                     spdlog::info("[Mode4] Metaballs: {} tris", iso.triangleCount());
@@ -748,36 +912,38 @@ namespace vis
             }
         }
 
-        // Nucleon (compact version) on the right
+        // Nucleon — higher detail with more shells
         {
-            const Vec3i dims = {48, 48, 48};
+            const Vec3i dims = {80, 80, 80};
             const Domain3D domain{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
             volumeGenerators3d::NucleonParams np;
-            np.shellCount = 2;
-            np.shellSpacing = 0.35f;
-            np.shellThickness = 0.08f;
-            np.coreRadius = 0.12f;
+            np.shellCount = 4;
+            np.shellSpacing = 0.22f;
+            np.shellThickness = 0.06f;
+            np.coreRadius = 0.10f;
+            np.coreStrength = 1.2f;
+            np.shellStrength = 0.7f;
 
             auto nucleonVol = volumeGenerators3d::makeNucleon(dims, domain, np);
             auto [nMin, nMax] = volumeGenerators3d::valueRange(*nucleonVol);
 
             MarchingCubesParams mc;
-            mc.isovalue = nMax * 0.3f;
+            mc.isovalue = nMax * 0.25f;
             mc.computeNormals = true;
             const auto iso = MarchingCubes::extract(*nucleonVol, mc);
 
             if (!iso.empty()) {
                 IsosurfaceMaterialParams mat;
-                mat.baseColor = Color(0.3f, 0.9f, 0.5f, 1.0f);  // green
-                mat.metalness = 0.1f;
-                mat.gloss = 0.6f;
+                mat.baseColor = Color(0.25f, 0.65f, 0.90f, 1.0f);  // sky blue
+                mat.metalness = 0.5f;
+                mat.gloss = 0.88f;
                 mat.twoSidedLighting = true;
 
                 auto result = createIsosurfaceMesh(device, iso, mat);
                 if (result.mesh) {
                     auto* entity = createEntityWithMeshInstance(
                         engine, result.mesh.get(), result.material.get(),
-                        {8.0f, 0.0f, 0.0f}, 8.0f);
+                        {8.0f, 0.0f, 0.0f}, 10.0f);
                     root->addChild(entity);
                     s_isoResources.push_back(std::move(result));
                     spdlog::info("[Mode4] Nucleon: {} tris", iso.triangleCount());
@@ -970,15 +1136,16 @@ namespace vis
         engine->start();
 
         auto scene = engine->scene();
-        scene->setAmbientLight(0.25f, 0.25f, 0.3f);
+        scene->setAmbientLight(0.45f, 0.45f, 0.50f);
         scene->setDebugNormalMapsEnabled(false);
-        scene->setExposure(1.2f);
+        scene->setExposure(1.4f);
+        scene->setToneMapping(TONEMAP_NEUTRAL);
 
         // Environment
         static const auto helipad = std::make_unique<Asset>(
             "helipad-env-atlas",
             AssetType::TEXTURE,
-            rootPath + "/static/assets/cubemaps/helipad-env-atlas.png",
+            examplesAssetsPath + "/cubemaps/table-mountain-env-atlas.png",
             AssetData{
                 .type = TextureType::TEXTURETYPE_RGBP,
                 .mipmaps = false
@@ -989,6 +1156,8 @@ namespace vis
         scene->setSkyboxIntensity(0.3f);
         const auto helipadResource = helipad->resource();
         if (helipadResource) {
+            // Use env atlas for PBR lighting only (reflections/IBL),
+            // not as the visible skybox — the camera clear color provides the sky.
             scene->setEnvAtlas(std::get<Texture*>(*helipadResource));
         }
 
@@ -997,6 +1166,12 @@ namespace vis
         auto* keyLight = new Entity();
         keyLight->setEngine(engine.get());
         auto* keyLightComp = static_cast<LightComponent*>(keyLight->addComponent<LightComponent>());
+        if (keyLightComp) {
+            keyLightComp->setCastShadows(true);
+            keyLightComp->setShadowResolution(1024);
+            keyLightComp->setShadowDistance(50.0f);
+            keyLightComp->setShadowBias(0.005f);
+        }
         keyLight->setLocalEulerAngles(55, 40, 0);
         engine->root()->addChild(keyLight);
 
@@ -1005,10 +1180,47 @@ namespace vis
         auto* fillLightComp = static_cast<LightComponent*>(fillLight->addComponent<LightComponent>());
         fillLight->setLocalEulerAngles(30, -120, 0);
         if (fillLightComp) {
-            fillLightComp->setIntensity(0.4f);
-            fillLightComp->setColor(Color(0.7f, 0.8f, 1.0f, 1.0f));
+            fillLightComp->setIntensity(0.7f);
+            fillLightComp->setColor(Color(0.8f, 0.85f, 1.0f, 1.0f));
         }
         engine->root()->addChild(fillLight);
+
+        // Rim/back light — lifts dark edges
+        auto* rimLight = new Entity();
+        rimLight->setEngine(engine.get());
+        auto* rimLightComp = static_cast<LightComponent*>(rimLight->addComponent<LightComponent>());
+        rimLight->setLocalEulerAngles(-20, 180, 0);
+        if (rimLightComp) {
+            rimLightComp->setIntensity(0.5f);
+            rimLightComp->setColor(Color(0.9f, 0.85f, 0.8f, 1.0f));
+        }
+        engine->root()->addChild(rimLight);
+
+        // ── Earth ground (receives shadows, Mode 1 only) ─────────────
+        Entity* earthEntity = nullptr;
+        {
+            earthEntity = new Entity();
+            earthEntity->setEngine(engine.get());
+            auto* earthRender = static_cast<RenderComponent*>(
+                earthEntity->addComponent<RenderComponent>());
+            if (earthRender) {
+                auto earthMat = std::make_shared<StandardMaterial>();
+                earthMat->setDiffuse(Color(0.12f, 0.30f, 0.10f, 1.0f));
+                earthMat->setSpecular(Color(0.05f, 0.05f, 0.05f, 1.0f));
+                earthMat->setMetalness(0.0f);
+                earthMat->setGloss(0.08f);
+                s_groundMaterial = earthMat;
+
+                earthRender->setMaterial(earthMat.get());
+                earthRender->setType("sphere");
+                earthRender->setCastShadows(false);
+                earthRender->setReceiveShadows(true);
+            }
+            // Top of sphere at Y = -255 + 250 = -5 (storm ~5 units above)
+            earthEntity->setLocalPosition(0, -255.0f, 0);
+            earthEntity->setLocalScale(500, 500, 500);
+            engine->root()->addChild(earthEntity);
+        }
 
         // ── Try loading real data ──────────────────────────────────────
 
@@ -1159,6 +1371,7 @@ namespace vis
         // Set far clip large enough to see the entire scene
         if (cameraComp && cameraComp->camera()) {
             cameraComp->camera()->setFarClip(std::max(initOrbitDist * 10.0f, 5000.0f));
+            cameraComp->camera()->setClearColor(Color(0.53f, 0.72f, 0.92f, 1.0f));
         }
 
         // Position the camera looking at the scene center
@@ -1189,6 +1402,9 @@ namespace vis
             currentMode = newMode;
             if (modes[currentMode]) modes[currentMode]->setEnabled(true);
 
+            // Ground sphere only visible in Mode 1
+            if (earthEntity) earthEntity->setEnabled(currentMode == 0);
+
             // Auto-focus camera on the new mode's geometry
             if (modes[currentMode] && cameraControls) {
                 const auto bbox = calcEntityAABB(modes[currentMode]);
@@ -1215,10 +1431,23 @@ namespace vis
 
         if (cameraComp) {
             auto taa = cameraComp->taa();
-            taa.enabled = false;
+            taa.enabled = true;
             taa.highQuality = true;
             taa.jitter = 0.7f;
             cameraComp->setTaa(taa);
+
+            auto ssao = cameraComp->ssao();
+            ssao.enabled = true;
+            ssao.blurEnabled = true;
+            ssao.radius = 30.0f;
+            ssao.samples = 12;
+            ssao.intensity = 0.25f;
+            ssao.power = 4.0f;
+            cameraComp->setSsao(ssao);
+
+            auto& rendering = cameraComp->rendering();
+            rendering.bloomIntensity = 0.3f;
+            cameraComp->setRendering(rendering);
         }
 
         // ── Transfer function preset cycling ───────────────────────────
@@ -1255,6 +1484,8 @@ namespace vis
         ImGuiOverlay imguiOverlay;
         imguiOverlay.init(metalDevice, window);
 
+        bool showOverlay = true;
+
         // Mode names for HUD display
         const char* modeNames[] = {
             "Tornado + Plume", "Tangle Isosurface",
@@ -1276,6 +1507,12 @@ namespace vis
             }
 
             imguiOverlay.beginFrame();
+
+            if (!showOverlay) {
+                imguiOverlay.endFrame();
+                imguiOverlay.renderToGPU();
+                return;
+            }
 
             // ── Status bar (top-right) ───────────────────────────────
             {
@@ -1459,6 +1696,9 @@ namespace vis
                     } else if (key == SDLK_G && currentMode == 4) {
                         timeline.cycleStatType();
                         spdlog::info("[Mode5] Stat type: {}", temporalStatName(timeline.statType));
+                    } else if (key == SDLK_H) {
+                        showOverlay = !showOverlay;
+                        spdlog::info("Overlay: {}", showOverlay ? "ON" : "OFF");
                     } else if (key == SDLK_C) {
                         // Cycle TF preset
                         currentTfIndex = (currentTfIndex + 1) % static_cast<int>(tfNames.size());

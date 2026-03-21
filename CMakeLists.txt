@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(visutwin-viz LANGUAGES CXX)
+enable_language(OBJCXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
@@ -24,8 +25,7 @@ add_subdirectory("${VISUTWIN_CANVAS_DIR}/engine" "${CMAKE_BINARY_DIR}/_deps/visu
 find_package(imgui CONFIG REQUIRED)
 find_package(implot CONFIG REQUIRED)
 
-# ── OBJCXX for the Metal ImGui bridge (.mm file) ──────────────────────
-enable_language(OBJCXX)
+# OBJCXX is enabled in the project() declaration above
 
 # ── Project root for Info.plist and source references ──────────────────
 set(VISUTWIN_VIZ_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
