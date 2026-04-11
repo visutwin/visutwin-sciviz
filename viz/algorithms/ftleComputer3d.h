@@ -33,6 +33,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,7 @@
 #include "../volume.h"
 #include "../types/timeVaryingSampler3d.h"
 #include "../types/vectorTypes.h"
+#include "odeIntegrator3d.h"
 
 namespace vis
 {
@@ -135,7 +137,22 @@ namespace vis
             const float dt = (sign * absT) / static_cast<float>(totalSteps);
 
             // ── Stage 2: ADVECT ─────────────────────────────────────────
-            // Integrate each particle via time-coupled RK4.
+            // Integrate each particle via time-coupled RK4 from the shared
+            // odeIntegrator3d.h. Normalization (if requested) is baked into
+            // the sampler wrapper so the integrator stays field-agnostic.
+            const bool normalize = params.normalizeSamples;
+            const TimedSampler3D f = [&sampler, normalize](const Vec3f& p, float t) -> Vec3f {
+                Vec3f v = sampler(p, t);
+                if (normalize) {
+                    const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+                    if (l > 0.0f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+                }
+                return v;
+            };
+
+            const RK4Integrator3D rk4;
+            const OdeStepParams3D stepParams{}; // unused for fixed-step RK4
+
             for (int iz = 0; iz < nz; ++iz) {
                 const float wz = domain.min[2] + static_cast<float>(iz) * dz;
 
@@ -152,23 +169,23 @@ namespace vis
 
                         // RK4 integration loop
                         for (int step = 0; step < totalSteps; ++step) {
-                            const Vec3f newPos = advectRK4(sampler, pos, t, dt,
-                                                           params.normalizeSamples);
+                            const OdeStepResult3D r = rk4.step(f, pos, t, dt, stepParams);
 
                             // Domain boundary check
-                            if (!domain.contains(newPos)) {
+                            if (!domain.contains(r.xNext)) {
                                 break;  // Park particle at last valid position
                             }
 
-                            // Stagnation check
-                            const Vec3f v = sampler(newPos, t + dt);
+                            // Stagnation check (uses raw sampler so
+                            // normalization doesn't mask a true zero).
+                            const Vec3f v = sampler(r.xNext, r.tNext);
                             const float speed = vecLength(v);
                             if (speed < params.minVelocity) {
                                 break;
                             }
 
-                            pos = newPos;
-                            t += dt;
+                            pos = r.xNext;
+                            t = r.tNext;
                         }
 
                         flowMap[idx] = pos;
@@ -327,43 +344,6 @@ namespace vis
         }
 
     private:
-        // ── Time-coupled RK4 ─────────────────────────────────────────
-        //
-        // Classical 4th-order Runge-Kutta with time advancing at each stage:
-        //   k1 = v(x, t)
-        //   k2 = v(x + h/2*k1, t + h/2)
-        //   k3 = v(x + h/2*k2, t + h/2)
-        //   k4 = v(x + h*k3,   t + h)
-        //
-        [[nodiscard]] static Vec3f advectRK4(
-            const TimeVaryingSampler3D& sampler,
-            const Vec3f& pos, float t, float h,
-            bool normalize)
-        {
-            const float h2 = h * 0.5f;
-
-            Vec3f k1 = sampler(pos, t);
-            if (normalize) normalizeVec(k1);
-            const Vec3f p1 = {pos[0]+k1[0]*h2, pos[1]+k1[1]*h2, pos[2]+k1[2]*h2};
-
-            Vec3f k2 = sampler(p1, t + h2);
-            if (normalize) normalizeVec(k2);
-            const Vec3f p2 = {pos[0]+k2[0]*h2, pos[1]+k2[1]*h2, pos[2]+k2[2]*h2};
-
-            Vec3f k3 = sampler(p2, t + h2);
-            if (normalize) normalizeVec(k3);
-            const Vec3f p3 = {pos[0]+k3[0]*h, pos[1]+k3[1]*h, pos[2]+k3[2]*h};
-
-            Vec3f k4 = sampler(p3, t + h);
-            if (normalize) normalizeVec(k4);
-
-            return {
-                pos[0] + (k1[0] + 2.0f*(k2[0]+k3[0]) + k4[0]) * h / 6.0f,
-                pos[1] + (k1[1] + 2.0f*(k2[1]+k3[1]) + k4[1]) * h / 6.0f,
-                pos[2] + (k1[2] + 2.0f*(k2[2]+k3[2]) + k4[2]) * h / 6.0f
-            };
-        }
-
         // ── Maximum eigenvalue of symmetric 3×3 matrix ───────────────
         //
         // Uses the closed-form trigonometric (Cardano) solution.
@@ -428,12 +408,6 @@ namespace vis
         [[nodiscard]] static float vecLength(const Vec3f& v)
         {
             return std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-        }
-
-        static void normalizeVec(Vec3f& v)
-        {
-            const float l = vecLength(v);
-            if (l > 0.0f) { v[0] /= l;  v[1] /= l;  v[2] /= l; }
         }
     };
 

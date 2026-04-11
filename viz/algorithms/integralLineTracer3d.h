@@ -1,8 +1,8 @@
 //
-// 3D integral line tracer (streamline tracer) with Euler and RK4 integration.
-// Direct 3D port of integralLineTracer2d.h.
+// 3D integral line tracer (streamline tracer).
 // Supports both discrete VectorField3D (trilinear sampling) and AnalyticVectorField3D.
-// Inspired by Inviwo IntegralLineTracer / StreamLine3DTracer.
+// Integration is delegated to IOdeIntegrator3D (Euler, RK2, RK4, Dormand-Prince45).
+// Inspired by Inviwo IntegralLineTracer / VTK vtkStreamTracer.
 //
 
 #pragma once
@@ -16,6 +16,7 @@
 #include "../types/lineSet3d.h"
 #include "../types/seedSet3d.h"
 #include "../types/vectorField3d.h"
+#include "odeIntegrator3d.h"
 
 namespace vis
 {
@@ -222,26 +223,46 @@ namespace vis
 
             out.push_back(LineVertex3D{.position = pos, .velocity = v, .speed = speed, .time = t});
 
+            // Wrap the steady sampler as a time-aware sampler for the
+            // unified IOdeIntegrator3D interface. The lambda is inlined by
+            // the compiler — no per-step cost.
+            const TimedSampler3D f = [&sampler](const Vec3f& p, float /*tt*/) -> Vec3f {
+                return sampler(p);
+            };
+
+            // Stack-allocate both integrators (stateless, trivially
+            // constructible) and pick one by reference. The unused
+            // instance costs nothing.
+            const EulerIntegrator3D euler;
+            const RK4Integrator3D   rk4;
+            const IOdeIntegrator3D& integrator =
+                (params.scheme == TraceIntegrationScheme3D::RK4)
+                    ? static_cast<const IOdeIntegrator3D&>(rk4)
+                    : static_cast<const IOdeIntegrator3D&>(euler);
+
+            const OdeStepParams3D stepParams{}; // unused for fixed-step integrators
+
             for (int i = 0; i < params.steps; ++i) {
                 const float h = sign * params.stepSize;
-                const Vec3f next = (params.scheme == TraceIntegrationScheme3D::RK4)
-                                       ? advectRk4(sampler, pos, h)
-                                       : advectEuler(sampler, pos, h);
+                const OdeStepResult3D r = integrator.step(f, pos, t, h, stepParams);
 
-                if (!domain.contains(next)) {
+                if (!domain.contains(r.xNext)) {
                     break;
                 }
 
-                const Vec3f nextV = sampler(next);
+                const Vec3f nextV = sampler(r.xNext);
                 const float nextSpeed = length(nextV);
                 if (nextSpeed < params.minVelocity) {
                     break;
                 }
 
+                // For streamlines `t` is arc-length (distance along the
+                // line), not physical time — accumulate magnitude, not
+                // the signed step used for backward integration.
                 t += params.stepSize;
                 out.push_back(
-                    LineVertex3D{.position = next, .velocity = nextV, .speed = nextSpeed, .time = t});
-                pos = next;
+                    LineVertex3D{.position = r.xNext, .velocity = nextV, .speed = nextSpeed, .time = t});
+                pos = r.xNext;
             }
 
             return out;
@@ -258,40 +279,6 @@ namespace vis
                 domain.min[0] + u * domain.extentX(),
                 domain.min[1] + v * domain.extentY(),
                 domain.min[2] + w * domain.extentZ(),
-            };
-        }
-
-        // ── Integration methods ────────────────────────────────────────
-
-        [[nodiscard]] static Vec3f advectEuler(const VelocitySampler3D& sampler,
-                                                const Vec3f& pos, const float step)
-        {
-            const Vec3f k1 = sampler(pos);
-            return {pos[0] + k1[0] * step,
-                    pos[1] + k1[1] * step,
-                    pos[2] + k1[2] * step};
-        }
-
-        [[nodiscard]] static Vec3f advectRk4(const VelocitySampler3D& sampler,
-                                              const Vec3f& pos, const float step)
-        {
-            const float h2 = step * 0.5f;
-
-            const Vec3f k1 = sampler(pos);
-            const Vec3f p1{pos[0] + k1[0] * h2, pos[1] + k1[1] * h2, pos[2] + k1[2] * h2};
-
-            const Vec3f k2 = sampler(p1);
-            const Vec3f p2{pos[0] + k2[0] * h2, pos[1] + k2[1] * h2, pos[2] + k2[2] * h2};
-
-            const Vec3f k3 = sampler(p2);
-            const Vec3f p3{pos[0] + k3[0] * step, pos[1] + k3[1] * step, pos[2] + k3[2] * step};
-
-            const Vec3f k4 = sampler(p3);
-
-            return {
-                pos[0] + (k1[0] + 2.0f * (k2[0] + k3[0]) + k4[0]) * step / 6.0f,
-                pos[1] + (k1[1] + 2.0f * (k2[1] + k3[1]) + k4[1]) * step / 6.0f,
-                pos[2] + (k1[2] + 2.0f * (k2[2] + k3[2]) + k4[2]) * step / 6.0f,
             };
         }
 

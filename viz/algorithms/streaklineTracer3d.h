@@ -38,6 +38,7 @@
 #include "../types/seedSet3d.h"
 #include "../types/timeVaryingSampler3d.h"
 #include "../types/vectorTypes.h"
+#include "odeIntegrator3d.h"
 
 namespace vis
 {
@@ -137,16 +138,29 @@ namespace vis
             const int nSub = std::max(1, params.subSteps);
             const float subDt = dt / static_cast<float>(nSub);
 
+            // Sampler wrapper with optional normalization baked in — the
+            // unified RK4Integrator3D is field-agnostic and the lambda is
+            // inlined so there is no per-step cost.
+            const bool normalize = params.normalizeSamples;
+            const TimedSampler3D f = [&sampler, normalize](const Vec3f& p, float t) -> Vec3f {
+                Vec3f v = sampler(p, t);
+                if (normalize) {
+                    const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+                    if (l > 0.0f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+                }
+                return v;
+            };
+
+            const RK4Integrator3D rk4;
+            const OdeStepParams3D stepParams{};
+
             // 1. INJECT — spawn new particles at each seed position
             if (params.injecting) {
                 for (size_t si = 0; si < seedPositions_.size(); ++si) {
                     const Vec3f& seedPos = seedPositions_[si];
                     if (!domain_.contains(seedPos)) continue;
 
-                    Vec3f v = sampler(seedPos, globalTime);
-                    if (params.normalizeSamples) {
-                        normalizeVec(v);
-                    }
+                    Vec3f v = f(seedPos, globalTime);
                     const float spd = vecLength(v);
 
                     if (spd >= params.minVelocity) {
@@ -170,18 +184,14 @@ namespace vis
                     float t = globalTime;
 
                     for (int sub = 0; sub < nSub; ++sub) {
-                        const Vec3f newPos = advectRk4(sampler, p.position, t, subDt,
-                                                       params.normalizeSamples);
+                        const OdeStepResult3D r = rk4.step(f, p.position, t, subDt, stepParams);
 
-                        if (!domain_.contains(newPos)) {
+                        if (!domain_.contains(r.xNext)) {
                             p.alive = false;
                             break;
                         }
 
-                        Vec3f newV = sampler(newPos, t + subDt);
-                        if (params.normalizeSamples) {
-                            normalizeVec(newV);
-                        }
+                        Vec3f newV = f(r.xNext, r.tNext);
                         const float newSpd = vecLength(newV);
 
                         if (newSpd < params.minVelocity) {
@@ -189,10 +199,10 @@ namespace vis
                             break;
                         }
 
-                        p.position = newPos;
+                        p.position = r.xNext;
                         p.velocity = newV;
                         p.speed    = newSpd;
-                        t += subDt;
+                        t = r.tNext;
                     }
 
                     // Update age
@@ -271,54 +281,11 @@ namespace vis
         }
 
     private:
-        // ── Time-coupled RK4 ─────────────────────────────────────────
-        //
-        // Classical 4th-order Runge-Kutta with time advancing at each stage:
-        //   k1 = v(x, t)
-        //   k2 = v(x + h/2*k1, t + h/2)
-        //   k3 = v(x + h/2*k2, t + h/2)
-        //   k4 = v(x + h*k3,   t + h)
-
-        [[nodiscard]] static Vec3f advectRk4(
-            const TimeVaryingSampler3D& sampler,
-            const Vec3f& pos, float t, float h,
-            bool normalize)
-        {
-            const float h2 = h * 0.5f;
-
-            Vec3f k1 = sampler(pos, t);
-            if (normalize) normalizeVec(k1);
-            const Vec3f p1 = {pos[0]+k1[0]*h2, pos[1]+k1[1]*h2, pos[2]+k1[2]*h2};
-
-            Vec3f k2 = sampler(p1, t + h2);
-            if (normalize) normalizeVec(k2);
-            const Vec3f p2 = {pos[0]+k2[0]*h2, pos[1]+k2[1]*h2, pos[2]+k2[2]*h2};
-
-            Vec3f k3 = sampler(p2, t + h2);
-            if (normalize) normalizeVec(k3);
-            const Vec3f p3 = {pos[0]+k3[0]*h, pos[1]+k3[1]*h, pos[2]+k3[2]*h};
-
-            Vec3f k4 = sampler(p3, t + h);
-            if (normalize) normalizeVec(k4);
-
-            return {
-                pos[0] + (k1[0] + 2.0f*(k2[0]+k3[0]) + k4[0]) * h / 6.0f,
-                pos[1] + (k1[1] + 2.0f*(k2[1]+k3[1]) + k4[1]) * h / 6.0f,
-                pos[2] + (k1[2] + 2.0f*(k2[2]+k3[2]) + k4[2]) * h / 6.0f
-            };
-        }
-
         // ── Helpers ──────────────────────────────────────────────────
 
         [[nodiscard]] static float vecLength(const Vec3f& v)
         {
             return std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-        }
-
-        static void normalizeVec(Vec3f& v)
-        {
-            const float l = vecLength(v);
-            if (l > 0.0f) { v[0] /= l;  v[1] /= l;  v[2] /= l; }
         }
 
         [[nodiscard]] static Vec3f dataToWorld(const Domain3D& domain, const Vec3f& data)

@@ -8,6 +8,7 @@
 #include "../types/lineSet2d.h"
 #include "../types/seedSet2d.h"
 #include "../types/vectorField2d.h"
+#include "odeIntegrator2d.h"
 
 namespace vis
 {
@@ -124,26 +125,40 @@ namespace vis
 
             out.push_back(LineVertex2D{.position = pos, .velocity = v, .speed = speed, .time = t});
 
+            // Wrap bilinear field sampling (with optional normalization)
+            // as a Sampler2D for the unified IOdeIntegrator2D interface.
+            const bool normalize = params.normalizeSamples;
+            const Sampler2D f = [&field, normalize](const Vec2f& p) -> Vec2f {
+                return sampleVelocity(field, p, normalize);
+            };
+
+            const EulerIntegrator2D euler;
+            const RK4Integrator2D   rk4;
+            const IOdeIntegrator2D& integrator =
+                (params.scheme == TraceIntegrationScheme2D::RK4)
+                    ? static_cast<const IOdeIntegrator2D&>(rk4)
+                    : static_cast<const IOdeIntegrator2D&>(euler);
+
             for (int i = 0; i < params.steps; ++i) {
                 const float h = sign * params.stepSize;
-                const Vec2f next = (params.scheme == TraceIntegrationScheme2D::RK4)
-                                       ? advectRk4(field, pos, h, params.normalizeSamples)
-                                       : advectEuler(field, pos, h, params.normalizeSamples);
+                const OdeStepResult2D r = integrator.step(f, pos, h);
 
-                if (!insideDomain(field, next)) {
+                if (!insideDomain(field, r.xNext)) {
                     break;
                 }
 
-                const Vec2f nextV = sampleVelocity(field, next, params.normalizeSamples);
+                const Vec2f nextV = sampleVelocity(field, r.xNext, params.normalizeSamples);
                 const float nextSpeed = length(nextV);
                 if (nextSpeed < params.minVelocity) {
                     break;
                 }
 
+                // Arc-length parameter (unsigned); backward integration
+                // uses sign only to flip the step direction.
                 t += params.stepSize;
                 out.push_back(
-                    LineVertex2D{.position = next, .velocity = nextV, .speed = nextSpeed, .time = t});
-                pos = next;
+                    LineVertex2D{.position = r.xNext, .velocity = nextV, .speed = nextSpeed, .time = t});
+                pos = r.xNext;
             }
 
             return out;
@@ -209,35 +224,6 @@ namespace vis
             const Vec2f a{lerp(v00[0], v10[0], tx), lerp(v00[1], v10[1], tx)};
             const Vec2f b{lerp(v01[0], v11[0], tx), lerp(v01[1], v11[1], tx)};
             return {lerp(a[0], b[0], ty), lerp(a[1], b[1], ty)};
-        }
-
-        [[nodiscard]] static Vec2f advectEuler(const VectorField2D& field, const Vec2f pos,
-                                               const float step, const bool normalize)
-        {
-            const Vec2f k1 = sampleVelocity(field, pos, normalize);
-            return {pos[0] + k1[0] * step, pos[1] + k1[1] * step};
-        }
-
-        [[nodiscard]] static Vec2f advectRk4(const VectorField2D& field, const Vec2f pos,
-                                             const float step, const bool normalize)
-        {
-            const float h2 = step * 0.5f;
-
-            const Vec2f k1 = sampleVelocity(field, pos, normalize);
-            const Vec2f p1{pos[0] + k1[0] * h2, pos[1] + k1[1] * h2};
-
-            const Vec2f k2 = sampleVelocity(field, p1, normalize);
-            const Vec2f p2{pos[0] + k2[0] * h2, pos[1] + k2[1] * h2};
-
-            const Vec2f k3 = sampleVelocity(field, p2, normalize);
-            const Vec2f p3{pos[0] + k3[0] * step, pos[1] + k3[1] * step};
-
-            const Vec2f k4 = sampleVelocity(field, p3, normalize);
-
-            return {
-                pos[0] + (k1[0] + 2.0f * (k2[0] + k3[0]) + k4[0]) * step / 6.0f,
-                pos[1] + (k1[1] + 2.0f * (k2[1] + k3[1]) + k4[1]) * step / 6.0f,
-            };
         }
 
         [[nodiscard]] static float lerp(const float a, const float b, const float t)
