@@ -209,13 +209,13 @@ namespace vis
         auto renderComponent = std::make_unique<RenderComponent>(nullptr, entity);
         auto* renderComponentRaw = renderComponent.get();
 
-        auto* meshInstance = new MeshInstance(
+        auto meshInstance = std::make_unique<MeshInstance>(
             bridgeResult.mesh.get(),
             bridgeResult.material.get(),
             entity
         );
         meshInstance->setCastShadow(true);
-        renderComponentRaw->meshInstances().push_back(meshInstance);
+        renderComponentRaw->addMeshInstance(std::move(meshInstance));
         entity->addComponentInstance(std::move(renderComponent), componentTypeID<RenderComponent>());
 
         // Position and scale

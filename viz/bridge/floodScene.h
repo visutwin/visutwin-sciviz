@@ -261,12 +261,12 @@ namespace vis
             auto renderComp = std::make_unique<RenderComponent>(nullptr, result.terrainEntity);
             auto* rc = renderComp.get();
 
-            auto* mi = new MeshInstance(
+            auto mi = std::make_unique<MeshInstance>(
                 result.terrainBridge.mesh.get(),
                 result.terrainBridge.material.get(),
                 result.terrainEntity);
             mi->setCastShadow(true);
-            rc->meshInstances().push_back(mi);
+            rc->addMeshInstance(std::move(mi));
             result.terrainEntity->addComponentInstance(
                 std::move(renderComp), componentTypeID<RenderComponent>());
         }
@@ -278,12 +278,12 @@ namespace vis
             auto renderComp = std::make_unique<RenderComponent>(nullptr, result.waterEntity);
             auto* rc = renderComp.get();
 
-            auto* mi = new MeshInstance(
+            auto mi = std::make_unique<MeshInstance>(
                 result.waterBridge.mesh.get(),
                 result.waterBridge.material.get(),
                 result.waterEntity);
             mi->setCastShadow(false);
-            rc->meshInstances().push_back(mi);
+            rc->addMeshInstance(std::move(mi));
             result.waterEntity->addComponentInstance(
                 std::move(renderComp), componentTypeID<RenderComponent>());
         }
@@ -300,7 +300,7 @@ namespace vis
 
                 auto* mi = createSensorGlyphInstance(result.sensorGlyphs, i, sensorEntity);
                 if (mi) {
-                    rc->meshInstances().push_back(mi);
+                    rc->addMeshInstance(std::unique_ptr<MeshInstance>(mi));
                 }
                 sensorEntity->addComponentInstance(
                     std::move(renderComp), componentTypeID<RenderComponent>());
@@ -390,12 +390,12 @@ namespace vis
             auto renderComp = std::make_unique<RenderComponent>(nullptr, scene.waterEntity);
             auto* rc = renderComp.get();
 
-            auto* mi = new MeshInstance(
+            auto mi = std::make_unique<MeshInstance>(
                 newWaterBridge.mesh.get(),
                 newWaterBridge.material.get(),
                 scene.waterEntity);
             mi->setCastShadow(false);
-            rc->meshInstances().push_back(mi);
+            rc->addMeshInstance(std::move(mi));
             scene.waterEntity->addComponentInstance(
                 std::move(renderComp), componentTypeID<RenderComponent>());
         }

@@ -182,9 +182,9 @@ namespace vis
         auto renderComponent = std::make_unique<RenderComponent>(nullptr, entity);
         auto* renderComp = renderComponent.get();
 
-        auto* mi = new MeshInstance(mesh, material, entity);
+        auto mi = std::make_unique<MeshInstance>(mesh, material, entity);
         mi->setCastShadow(true);
-        renderComp->meshInstances().push_back(mi);
+        renderComp->addMeshInstance(std::move(mi));
         entity->addComponentInstance(std::move(renderComponent), componentTypeID<RenderComponent>());
 
         entity->setLocalPosition(position.getX(), position.getY(), position.getZ());
@@ -1446,7 +1446,10 @@ namespace vis
             cameraComp->setSsao(ssao);
 
             auto& rendering = cameraComp->rendering();
-            rendering.bloomIntensity = 0.3f;
+            // Bloom intensity compounds across mip levels after the additive-upsample fix
+            // (visutwin-canvas ac18485). A pre-fix 0.3 was equivalent to ~N×0.3 now, which
+            // washed the scene into a foggy haze. Match the PlayCanvas reference default.
+            rendering.bloomIntensity = 0.03f;
             cameraComp->setRendering(rendering);
         }
 
