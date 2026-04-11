@@ -22,6 +22,7 @@
 #include <optional>
 #include <vector>
 
+#include "fieldInterface3d.h"
 #include "gridHelpers3d.h"
 #include "vectorTypes.h"
 
@@ -49,7 +50,7 @@ namespace vis
     ///   cells[c]         = { type, offset }
     ///   connectivity[offset .. offset + numVerts(type)] = vertex indices for cell c
     ///
-    struct UnstructuredVectorField3D
+    struct UnstructuredVectorField3D : public IVectorField3D
     {
         std::vector<Vec3f> positions;           ///< Vertex world positions
         std::vector<Vec3f> values;              ///< Vertex-centered field values
@@ -129,6 +130,14 @@ namespace vis
             }
 
             return interpolateInCell(cellIdx.value(), worldPos);
+        }
+
+        // ── IVectorField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
         }
 
     private:
@@ -606,7 +615,7 @@ namespace vis
     };
 
     /// Unstructured 3D scalar field with explicit connectivity.
-    struct UnstructuredScalarField3D
+    struct UnstructuredScalarField3D : public IScalarField3D
     {
         std::vector<Vec3f> positions;
         std::vector<float> values;
@@ -666,6 +675,14 @@ namespace vis
             if (!cellIdx.has_value()) return 0.0f;
 
             return interpolateInCell(cellIdx.value(), worldPos);
+        }
+
+        // ── IScalarField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] float sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
         }
 
     private:

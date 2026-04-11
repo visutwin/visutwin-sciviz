@@ -28,13 +28,14 @@
 #include <limits>
 #include <vector>
 
+#include "fieldInterface3d.h"
 #include "gridHelpers3d.h"
 #include "vectorTypes.h"
 
 namespace vis
 {
     /// Curvilinear 3D vector field: body-fitted grid with Vec3f data.
-    struct CurvilinearVectorField3D
+    struct CurvilinearVectorField3D : public IVectorField3D
     {
         Vec3i dims{0, 0, 0};
         std::vector<Vec3f> positions;   ///< Vertex world positions, row-major
@@ -156,6 +157,14 @@ namespace vis
 
             // Fallback: return zero if Newton did not converge
             return {0.0f, 0.0f, 0.0f};
+        }
+
+        // ── IVectorField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
         }
 
     private:
@@ -324,7 +333,7 @@ namespace vis
     };
 
     /// Curvilinear 3D scalar field: body-fitted grid with float data.
-    struct CurvilinearScalarField3D
+    struct CurvilinearScalarField3D : public IScalarField3D
     {
         Vec3i dims{0, 0, 0};
         std::vector<Vec3f> positions;
@@ -428,6 +437,14 @@ namespace vis
             }
 
             return 0.0f;
+        }
+
+        // ── IScalarField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] float sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
         }
 
     private:

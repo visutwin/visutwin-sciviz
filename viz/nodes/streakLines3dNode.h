@@ -27,10 +27,11 @@
 
 #include "../algorithms/streaklineTracer3d.h"
 #include "../dataFlow.h"
+#include "../types/fieldInterface3d.h"
+#include "../types/fieldInterfaceRegistry3d.h"
 #include "../types/lineSet3d.h"
 #include "../types/seedSet3d.h"
 #include "../types/timeVaryingSampler3d.h"
-#include "../types/vectorField3d.h"
 
 namespace vis
 {
@@ -122,28 +123,13 @@ namespace vis
                 sampler = externalSampler_;
                 domain  = externalDomain_;
             } else if (vectorFieldInput_) {
+                // Single-call dispatch: analytic fields get a true
+                // time-varying sampler; every other registered type is
+                // wrapped as steady. Adding a new grid variant is a
+                // one-line edit in fieldInterfaceRegistry3d.h.
                 const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
-
-                if (fieldAny.is<AnalyticVectorField3D>()) {
-                    auto field = fieldAny.get<AnalyticVectorField3D>();
-                    if (!field || !field->valid()) return {};
-                    sampler = makeTimeVaryingSampler(*field, params_.normalizeSamples);
-                    domain  = field->domain;
-                } else if (fieldAny.is<VectorField3D>()) {
-                    auto field = fieldAny.get<VectorField3D>();
-                    if (!field || !field->valid()) return {};
-                    // Steady field: ignore time
-                    sampler = [field, norm = params_.normalizeSamples](
-                                  const Vec3f& pos, float /*t*/) -> Vec3f {
-                        Vec3f v = field->sampleTrilinear(pos);
-                        if (norm) {
-                            const float l = std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
-                            if (l > 0.0f) { v[0]/=l; v[1]/=l; v[2]/=l; }
-                        }
-                        return v;
-                    };
-                    domain = field->domain;
-                } else {
+                sampler = asTimeVaryingSampler3D(fieldAny, &domain, params_.normalizeSamples);
+                if (!sampler) {
                     return {};
                 }
             } else {
@@ -204,8 +190,8 @@ namespace vis
         uint64_t seedVersion_ = 0;
 
         PortDesc in_[2]{
-            {"vectorField", type_id<AnalyticVectorField3D>()},
-            {"seedSet", type_id<SeedSet3D>()}
+            {"vectorField", type_id<IVectorField3D>()},
+            {"seedSet",     type_id<SeedSet3D>()}
         };
         PortDesc out_[1]{{"streakLines", type_id<LineSet3D>()}};
     };

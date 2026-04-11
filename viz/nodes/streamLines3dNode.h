@@ -1,6 +1,10 @@
 //
 // 3D stream line tracing dataflow node.
-// Direct 3D port of streamLines2dNode.h.
+//
+// Accepts any registered vector field type (VectorField3D, Analytic,
+// Rectilinear, Curvilinear, Unstructured) via the IVectorField3D
+// interface — the concrete-type cascade that used to live here moved
+// into fieldInterfaceRegistry3d.h.
 //
 
 #pragma once
@@ -9,10 +13,8 @@
 
 #include "../algorithms/integralLineTracer3d.h"
 #include "../dataFlow.h"
-#include "../types/fieldSampler3d.h"
-#include "../types/rectilinearGrid3d.h"
-#include "../types/curvilinearGrid3d.h"
-#include "../types/unstructuredGrid3d.h"
+#include "../types/fieldInterface3d.h"
+#include "../types/fieldInterfaceRegistry3d.h"
 
 namespace vis
 {
@@ -51,7 +53,7 @@ namespace vis
             }
 
             const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
-            const AnyData seedAny = seedInput_->evaluate(0, ctx);
+            const AnyData seedAny  = seedInput_->evaluate(0, ctx);
 
             if (!seedAny.is<SeedSet3D>()) {
                 return {};
@@ -61,62 +63,31 @@ namespace vis
                 return {};
             }
 
-            // Support both discrete VectorField3D and AnalyticVectorField3D
-            if (fieldAny.is<VectorField3D>()) {
-                auto field = fieldAny.get<VectorField3D>();
-                if (!field || !field->valid()) {
-                    return {};
-                }
-                auto result = std::make_shared<LineSet3D>(tracer_.trace(*field, *seeds, traceParams_));
-                return AnyData::make(result);
+            // Single dispatch for all registered vector-field types.
+            // Adding a new grid variant (e.g. AMR, particle) is a one-line
+            // change in fieldInterfaceRegistry3d.h — this node stays
+            // untouched.
+            const auto field = asVectorField3D(fieldAny);
+            if (!field || !field->isValid()) {
+                return {};
             }
 
-            if (fieldAny.is<AnalyticVectorField3D>()) {
-                auto field = fieldAny.get<AnalyticVectorField3D>();
-                if (!field || !field->valid()) {
-                    return {};
+            // Build a sampler that forwards through the interface, with
+            // optional normalization applied on top. Captures a
+            // shared_ptr by value so the field outlives the sampler.
+            const bool normalize = traceParams_.normalizeSamples;
+            auto sampler = [field, normalize](const Vec3f& pos) -> Vec3f {
+                Vec3f v = field->sampleAt(pos);
+                if (normalize) {
+                    const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    if (l > 0.0f) { v[0] /= l; v[1] /= l; v[2] /= l; }
                 }
-                auto result = std::make_shared<LineSet3D>(tracer_.trace(*field, *seeds, traceParams_));
-                return AnyData::make(result);
-            }
+                return v;
+            };
 
-            // Rectilinear vector field (non-uniform axis spacing)
-            if (fieldAny.is<RectilinearVectorField3D>()) {
-                auto field = fieldAny.get<RectilinearVectorField3D>();
-                if (!field || !field->valid()) {
-                    return {};
-                }
-                auto sampler = makeVelocitySampler(*field, traceParams_.normalizeSamples);
-                auto result = std::make_shared<LineSet3D>(
-                    tracer_.trace(sampler, field->domain, *seeds, traceParams_));
-                return AnyData::make(result);
-            }
-
-            // Curvilinear vector field (body-fitted grid)
-            if (fieldAny.is<CurvilinearVectorField3D>()) {
-                auto field = fieldAny.get<CurvilinearVectorField3D>();
-                if (!field || !field->valid()) {
-                    return {};
-                }
-                auto sampler = makeVelocitySampler(*field, traceParams_.normalizeSamples);
-                auto result = std::make_shared<LineSet3D>(
-                    tracer_.trace(sampler, field->domain, *seeds, traceParams_));
-                return AnyData::make(result);
-            }
-
-            // Unstructured vector field (tet/hex mesh)
-            if (fieldAny.is<UnstructuredVectorField3D>()) {
-                auto field = fieldAny.get<UnstructuredVectorField3D>();
-                if (!field || !field->valid()) {
-                    return {};
-                }
-                auto sampler = makeVelocitySampler(*field, traceParams_.normalizeSamples);
-                auto result = std::make_shared<LineSet3D>(
-                    tracer_.trace(sampler, field->domain, *seeds, traceParams_));
-                return AnyData::make(result);
-            }
-
-            return {};
+            auto result = std::make_shared<LineSet3D>(
+                tracer_.trace(sampler, field->bounds(), *seeds, traceParams_));
+            return AnyData::make(result);
         }
 
     private:
@@ -126,8 +97,11 @@ namespace vis
         IntegralLineTrace3DParams traceParams_{};
         IntegralLineTracer3D tracer_{};
 
-        PortDesc in_[2]{{"vectorField", type_id<VectorField3D>()},
-                        {"seedSet", type_id<SeedSet3D>()}};
+        // Port type is the abstract interface — any field implementing
+        // IVectorField3D is accepted regardless of the concrete backing
+        // grid type.
+        PortDesc in_[2]{{"vectorField", type_id<IVectorField3D>()},
+                        {"seedSet",     type_id<SeedSet3D>()}};
         PortDesc out_[1]{{"streamLines", type_id<LineSet3D>()}};
     };
 }

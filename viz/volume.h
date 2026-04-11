@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "dataFlow.h"
+#include "types/fieldInterface3d.h"
 #include "types/vectorTypes.h"
 
 namespace vis
@@ -17,7 +18,7 @@ namespace vis
     /// Scalar volume on a structured 3D grid.
     /// Stores a single float per voxel with optional spacing and domain.
     /// Inspired by Inviwo VolumeRAMPrecision<float>.
-    struct Volume3D
+    struct Volume3D : public IScalarField3D
     {
         Vec3i dims{128, 128, 128};
         Vec3f spacing{1.0f, 1.0f, 1.0f};
@@ -102,6 +103,14 @@ namespace vis
             const float c1 = lerp(a1, b1, ty);
 
             return lerp(c0, c1, tz);
+        }
+
+        // ── IScalarField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] float sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
         }
     };
 

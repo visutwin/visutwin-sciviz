@@ -25,13 +25,14 @@
 #include <utility>
 #include <vector>
 
+#include "fieldInterface3d.h"
 #include "gridHelpers3d.h"
 #include "vectorTypes.h"
 
 namespace vis
 {
     /// Rectilinear 3D vector field: non-uniform axis spacing with Vec3f data.
-    struct RectilinearVectorField3D
+    struct RectilinearVectorField3D : public IVectorField3D
     {
         std::vector<float> xCoords;   ///< Monotonically increasing, size = dimX
         std::vector<float> yCoords;   ///< Monotonically increasing, size = dimY
@@ -199,10 +200,19 @@ namespace vis
             return (value - coords[static_cast<size_t>(lo)] <=
                     coords[static_cast<size_t>(hi)] - value) ? lo : hi;
         }
+
+    public:
+        // ── IVectorField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
+        }
     };
 
     /// Rectilinear 3D scalar field: non-uniform axis spacing with float data.
-    struct RectilinearScalarField3D
+    struct RectilinearScalarField3D : public IScalarField3D
     {
         std::vector<float> xCoords;
         std::vector<float> yCoords;
@@ -287,6 +297,14 @@ namespace vis
             const float c1 = lerp(a1, b1, ty);
 
             return lerp(c0, c1, tz);
+        }
+
+        // ── IScalarField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] float sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
         }
 
     private:

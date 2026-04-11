@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "fieldInterface3d.h"
 #include "vectorTypes.h"
 
 namespace vis
@@ -25,7 +26,7 @@ namespace vis
     ///
     /// Storage is row-major: x varies fastest, then y, then z.
     ///   index(x, y, z) = z * (dimY * dimX) + y * dimX + x
-    struct VectorField3D
+    struct VectorField3D : public IVectorField3D
     {
         Vec3i dims{0, 0, 0};
         Domain3D domain{};
@@ -221,6 +222,14 @@ namespace vis
                    (vzp[2] - vzm[2]) / (2.0f * hz);
         }
 
+        // ── IVectorField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override
+        {
+            return sampleTrilinear(worldPos);
+        }
+
     private:
         [[nodiscard]] static float toUnit(const float world, const float domainMin, const float extent)
         {
@@ -246,7 +255,7 @@ namespace vis
     ///
     /// Inspired by Inviwo's analytic field generators that compute velocities
     /// directly on the GPU/CPU without intermediate volume storage.
-    struct AnalyticVectorField3D
+    struct AnalyticVectorField3D : public IVectorField3D
     {
         using SampleFn = Vec3f(*)(const Vec3f& pos, float time, const void* userData);
 
@@ -297,6 +306,14 @@ namespace vis
             }
 
             return field;
+        }
+
+        // ── IVectorField3D ──────────────────────────────────────────────
+        [[nodiscard]] bool isValid() const override { return valid(); }
+        [[nodiscard]] const Domain3D& bounds() const override { return domain; }
+        [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override
+        {
+            return sample(worldPos);
         }
     };
 }

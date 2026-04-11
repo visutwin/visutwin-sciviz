@@ -33,8 +33,9 @@
 
 #include "../algorithms/ftleComputer3d.h"
 #include "../dataFlow.h"
+#include "../types/fieldInterface3d.h"
+#include "../types/fieldInterfaceRegistry3d.h"
 #include "../types/timeVaryingSampler3d.h"
-#include "../types/vectorField3d.h"
 #include "../volume.h"
 
 namespace vis
@@ -116,34 +117,21 @@ namespace vis
             }
 
             // ── Node-input path ─────────────────────────────────────
+            // One call covers analytic (true time-varying) and every
+            // steady field type. Adding a new grid variant is a
+            // one-line edit in fieldInterfaceRegistry3d.h.
             if (!vectorFieldInput_) return {};
             const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
 
-            // AnalyticVectorField3D — naturally time-varying
-            if (fieldAny.is<AnalyticVectorField3D>()) {
-                auto field = fieldAny.get<AnalyticVectorField3D>();
-                if (!field || !field->valid()) return {};
-
-                auto sampler = makeTimeVaryingSampler(*field, params.normalizeSamples);
-                lastResult_ = FTLEComputer3D::compute(
-                    sampler, field->domain, params);
-                auto result = std::make_shared<Volume3D>(
-                    std::move(lastResult_.volume));
-                return AnyData::make(std::move(result));
+            Domain3D bounds{};
+            auto sampler = asTimeVaryingSampler3D(fieldAny, &bounds, params.normalizeSamples);
+            if (!sampler) {
+                return {};
             }
 
-            // VectorField3D — steady-state field
-            if (fieldAny.is<VectorField3D>()) {
-                auto field = fieldAny.get<VectorField3D>();
-                if (!field || !field->valid()) return {};
-
-                lastResult_ = FTLEComputer3D::compute(*field, params);
-                auto result = std::make_shared<Volume3D>(
-                    std::move(lastResult_.volume));
-                return AnyData::make(std::move(result));
-            }
-
-            return {};
+            lastResult_ = FTLEComputer3D::compute(sampler, bounds, params);
+            auto result = std::make_shared<Volume3D>(std::move(lastResult_.volume));
+            return AnyData::make(std::move(result));
         }
 
     private:
@@ -158,7 +146,7 @@ namespace vis
         bool useContextTime_ = true;
 
         PortDesc in_[1]{
-            {"vectorField", type_id<AnalyticVectorField3D>()}
+            {"vectorField", type_id<IVectorField3D>()}
         };
         PortDesc out_[1]{{"ftleField", type_id<Volume3D>()}};
     };

@@ -2,11 +2,12 @@
 // 3D pathline tracing dataflow node.
 //
 // Produces a LineSet3D of pathlines from a time-varying velocity field
-// and a set of seed points.  Time information comes from EvalContext.
+// and a set of seed points. Time information comes from EvalContext.
 //
-// Accepts input fields as:
-//   - AnalyticVectorField3D  (procedural time-varying fields)
-//   - VectorField3D          (steady-state field treated as constant in time)
+// Accepts any registered vector field type — analytic fields drive a
+// true time-varying sampler (v = f(x, t)); every other registered type
+// is wrapped as steady (time parameter ignored). The dispatch lives in
+// fieldInterfaceRegistry3d.h::asTimeVaryingSampler3D.
 //
 // For cache-backed discrete fields (e.g. Isabel wind), construct the
 // TimeVaryingSampler3D externally and set it via setExternalSampler().
@@ -19,10 +20,11 @@
 
 #include "../algorithms/pathlineTracer3d.h"
 #include "../dataFlow.h"
-#include "../types/timeVaryingSampler3d.h"
-#include "../types/vectorField3d.h"
-#include "../types/seedSet3d.h"
+#include "../types/fieldInterface3d.h"
+#include "../types/fieldInterfaceRegistry3d.h"
 #include "../types/lineSet3d.h"
+#include "../types/seedSet3d.h"
+#include "../types/timeVaryingSampler3d.h"
 
 namespace vis
 {
@@ -117,46 +119,24 @@ namespace vis
                 return AnyData::make(std::move(result));
             }
 
-            // Node-input path
+            // Node-input path: dispatch by the registry helper. Analytic
+            // fields become true time-varying samplers; steady fields
+            // (regular, rectilinear, curvilinear, unstructured) become
+            // time-ignoring wrappers. Pathlines on a steady field reduce
+            // to streamlines, but LineVertex3D::time still records
+            // physical time.
             if (!vectorFieldInput_) return {};
             const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
 
-            // AnalyticVectorField3D — naturally time-varying
-            if (fieldAny.is<AnalyticVectorField3D>()) {
-                auto field = fieldAny.get<AnalyticVectorField3D>();
-                if (!field || !field->valid()) return {};
-
-                auto sampler = makeTimeVaryingSampler(*field, params.normalizeSamples);
-                auto result = std::make_shared<LineSet3D>(
-                    tracer_.trace(sampler, field->domain, *seeds, params));
-                return AnyData::make(std::move(result));
+            Domain3D bounds{};
+            auto sampler = asTimeVaryingSampler3D(fieldAny, &bounds, params.normalizeSamples);
+            if (!sampler) {
+                return {};
             }
 
-            // VectorField3D — steady-state; treat velocity as time-independent.
-            // The pathline reduces to a streamline in this case, but the
-            // time axis is still tracked (LineVertex3D::time records physical time).
-            if (fieldAny.is<VectorField3D>()) {
-                auto field = fieldAny.get<VectorField3D>();
-                if (!field || !field->valid()) return {};
-
-                // Wrap steady field: ignore time parameter
-                TimeVaryingSampler3D sampler =
-                    [field, normalize = params.normalizeSamples](
-                        const Vec3f& pos, float /*t*/) -> Vec3f {
-                    Vec3f v = field->sampleTrilinear(pos);
-                    if (normalize) {
-                        const float l = std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
-                        if (l > 0.0f) { v[0]/=l; v[1]/=l; v[2]/=l; }
-                    }
-                    return v;
-                };
-
-                auto result = std::make_shared<LineSet3D>(
-                    tracer_.trace(sampler, field->domain, *seeds, params));
-                return AnyData::make(std::move(result));
-            }
-
-            return {};
+            auto result = std::make_shared<LineSet3D>(
+                tracer_.trace(sampler, bounds, *seeds, params));
+            return AnyData::make(std::move(result));
         }
 
     private:
@@ -172,8 +152,8 @@ namespace vis
         bool useContextTime_ = true;
 
         PortDesc in_[2]{
-            {"vectorField", type_id<AnalyticVectorField3D>()},
-            {"seedSet", type_id<SeedSet3D>()}
+            {"vectorField", type_id<IVectorField3D>()},
+            {"seedSet",     type_id<SeedSet3D>()}
         };
         PortDesc out_[1]{{"pathLines", type_id<LineSet3D>()}};
     };
