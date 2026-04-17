@@ -2,13 +2,18 @@
 
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <string>
 
+#include "../algorithms/integralLineTracer3d.h"
 #include "../dataFlow.h"
 #include "../generators/tubeMeshGenerator.h"
 #include "../generators/vectorFieldGenerators3d.h"
+#include "../loaders/flywireFieldLoader.h"
 #include "../nodes/nodes.h"
+#include "../types/seedSet3d.h"
 #include "../types/types.h"
 #include "log.h"
 
@@ -236,6 +241,85 @@ namespace vis
             const Vec3f as = abc.sample({1.0f, 2.0f, 3.0f});
             std::cout << "[VisualizationDemo] ABC flow at (1,2,3): ("
                       << as[0] << "," << as[1] << "," << as[2] << ")\n";
+        }
+
+        // ── FlyWire smoke test (headless) ──
+        // Verifies the .vf3 loader + tracer produce non-trivial streamlines
+        // when the preprocessed central-complex field is available.
+        // Skipped silently if the data file isn't present.
+        std::cout << "\n[VisualizationDemo] ── FlyWire Smoke Test ──\n";
+        {
+            const std::string candidates[] = {
+                "data/flywire/cx_field_128.vf3",
+                "../data/flywire/cx_field_128.vf3",
+                "/Users/arnis/dev/visutwin/visutwin-viz/data/flywire/cx_field_128.vf3",
+            };
+            std::string fieldPath{};
+            for (const auto& p : candidates) {
+                std::ifstream f(p);
+                if (f.good()) { fieldPath = p; break; }
+            }
+
+            if (fieldPath.empty()) {
+                std::cout << "[VisualizationDemo] No .vf3 file found — "
+                             "run tools/flywire/synapses_to_field.py to generate one. Skipped.\n";
+            } else {
+                auto loadResult = loadFlyWireField(fieldPath);
+                if (!loadResult.success || !loadResult.field) {
+                    std::cerr << "[VisualizationDemo] FlyWire load failed: "
+                              << loadResult.error << "\n";
+                    return 1;
+                }
+                const auto& field = *loadResult.field;
+                std::cout << "[VisualizationDemo] FlyWire field: "
+                          << field.dims[0] << "x" << field.dims[1] << "x" << field.dims[2]
+                          << ", domain=(" << field.domain.min[0] << "," << field.domain.min[1]
+                          << "," << field.domain.min[2] << ")→(" << field.domain.max[0]
+                          << "," << field.domain.max[1] << "," << field.domain.max[2] << ")\n";
+
+                // Sample a few points to confirm the field has actual content
+                float sumMag = 0.0f;
+                int sampleCount = 0;
+                for (float t = -0.6f; t <= 0.6f; t += 0.3f) {
+                    const Vec3f s{t, t * 0.5f, t * 0.7f};
+                    sumMag += field.sampleMagnitude(s);
+                    ++sampleCount;
+                }
+                const float avgMag = sumMag / static_cast<float>(sampleCount);
+                std::cout << "[VisualizationDemo] FlyWire avg ‖V‖ at "
+                          << sampleCount << " probe points: " << avgMag << "\n";
+
+                // Trace a small set of streamlines to verify integration works
+                SeedSet3D seeds;
+                seeds.space = SeedSpace3D::World;
+                for (int i = 0; i < 27; ++i) {
+                    const float u = ((i % 3) - 1) * 0.5f;
+                    const float v = (((i / 3) % 3) - 1) * 0.5f;
+                    const float w = ((i / 9) - 1) * 0.5f;
+                    seeds.positions.push_back({u, v, w});
+                }
+                IntegralLineTrace3DParams tp;
+                tp.steps = 400;
+                tp.stepSize = 0.005f;
+                tp.direction = TraceDirection3D::Bidirectional;
+                tp.scheme = TraceIntegrationScheme3D::RK4;
+                tp.normalizeSamples = true;
+                tp.minPoints = 4;
+
+                IntegralLineTracer3D tracer;
+                const LineSet3D lines = tracer.trace(field, seeds, tp);
+                std::cout << "[VisualizationDemo] FlyWire streamlines: "
+                          << lines.size() << " lines, "
+                          << lines.totalVertexCount() << " vertices, "
+                          << "max speed: " << lines.maxSpeed() << "\n";
+
+                if (lines.empty() || lines.totalVertexCount() < 100) {
+                    std::cerr << "[VisualizationDemo] FlyWire pipeline produced "
+                                 "implausibly few vertices — field may be all zeros\n";
+                    return 1;
+                }
+                std::cout << "[VisualizationDemo] FlyWire pipeline: OK\n";
+            }
         }
 
         return 0;

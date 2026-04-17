@@ -76,3 +76,12 @@ add_executable(visutwin-flood MACOSX_BUNDLE
 target_include_directories(visutwin-flood PRIVATE ${CAMERA_CONTROLS_INC})
 target_link_libraries(visutwin-flood PRIVATE visutwin-viz)
 visutwin_set_macos_bundle(visutwin-flood com.visutwin.flood)
+
+# ── 6. visutwin-flywire (FlyWire connectome streamtubes) ──────────────
+add_executable(visutwin-flywire MACOSX_BUNDLE
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/flywire-example.cpp
+    ${CAMERA_CONTROLS_CPP}
+)
+target_include_directories(visutwin-flywire PRIVATE ${CAMERA_CONTROLS_INC})
+target_link_libraries(visutwin-flywire PRIVATE visutwin-viz)
+visutwin_set_macos_bundle(visutwin-flywire com.visutwin.flywire)
