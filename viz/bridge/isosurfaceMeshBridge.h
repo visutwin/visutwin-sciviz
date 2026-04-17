@@ -46,6 +46,10 @@ namespace vis
         float metalness = 0.0f;
         float gloss = 0.6f;        // 0 = rough, 1 = mirror
         bool twoSidedLighting = true;  // isosurfaces often viewed from both sides
+        /// If < 1.0, the material is rendered with alpha blending and the given
+        /// opacity. Useful for overlaying an isosurface on top of other geometry
+        /// (e.g. FTLE ridges over streamline tubes).
+        float opacity = 1.0f;
     };
 
     /// Result of bridging an IsosurfaceMesh to the engine.
@@ -200,6 +204,17 @@ namespace vis
         material->setUseMetalness(true);
         material->setGloss(matParams.gloss);
         material->setTwoSidedLighting(matParams.twoSidedLighting);
+
+        // Enable alpha blending if requested (FTLE / density envelope
+        // overlay use cases). setAlphaMode(BLEND) wires up the proper
+        // GPU blend state AND disables depth-write, which matters because
+        // otherwise overlapping translucent surfaces occlude each other
+        // instead of blending. Just calling setTransparent() flips a flag
+        // without configuring the pipeline.
+        if (matParams.opacity < 1.0f) {
+            material->setOpacity(matParams.opacity);
+            material->setAlphaMode(visutwin::canvas::AlphaMode::BLEND);
+        }
 
         // No vertex colors bit — standard 14-float layout
 

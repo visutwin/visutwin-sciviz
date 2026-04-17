@@ -34,12 +34,16 @@
 
 #include <spdlog/spdlog.h>
 
+#include "isosurfaceMeshBridge.h"
 #include "tubeMeshBridge.h"
+#include "../algorithms/flyingEdges3d.h"
 #include "../algorithms/integralLineTracer3d.h"
+#include "../algorithms/marchingCubes.h"
 #include "../generators/tubeMeshGenerator.h"
 #include "../loaders/flywireFieldLoader.h"
 #include "../types/seedSet3d.h"
 #include "../types/vectorField3d.h"
+#include "../volume.h"
 
 #include "framework/entity.h"
 #include "framework/components/render/renderComponent.h"
@@ -91,6 +95,30 @@ namespace vis
             .metalness = 0.05f,
             .gloss = 0.7f,
             .twoSidedLighting = false,
+        };
+
+        /// Enable the translucent synapse-density envelope overlay.
+        /// When on, a second isosurface mesh is rendered at a chosen
+        /// quantile of the vector-field magnitude — which, for the
+        /// centroid-derived flow field, tracks local synapse density.
+        /// Visually this reads as a "ghostly brain tissue" shell that the
+        /// streamlines thread through, providing anatomical context.
+        bool enableDensityEnvelope = false;
+
+        /// Isovalue quantile for the density envelope in [0, 1].
+        /// Lower → larger envelope (includes low-signal tissue).
+        /// Higher → tighter envelope (only high-density regions).
+        /// 0.70 tends to give a silhouette close to the anatomical brain
+        /// extent; 0.85+ shrinks to dense neuropils (mushroom body, CX).
+        float densityIsoQuantile = 0.70f;
+
+        /// Material for the density envelope.
+        IsosurfaceMaterialParams envelopeMaterialParams{
+            .baseColor = visutwin::canvas::Color(0.82f, 0.86f, 0.92f, 1.0f),
+            .metalness = 0.0f,
+            .gloss = 0.30f,
+            .twoSidedLighting = true,
+            .opacity = 0.18f,  // very translucent — context, not the subject
         };
 
         /// Entity transform.
@@ -242,6 +270,108 @@ namespace vis
         // Same pattern as tornadoScene.h.
         static std::vector<TubeMeshBridgeResult> s_ownedResources;
         s_ownedResources.push_back(std::move(bridgeResult));
+
+        // ── 8. (Optional) Synapse-density envelope overlay ────────────────
+        //
+        // Build a scalar volume from the VECTOR-FIELD MAGNITUDE at each
+        // voxel. For the centroid-derived flow field, magnitude tracks how
+        // much coherent directional consensus exists in that voxel — which
+        // is a proxy for synapse density. Extracting an isosurface at a
+        // sensible quantile gives a translucent shell roughly matching the
+        // anatomical extent of dense neuropil, providing a visual anchor
+        // ("ghostly brain tissue") for the streamlines.
+        if (params.enableDensityEnvelope) {
+            spdlog::info("[FlyWireScene] Building synapse-density envelope …");
+
+            // Build the scalar magnitude volume from the loaded vector field.
+            Volume3D magVol;
+            magVol.dims = field.dims;
+            magVol.domain = field.domain;
+            magVol.spacing = {
+                field.domain.extentX() / static_cast<float>(std::max(1, field.dims[0] - 1)),
+                field.domain.extentY() / static_cast<float>(std::max(1, field.dims[1] - 1)),
+                field.domain.extentZ() / static_cast<float>(std::max(1, field.dims[2] - 1)),
+            };
+            magVol.data.resize(field.values.size());
+            float magMax = 0.0f;
+            for (size_t i = 0; i < field.values.size(); ++i) {
+                const Vec3f& v = field.values[i];
+                const float m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                magVol.data[i] = m;
+                if (m > magMax) magMax = m;
+            }
+
+            // Pick isovalue at the requested quantile OVER NON-ZERO voxels.
+            // Most of the bounding box is empty space outside the brain
+            // tissue (magnitude ≈ 0), so a quantile over all voxels would
+            // anchor in the zero plateau and produce isovalue=0. Ignoring
+            // near-zero voxels (< 1% of magMax) gives a quantile computed
+            // over actual tissue.
+            const float zeroThresh = 0.01f * magMax;
+            std::vector<float> nonzero;
+            nonzero.reserve(magVol.data.size() / 2);
+            for (const float v : magVol.data) {
+                if (v > zeroThresh) nonzero.push_back(v);
+            }
+            const float q = std::clamp(params.densityIsoQuantile, 0.0f, 1.0f);
+            float isoValue = 0.0f;
+            if (!nonzero.empty()) {
+                const auto idx = static_cast<size_t>(
+                    q * static_cast<float>(nonzero.size() - 1));
+                std::nth_element(nonzero.begin(),
+                    nonzero.begin() + static_cast<std::ptrdiff_t>(idx),
+                    nonzero.end());
+                isoValue = nonzero[idx];
+            }
+
+            spdlog::info("[FlyWireScene] Envelope: magMax={:.4f}, "
+                         "non-zero voxels={}, isovalue={:.4f} "
+                         "(quantile {:.2f} of non-zero)",
+                magMax, static_cast<int>(nonzero.size()), isoValue, q);
+
+            MarchingCubesParams mcParams;
+            mcParams.isovalue = isoValue;
+            const IsosurfaceMesh envMesh =
+                FlyingEdges::extract(magVol, mcParams);
+            spdlog::info("[FlyWireScene] Envelope mesh: {} vertices, "
+                         "{} triangles",
+                envMesh.vertexCount(),
+                static_cast<int>(envMesh.indices.size() / 3));
+
+            if (!envMesh.empty()) {
+                auto envBridge = createIsosurfaceMesh(
+                    device, envMesh, params.envelopeMaterialParams);
+                if (envBridge.mesh) {
+                    auto* envEntity = new Entity();
+                    auto envRender = std::make_unique<RenderComponent>(
+                        nullptr, envEntity);
+                    auto* envRenderRaw = envRender.get();
+                    auto envInstance = std::make_unique<MeshInstance>(
+                        envBridge.mesh.get(),
+                        envBridge.material.get(),
+                        envEntity);
+                    // Translucent surfaces shouldn't cast shadows —
+                    // would look like dark patches on the tubes.
+                    envInstance->setCastShadow(false);
+                    envRenderRaw->addMeshInstance(std::move(envInstance));
+                    envEntity->addComponentInstance(
+                        std::move(envRender),
+                        componentTypeID<RenderComponent>());
+
+                    entity->addChild(envEntity);
+
+                    static std::vector<IsosurfaceBridgeResult> s_envOwned;
+                    s_envOwned.push_back(std::move(envBridge));
+
+                    spdlog::info("[FlyWireScene] Envelope attached "
+                                 "(opacity={:.2f})",
+                        params.envelopeMaterialParams.opacity);
+                }
+            } else {
+                spdlog::warn("[FlyWireScene] Envelope isosurface is empty — "
+                             "try a lower densityIsoQuantile");
+            }
+        }
 
         return entity;
     }

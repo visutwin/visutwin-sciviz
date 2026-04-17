@@ -45,6 +45,13 @@ namespace vis
     /// Kept for backward compatibility.  Prefer TransferFunction1D for new code.
     using TransferFunction = Vec4f(*)(float t);
 
+    /// Per-line color function: maps a line's seed/line index to a single RGBA.
+    /// When set on TubeMeshParams::lineColorFn, overrides per-vertex speed-based
+    /// coloring with a flat color per line. Useful for per-neuron or
+    /// per-streamline palette visualizations (pastel rainbow, cell-type coloring,
+    /// etc.).
+    using LineColorFunction = Vec4f(*)(size_t lineIndex);
+
     /// Legacy: simplified Viridis approximation (function pointer form).
     inline Vec4f defaultTransferFunction(const float t)
     {
@@ -91,6 +98,12 @@ namespace vis
         /// Used only when `transferFn` has no stops.
         TransferFunction colorFn = &defaultTransferFunction;
 
+        /// Optional per-line color override. When non-null, each line is given
+        /// a single flat color from this function (indexed by the line's seed
+        /// index), and speed-based coloring via `transferFn`/`colorFn` is
+        /// bypassed. Leave null for the default speed ramp.
+        LineColorFunction lineColorFn = nullptr;
+
         float speedMin = 0.0f;     // for normalizing speed → [0,1]
         float speedMax = 1.0f;
 
@@ -132,9 +145,11 @@ namespace vis
             mesh.vertices.reserve(totalVerts);
             mesh.indices.reserve(totalTris * 3);
 
+            size_t lineIdx = 0;
             for (const auto& line : lineSet.lines) {
-                if (line.size() < 2) continue;
-                appendTube(mesh, line, params, segs);
+                if (line.size() < 2) { ++lineIdx; continue; }
+                appendTube(mesh, line, params, segs, lineIdx);
+                ++lineIdx;
             }
 
             return mesh;
@@ -148,13 +163,14 @@ namespace vis
                 return mesh;
             }
             const int segs = std::max(3, params.segments);
-            appendTube(mesh, line, params, segs);
+            appendTube(mesh, line, params, segs, line.seedIndex);
             return mesh;
         }
 
     private:
         void appendTube(TubeMesh& mesh, const Polyline3D& line,
-                        const TubeMeshParams& params, const int segs) const
+                        const TubeMeshParams& params, const int segs,
+                        const size_t lineIndex) const
         {
             const auto& verts = line.vertices;
             const size_t n = verts.size();
@@ -162,6 +178,13 @@ namespace vis
 
             const float speedRange = std::max(params.speedMax - params.speedMin, 1.0e-8f);
             const uint32_t baseIndex = static_cast<uint32_t>(mesh.vertices.size());
+
+            // Flat per-line color overrides the speed ramp when a line color
+            // function is provided (pastel/per-neuron palette mode).
+            const bool useFlatColor = (params.lineColorFn != nullptr);
+            const Vec4f flatColor = useFlatColor
+                ? params.lineColorFn(lineIndex)
+                : Vec4f{1.0f, 1.0f, 1.0f, 1.0f};
 
             // Compute per-ring tangent and a stable reference frame
             // using parallel transport to avoid twisting.
@@ -198,7 +221,7 @@ namespace vis
 
                 const float v = static_cast<float>(i) / static_cast<float>(n - 1);
                 const float speedNorm = std::clamp((verts[i].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                const Vec4f color = params.sampleColor(speedNorm);
+                const Vec4f color = useFlatColor ? flatColor : params.sampleColor(speedNorm);
 
                 for (int s = 0; s < segs; ++s) {
                     const float angle = 2.0f * 3.14159265358979f * static_cast<float>(s) / static_cast<float>(segs);
@@ -246,7 +269,7 @@ namespace vis
                 {
                     const uint32_t centerIdx = static_cast<uint32_t>(mesh.vertices.size());
                     const float speedNorm = std::clamp((verts[0].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                    const Vec4f color = params.sampleColor(speedNorm);
+                    const Vec4f color = useFlatColor ? flatColor : params.sampleColor(speedNorm);
                     const Vec3f capNormal = scale(tangents[0], -1.0f);
 
                     mesh.vertices.push_back(TubeVertex{
@@ -270,7 +293,7 @@ namespace vis
                 {
                     const uint32_t centerIdx = static_cast<uint32_t>(mesh.vertices.size());
                     const float speedNorm = std::clamp((verts[n - 1].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                    const Vec4f color = params.sampleColor(speedNorm);
+                    const Vec4f color = useFlatColor ? flatColor : params.sampleColor(speedNorm);
                     const Vec3f capNormal = tangents[n - 1];
 
                     mesh.vertices.push_back(TubeVertex{
