@@ -250,6 +250,9 @@ namespace vis
         std::cout << "\n[VisualizationDemo] ── FlyWire Smoke Test ──\n";
         {
             const std::string candidates[] = {
+                "data/flywire/whole_brain_256.vf3",
+                "../data/flywire/whole_brain_256.vf3",
+                "/Users/arnis/dev/visutwin/visutwin-viz/data/flywire/whole_brain_256.vf3",
                 "data/flywire/cx_field_128.vf3",
                 "../data/flywire/cx_field_128.vf3",
                 "/Users/arnis/dev/visutwin/visutwin-viz/data/flywire/cx_field_128.vf3",

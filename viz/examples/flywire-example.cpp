@@ -90,7 +90,12 @@ namespace
     /// Mirrors findIsabelDataDir() in isabelDataLoader.h.
     std::string findFlyWireField()
     {
+        // Prefer real whole-brain data over synthetic CX when both are present.
         const std::vector<std::string> candidates = {
+            "data/flywire/whole_brain_256.vf3",
+            "../data/flywire/whole_brain_256.vf3",
+            "../../data/flywire/whole_brain_256.vf3",
+            "/Users/arnis/dev/visutwin/visutwin-viz/data/flywire/whole_brain_256.vf3",
             "data/flywire/cx_field_128.vf3",
             "../data/flywire/cx_field_128.vf3",
             "../../data/flywire/cx_field_128.vf3",
@@ -226,12 +231,15 @@ int main(int argc, char** argv)
     engine->start();
 
     auto scene = engine->scene();
-    scene->setAmbientLight(0.3f, 0.3f, 0.35f);
+    // Dark background + bright tubes: IBL contribution kept minimal so the
+    // background reads near-black, but ambient + exposure pushed hard so the
+    // streamlines remain well-lit from the directional lights + ambient fill.
+    scene->setAmbientLight(0.35f, 0.35f, 0.40f);
     scene->setDebugNormalMapsEnabled(false);
-    scene->setExposure(1.2f);
+    scene->setExposure(1.8f);
 
-    scene->setSkyboxMip(2);
-    scene->setSkyboxIntensity(0.3f);
+    scene->setSkyboxMip(6);
+    scene->setSkyboxIntensity(0.04f);
     const auto helipadResource = helipad->resource();
     if (!helipadResource) {
         spdlog::error("Failed to load helipad texture");
@@ -278,13 +286,14 @@ int main(int argc, char** argv)
     // becomes meaningful → heat ramp can encode synaptic-flow strength
     // instead of mapping every tube to the same color.
     flywireParams.traceParams.normalizeSamples = false;
-    // Keep only traces that actually traveled somewhere — 8 vertices
-    // means at least ~4 integration steps of real motion.
-    flywireParams.traceParams.minPoints = 8;
+    // Reject the shortest orphan stubs — the "hedgehog" blue end-caps
+    // along the brain silhouette are seeds that hit the tissue boundary
+    // after a handful of steps. 15 vertices keeps only real traces.
+    flywireParams.traceParams.minPoints = 15;
 
-    // Thinner tubes so 1000 seeds produce visual density rather than
-    // occlusion. Segments bumped to keep silhouette smooth at small radius.
-    flywireParams.tubeParams.radius = 0.005f;
+    // Thinner tubes reveal depth via occlusion: you can see through the
+    // near side of the brain to the structure behind.
+    flywireParams.tubeParams.radius = 0.003f;
     flywireParams.tubeParams.segments = 10;
     flywireParams.tubeParams.colorFn = &flywireHeatGamma;
 
