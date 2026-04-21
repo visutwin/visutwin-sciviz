@@ -287,6 +287,8 @@ int main(int argc, char** argv)
     scene->setEnvAtlas(std::get<Texture*>(*helipadResource));
 
     // ── Lights ──────────────────────────────────────────────────────────
+    // (Directional lights restored — verified NOT the source of the dashed
+    //  vertical artifact in the 2026-04-17 diagnostic.)
 
     auto* keyLight = new Entity();
     keyLight->setEngine(engine.get());
@@ -396,6 +398,13 @@ int main(int argc, char** argv)
         taa.highQuality = true;
         taa.jitter = 0.7f;
         cameraComp->setTaa(taa);
+
+        // Skybox layer restored — the dashed-vertical-line artifact was
+        // traced to a filter-mode transition in the envAtlas skybox shader
+        // path (anisotropic defaultSampler vs bilinear envSeamSampler
+        // switching at the seam-detection band boundaries |n.x|=W).
+        // Fixed in engine/shaders/metal/chunks/forward-fragment-head.metal
+        // by using envSeamSampler unconditionally in the envAtlas path.
     }
 
     // ── Main loop ───────────────────────────────────────────────────────
