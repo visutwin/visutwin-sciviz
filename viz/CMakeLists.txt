@@ -29,7 +29,7 @@ target_link_libraries(visutwin-viz
 )
 
 # ── cameraControls from canvas examples ────────────────────────────────
-set(CAMERA_CONTROLS_CPP "${VISUTWIN_CANVAS_DIR}/examples/src/cameraControls.cpp")
+set(CAMERA_CONTROLS_CPP "${VISUTWIN_CANVAS_DIR}/examples/cameraControls.cpp")
 set(CAMERA_CONTROLS_INC "${VISUTWIN_CANVAS_DIR}/examples")
 
 # ── 1. visutwin-tornado ────────────────────────────────────────────────
