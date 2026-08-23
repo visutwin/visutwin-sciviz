@@ -31,6 +31,17 @@ Direction derivation for FlyWire Codex:
 Output: A binary `.vf3` file readable by viz/loaders/flywireFieldLoader.h.
 See that header for the format spec.
 
+Two channels are written (format v2):
+
+  vector   the mean unit direction of synaptic communication per voxel.
+           Magnitude is a coherence measure in [0,1], NOT a density — the
+           per-voxel normalization divides the synapse count out.
+  density  the summed synapse weight deposited per voxel, smoothed with the
+           same kernel and normalized to [0,1]. This is the channel the
+           renderer's anatomical envelope isosurface is extracted from.
+
+Pass --no-density to write a vector-only file.
+
 Usage:
     # Real FlyWire whole-brain, 256³ grid
     python3 synapses_to_field.py --in synapse_coordinates.csv.gz \
@@ -61,7 +72,8 @@ from scipy.ndimage import gaussian_filter
 
 
 VF3_MAGIC = b"VF3D"
-VF3_VERSION = 1
+VF3_VERSION = 2
+VF3_FLAG_HAS_DENSITY = 1 << 0
 
 
 # ── schema detection ──────────────────────────────────────────────────────
@@ -251,7 +263,25 @@ def rasterize(
     bbox_min: np.ndarray,
     bbox_max: np.ndarray,
     sigma_voxels: float,
-) -> tuple[np.ndarray, float]:
+) -> tuple[np.ndarray, float, np.ndarray, float]:
+    """Splat synapses into a direction field and a density field.
+
+    Returns (field, raw_max_magnitude, density, raw_max_density).
+
+    The two outputs answer different questions and must not be confused:
+
+      field[z,y,x]   weighted MEAN UNIT DIRECTION of the synapses in that
+                     voxel. Its magnitude is a *coherence* measure in [0,1]
+                     (1 = every synapse there points the same way), and it
+                     is explicitly density-free: the division by weight_map
+                     below cancels the synapse count out. A lone isolated
+                     synapse scores 1.0, a dense neuropil with mixed
+                     directions scores ~0.2.
+
+      density[z,y,x] summed synapse weight actually deposited in that voxel
+                     — the real occupancy/density signal. This is what an
+                     anatomical "how much tissue is here" envelope needs.
+    """
     dx, dy, dz = dims
     span = bbox_max - bbox_min
 
@@ -297,6 +327,12 @@ def rasterize(
                 np.add.at(weight_map, (tz, ty, tx), w * weights.astype(np.float32))
     print(f"[preprocess] scatter done in {time.time()-t0:.2f}s", file=sys.stderr)
 
+    # Keep the splatted weight map BEFORE it is used as a divisor — it is the
+    # synapse-density channel. Dividing the direction field by it is what makes
+    # `field` a mean direction rather than a density-weighted sum, so density
+    # has to be captured here or it is gone for good.
+    density = weight_map.copy()
+
     safe_w = np.where(weight_map > 0.0, weight_map, 1.0)
     field /= safe_w[..., None]
 
@@ -304,6 +340,9 @@ def rasterize(
         t0 = time.time()
         for c in range(3):
             field[..., c] = gaussian_filter(field[..., c], sigma=sigma_voxels, mode="nearest")
+        # Smooth density with the same kernel so the two channels stay
+        # registered and the extracted isosurface is not voxel-noisy.
+        density = gaussian_filter(density, sigma=sigma_voxels, mode="nearest")
         print(f"[preprocess] gaussian σ={sigma_voxels} done in {time.time()-t0:.2f}s",
               file=sys.stderr)
 
@@ -312,7 +351,19 @@ def rasterize(
     if raw_max > 0.0:
         field /= raw_max
 
-    return field, raw_max
+    # Normalize density to [0,1] as well. Isovalues are picked by quantile
+    # downstream, which is scale-invariant, but a bounded range keeps the
+    # stored values interpretable and the float range sane.
+    raw_max_density = float(density.max())
+    if raw_max_density > 0.0:
+        density /= raw_max_density
+
+    occupied = float((density > 0.0).mean())
+    print(f"[preprocess] density: raw max {raw_max_density:.4g} synapse-weight "
+          f"per voxel, {100.0 * occupied:.1f}% of voxels occupied",
+          file=sys.stderr)
+
+    return field, raw_max, density.astype(np.float32), raw_max_density
 
 
 def normalize_domain(bbox_min: np.ndarray, bbox_max: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -331,8 +382,11 @@ def write_vf3(
     domain_min: np.ndarray,
     domain_max: np.ndarray,
     raw_max: float,
+    density: np.ndarray | None = None,
+    raw_max_density: float = 0.0,
 ) -> None:
     dz, dy, dx, _ = field.shape
+    flags = VF3_FLAG_HAS_DENSITY if density is not None else 0
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("wb") as f:
         f.write(VF3_MAGIC)
@@ -341,10 +395,17 @@ def write_vf3(
         f.write(struct.pack("<fff", *domain_min.astype(np.float32).tolist()))
         f.write(struct.pack("<fff", *domain_max.astype(np.float32).tolist()))
         f.write(struct.pack("<f", float(raw_max)))
-        f.write(struct.pack("<I", 0))
+        f.write(struct.pack("<I", flags))
         f.write(field.astype(np.float32).tobytes(order="C"))
+        if density is not None:
+            if density.shape != (dz, dy, dx):
+                raise ValueError(
+                    f"density shape {density.shape} != field shape {(dz, dy, dx)}")
+            f.write(struct.pack("<f", float(raw_max_density)))
+            f.write(density.astype(np.float32).tobytes(order="C"))
     size_mb = out_path.stat().st_size / (1024 * 1024)
-    print(f"[preprocess] wrote {dx}×{dy}×{dz} vector field "
+    print(f"[preprocess] wrote {dx}×{dy}×{dz} vector field"
+          f"{' + density channel' if density is not None else ''} "
           f"({size_mb:.1f} MB) → {out_path}", file=sys.stderr)
 
 
@@ -368,6 +429,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="Filter synapses to bbox min (x,y,z in data coords)")
     p.add_argument("--bbox-max", type=parse_xyz, default=None,
                    help="Filter synapses to bbox max (x,y,z in data coords)")
+    p.add_argument("--no-density", action="store_true",
+                   help="Omit the synapse-density channel (writes a smaller "
+                        "file; the density envelope overlay is then unavailable)")
     args = p.parse_args(argv)
 
     df, schema = load_synapses(args.in_path)
@@ -389,8 +453,8 @@ def main(argv: list[str] | None = None) -> int:
           file=sys.stderr)
 
     dims = (args.dim, args.dim, args.dim)
-    field, raw_max = rasterize(positions, directions, weights,
-                                dims, bbox_min, bbox_max, args.sigma)
+    field, raw_max, density, raw_max_density = rasterize(
+        positions, directions, weights, dims, bbox_min, bbox_max, args.sigma)
     print(f"[preprocess] raw max ‖V‖ before normalization: {raw_max:.4g}",
           file=sys.stderr)
 
@@ -398,7 +462,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[preprocess] world domain = {dmin.tolist()} → {dmax.tolist()}",
           file=sys.stderr)
 
-    write_vf3(args.out, field, dmin, dmax, raw_max)
+    write_vf3(args.out, field, dmin, dmax, raw_max,
+              density=None if args.no_density else density,
+              raw_max_density=raw_max_density)
     return 0
 
 

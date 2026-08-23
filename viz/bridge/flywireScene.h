@@ -18,6 +18,12 @@
 //   does not model action-potential dynamics. It treats the connectome's
 //   spatial topology as something an ODE integrator can step through.
 //
+//   The .vf3 file carries a second, independent channel: per-voxel synapse
+//   density. It is what the optional anatomical envelope is extracted from.
+//   Note that the vector channel's magnitude is a directional-COHERENCE
+//   measure, not a density — the per-voxel normalization divides the synapse
+//   count out — so the two must never be substituted for one another.
+//
 // Usage:
 //   vis::FlyWireSceneParams p;
 //   p.fieldPath = "data/flywire/cx_field_128.vf3";
@@ -99,15 +105,23 @@ namespace vis
 
         /// Enable the translucent synapse-density envelope overlay.
         /// When on, a second isosurface mesh is rendered at a chosen
-        /// quantile of the vector-field magnitude — which, for the
-        /// centroid-derived flow field, tracks local synapse density.
-        /// Visually this reads as a "ghostly brain tissue" shell that the
-        /// streamlines thread through, providing anatomical context.
+        /// quantile of the .vf3 file's DENSITY channel — the summed synapse
+        /// weight per voxel. Visually this reads as a "ghostly brain tissue"
+        /// shell that the streamlines thread through, providing anatomical
+        /// context.
+        ///
+        /// Requires a v2 .vf3 with a density channel. Older files carry only
+        /// the vector channel, whose magnitude measures directional
+        /// *coherence*, not density (the preprocessor divides the synapse
+        /// count out), so it is not substituted here — the envelope is
+        /// skipped with a warning instead. Regenerate the field with
+        /// tools/flywire/synapses_to_field.py to enable it.
         bool enableDensityEnvelope = false;
 
-        /// Isovalue quantile for the density envelope in [0, 1].
-        /// Lower → larger envelope (includes low-signal tissue).
-        /// Higher → tighter envelope (only high-density regions).
+        /// Isovalue quantile for the density envelope in [0, 1], taken over
+        /// occupied (non-zero-density) voxels.
+        /// Lower → larger envelope (includes sparsely innervated tissue).
+        /// Higher → tighter envelope (only dense neuropil).
         /// 0.70 tends to give a silhouette close to the anatomical brain
         /// extent; 0.85+ shrinks to dense neuropils (mushroom body, CX).
         float densityIsoQuantile = 0.70f;
@@ -273,66 +287,69 @@ namespace vis
 
         // ── 8. (Optional) Synapse-density envelope overlay ────────────────
         //
-        // Build a scalar volume from the VECTOR-FIELD MAGNITUDE at each
-        // voxel. For the centroid-derived flow field, magnitude tracks how
-        // much coherent directional consensus exists in that voxel — which
-        // is a proxy for synapse density. Extracting an isosurface at a
-        // sensible quantile gives a translucent shell roughly matching the
-        // anatomical extent of dense neuropil, providing a visual anchor
-        // ("ghostly brain tissue") for the streamlines.
-        if (params.enableDensityEnvelope) {
+        // Extract an isosurface from the file's DENSITY channel — the summed
+        // synapse weight deposited per voxel. At a sensible quantile this
+        // gives a translucent shell matching the anatomical extent of the
+        // innervated tissue, a visual anchor ("ghostly brain tissue") for the
+        // streamlines.
+        //
+        // The vector channel's magnitude is deliberately NOT used here. The
+        // preprocessor normalizes each voxel by its accumulated synapse
+        // weight, so magnitude measures directional coherence in [0,1] with
+        // the count divided out: one isolated synapse yields 1.0 while a
+        // dense neuropil of mixed directions yields ~0.2. An isosurface of
+        // that quantity is not a density envelope and can be anti-correlated
+        // with the real thing.
+        if (params.enableDensityEnvelope && !loadResult.density)
+        {
+            spdlog::warn("[FlyWireScene] Density envelope requested but {} "
+                         "carries no density channel (v1 file, or written with "
+                         "--no-density). Skipping the overlay — regenerate the "
+                         "field with tools/flywire/synapses_to_field.py. The "
+                         "vector magnitude is NOT a substitute: it measures "
+                         "directional coherence, not density.",
+                params.fieldPath);
+        }
+        else if (params.enableDensityEnvelope) {
             spdlog::info("[FlyWireScene] Building synapse-density envelope …");
 
-            // Build the scalar magnitude volume from the loaded vector field.
-            Volume3D magVol;
-            magVol.dims = field.dims;
-            magVol.domain = field.domain;
-            magVol.spacing = {
-                field.domain.extentX() / static_cast<float>(std::max(1, field.dims[0] - 1)),
-                field.domain.extentY() / static_cast<float>(std::max(1, field.dims[1] - 1)),
-                field.domain.extentZ() / static_cast<float>(std::max(1, field.dims[2] - 1)),
-            };
-            magVol.data.resize(field.values.size());
-            float magMax = 0.0f;
-            for (size_t i = 0; i < field.values.size(); ++i) {
-                const Vec3f& v = field.values[i];
-                const float m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-                magVol.data[i] = m;
-                if (m > magMax) magMax = m;
-            }
+            const Volume3D& densityVol = *loadResult.density;
 
-            // Pick isovalue at the requested quantile OVER NON-ZERO voxels.
-            // Most of the bounding box is empty space outside the brain
-            // tissue (magnitude ≈ 0), so a quantile over all voxels would
-            // anchor in the zero plateau and produce isovalue=0. Ignoring
-            // near-zero voxels (< 1% of magMax) gives a quantile computed
-            // over actual tissue.
-            const float zeroThresh = 0.01f * magMax;
-            std::vector<float> nonzero;
-            nonzero.reserve(magVol.data.size() / 2);
-            for (const float v : magVol.data) {
-                if (v > zeroThresh) nonzero.push_back(v);
+            // Pick the isovalue at the requested quantile OVER OCCUPIED
+            // voxels. Most of the bounding box is empty space outside the
+            // brain tissue (density = 0), so a quantile over all voxels
+            // would anchor in the zero plateau and produce isovalue = 0.
+            float densityMax = 0.0f;
+            for (const float v : densityVol.data) {
+                if (v > densityMax) densityMax = v;
+            }
+            const float zeroThresh = 1.0e-6f * densityMax;
+            std::vector<float> occupied;
+            occupied.reserve(densityVol.data.size() / 4);
+            for (const float v : densityVol.data) {
+                if (v > zeroThresh) occupied.push_back(v);
             }
             const float q = std::clamp(params.densityIsoQuantile, 0.0f, 1.0f);
             float isoValue = 0.0f;
-            if (!nonzero.empty()) {
+            if (!occupied.empty()) {
                 const auto idx = static_cast<size_t>(
-                    q * static_cast<float>(nonzero.size() - 1));
-                std::nth_element(nonzero.begin(),
-                    nonzero.begin() + static_cast<std::ptrdiff_t>(idx),
-                    nonzero.end());
-                isoValue = nonzero[idx];
+                    q * static_cast<float>(occupied.size() - 1));
+                std::nth_element(occupied.begin(),
+                    occupied.begin() + static_cast<std::ptrdiff_t>(idx),
+                    occupied.end());
+                isoValue = occupied[idx];
             }
 
-            spdlog::info("[FlyWireScene] Envelope: magMax={:.4f}, "
-                         "non-zero voxels={}, isovalue={:.4f} "
-                         "(quantile {:.2f} of non-zero)",
-                magMax, static_cast<int>(nonzero.size()), isoValue, q);
+            spdlog::info("[FlyWireScene] Envelope: densityMax={:.4f} "
+                         "(raw {:.4g}), occupied voxels={}, isovalue={:.4f} "
+                         "(quantile {:.2f} of occupied)",
+                densityMax, loadResult.rawMaxDensity,
+                occupied.size(), isoValue, q);
 
             MarchingCubesParams mcParams;
             mcParams.isovalue = isoValue;
             const IsosurfaceMesh envMesh =
-                FlyingEdges::extract(magVol, mcParams);
+                FlyingEdges::extract(densityVol, mcParams);
             spdlog::info("[FlyWireScene] Envelope mesh: {} vertices, "
                          "{} triangles",
                 envMesh.vertexCount(),

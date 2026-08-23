@@ -345,10 +345,12 @@ int main(int argc, char** argv)
     flywireParams.materialParams.twoSidedLighting = false;
 
     // ── Synapse-density envelope ──────────────────────────────────────
-    // Compute a scalar volume from the vector-field magnitude at each
-    // voxel and extract an isosurface at a density quantile. This gives
-    // a translucent anatomical shell that the streamlines thread through,
+    // Extract an isosurface from the field file's density channel (summed
+    // synapse weight per voxel) at a density quantile. This gives a
+    // translucent anatomical shell that the streamlines thread through,
     // providing a visual anchor for the otherwise-floating tubes.
+    // Needs a v2 .vf3; older vector-only files log a warning and render
+    // without the shell.
     flywireParams.enableDensityEnvelope = true;
     flywireParams.densityIsoQuantile = 0.70f;  // ~top 30% of non-zero voxels
     flywireParams.envelopeMaterialParams.baseColor =

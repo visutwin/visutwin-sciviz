@@ -23,3 +23,12 @@ cmake-build-release
 !.vscode/extensions.json
 
 CMakeUserPresets.json
+
+# Generated / downloaded FlyWire data — see data/flywire/README.md.
+# Nothing here belongs in the repo: the raw Codex download is ~300 MB and each
+# preprocessed field is ~256 MB, and all of it is reproducible from the
+# scripts in tools/flywire/.
+/data/flywire/raw/
+/data/flywire/*.vf3
+/data/flywire/*.csv
+/data/flywire/*.csv.gz
