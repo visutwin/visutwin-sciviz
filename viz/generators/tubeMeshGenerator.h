@@ -188,16 +188,49 @@ namespace vis
 
             // Compute per-ring tangent and a stable reference frame
             // using parallel transport to avoid twisting.
+            //
+            // Coincident consecutive points give a zero-length difference. A
+            // blind normalize() would turn those into the {0,1,0} fallback,
+            // injecting a fake right-angle kink into the frame. Instead, mark
+            // degenerate tangents and carry the nearest real one across them,
+            // which keeps the tube straight through the duplicate span.
+            constexpr float kMinTangent = 1.0e-12f;
             std::vector<Vec3f> tangents(n);
+            std::vector<bool> degenerate(n, false);
             for (size_t i = 0; i < n; ++i) {
+                Vec3f raw;
                 if (i == 0) {
-                    tangents[i] = sub(verts[1].position, verts[0].position);
+                    raw = sub(verts[1].position, verts[0].position);
                 } else if (i == n - 1) {
-                    tangents[i] = sub(verts[n - 1].position, verts[n - 2].position);
+                    raw = sub(verts[n - 1].position, verts[n - 2].position);
                 } else {
-                    tangents[i] = sub(verts[i + 1].position, verts[i - 1].position);
+                    raw = sub(verts[i + 1].position, verts[i - 1].position);
                 }
-                tangents[i] = normalize(tangents[i]);
+                if (length(raw) > kMinTangent) {
+                    tangents[i] = normalize(raw);
+                } else {
+                    degenerate[i] = true;
+                }
+            }
+
+            // Forward-fill from the last good tangent, then back-fill any
+            // leading run. A line that is degenerate end to end keeps the
+            // {0,1,0} default — it collapses to a point either way.
+            bool anyValid = false;
+            for (size_t i = 0; i < n; ++i) {
+                if (!degenerate[i]) { anyValid = true; continue; }
+                if (i > 0) tangents[i] = tangents[i - 1];
+            }
+            if (anyValid && degenerate[0]) {
+                size_t first = 0;
+                while (first < n && degenerate[first]) ++first;
+                for (size_t i = 0; i < first; ++i) {
+                    tangents[i] = tangents[first];
+                }
+            } else if (!anyValid) {
+                for (size_t i = 0; i < n; ++i) {
+                    tangents[i] = Vec3f{0.0f, 1.0f, 0.0f};
+                }
             }
 
             // Build initial reference frame at the first ring
