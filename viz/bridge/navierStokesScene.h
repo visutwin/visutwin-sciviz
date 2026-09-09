@@ -60,12 +60,40 @@ namespace vis
         // forever without ever rising into the column.
         int ringCount = 5;
         int seedsPerRing = 13;
-        float seedRadiusMin = 1.8f;
-        float seedRadiusMax = 4.5f;
+        float seedRadiusMin = 1.5f;
+        float seedRadiusMax = 5.0f;
 
-        int heightLayers = 2;
-        float seedHeightMin = -0.30f;
-        float seedHeightMax = 0.30f;
+        // A thin stack of sheets, close to the dividing plane and straddling it.
+        //
+        // Close, because the radial inflow is strongest there and falls away with
+        // height: a seed released a full core height up is carried along the axis
+        // before it can spiral in, and never reaches the fast-turning core at all.
+        // Measured over the traced points, seeding at one core height put nothing
+        // inside one core radius; at a fifth of one, an eighth of the samples get
+        // there.
+        //
+        // Several sheets rather than one each side, because the plane is
+        // impermeable — fluid above only rises, fluid below only sinks — and two
+        // lone families read as two separate objects meeting at a waist. A spread
+        // of entry heights fills the column continuously without changing the
+        // physics that separates them. The count is even so no sheet lands on the
+        // plane itself, where a trajectory would circle in it forever.
+        int heightLayers = 4;
+        float seedHeightMin = -0.20f;
+        float seedHeightMax = 0.20f;
+
+        /// Radii, in core radii, that anchor the two ends of the colour ramp: the
+        /// outer one is the coldest colour and the inner one the warmest.
+        ///
+        /// Set these to where the picture's three regions actually are, not to the
+        /// extremes of the data. Everything outside the outer radius clamps to the
+        /// cold end, which is what makes the incoming blades read as one colour
+        /// along their length rather than fading through blue as they approach.
+        /// Anchor it out at the seeding radius instead and the ramp spends most of
+        /// its range on the approach, leaving the blades blue and the distinction
+        /// the caption draws invisible.
+        float colorRadiusOuter = 2.5f;
+        float colorRadiusInner = 0.6f;
 
         /// Tube radius, as a fraction of the core radius. Held in core units so a
         /// tube keeps its gauge relative to the structure as tau falls; a radius
@@ -90,13 +118,17 @@ namespace vis
         /// shell of overlapping tubes.
         float traceStepInCoreTimes = 0.0133f;
 
-        // Forward only, and long: a trajectory has to travel in from the outer
-        // seeding radius, get caught by the swirl, and then wind its way up or
-        // down the column. Tracing backwards as well would only add the mirror of
-        // a journey the picture already shows. `stepSize` here is overwritten from
-        // `traceStepInCoreTimes`.
+        // Forward only, and just long enough. A trajectory has to travel in from
+        // the outer seeding radius, get caught by the swirl, and wind its way up
+        // or down the column; past that it is carried back out and fans away at
+        // the ends, which buys nothing and hides the column behind it. Measured
+        // over the traced points, six hundred steps reaches the same innermost
+        // radius as eighteen hundred, with a third of the samples inside one core
+        // radius instead of a ninth, and no fan-out at all. Tracing backwards as
+        // well would only add the mirror of a journey the picture already shows.
+        // `stepSize` here is overwritten from `traceStepInCoreTimes`.
         IntegralLineTrace3DParams traceParams{
-            .steps = 900,
+            .steps = 600,
             .stepSize = 0.004f,
             .direction = TraceDirection3D::Forward,
             .scheme = TraceIntegrationScheme3D::RK4,
@@ -110,6 +142,26 @@ namespace vis
     inline LineScalarFn navierStokesRotationRate()
     {
         return lineScalars::angularRate({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    }
+
+    /// Rotation rate on the dividing plane at a radius given in core radii.
+    ///
+    /// The colour range is pinned to this rather than taken from whatever was
+    /// traced. Two reasons. A quantile of the traced points is a property of the
+    /// seeding, so the same radius could come out teal in one frame and blue in
+    /// the next; and during the collapse the range would be re-derived every
+    /// frame, so a trajectory would change colour while standing still. Anchored
+    /// to the field, colour means one radius and keeps meaning it.
+    inline float coreRotationRateAt(const float radiusInCoreRadii,
+                                    const fieldGenerators3d::NavierStokesCoreParams& coreParams)
+    {
+        const float lr = fieldGenerators3d::navierStokesCoreScales(coreParams).radialExtent;
+        const float r = std::max(radiusInCoreRadii, 1.0e-4f) * lr;
+
+        // On the +X axis the azimuthal direction is -Z, so the swirl is the third
+        // component and the rate is that over the radius.
+        const Vec3f v = fieldGenerators3d::navierStokesCoreField({r, 0.0f, 0.0f}, 0.0f, &coreParams);
+        return std::abs(v[2]) / r;
     }
 
     /// Tube settings for the figure: rotation rate through the vortex ramp, and a
@@ -305,6 +357,16 @@ namespace vis
         NavierStokesSceneParams scaled = params;
         scaled.tubeParams.radius = params.tubeRadiusInCoreRadii
             * fieldGenerators3d::navierStokesCoreScales(*owned->_coreParams).radialExtent;
+
+        const float rateOuter = coreRotationRateAt(params.colorRadiusOuter, *owned->_coreParams);
+        const float rateInner = coreRotationRateAt(params.colorRadiusInner, *owned->_coreParams);
+        scaled.tubeParams.scalarRange.scalarMin = rateOuter;
+        scaled.tubeParams.scalarRange.scalarMax = rateInner;
+        scaled.wideLineStyle.range.scalarMin = rateOuter;
+        scaled.wideLineStyle.range.scalarMax = rateInner;
+
+        spdlog::debug("[NavierStokes] colour range: {:.4g} at {:.1f} core radii to {:.4g} at {:.1f}",
+            rateOuter, params.colorRadiusOuter, rateInner, params.colorRadiusInner);
 
         owned->_scene = buildStreamlineScene(engine, std::move(device), std::move(lines), scaled);
         if (!owned->_scene) {

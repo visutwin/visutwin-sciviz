@@ -17,30 +17,42 @@ namespace vis
     namespace colorRamps
     {
         /**
-         * Rotation rate in a vortex: deep blue where the fluid barely turns,
-         * through royal blue and turquoise, to amber where it turns fastest.
+         * Rotation rate in a vortex: teal where the fluid barely turns, deepening
+         * through blue, to amber where it turns fastest.
          *
-         * Matched to the figure at the head of OpenAI's Navier-Stokes post, where
-         * orange marks faster angular rotation and teal slower. The pale band near
-         * the top is what keeps the two ends from meeting as a hard seam, and it
-         * lands where the rotation rate crosses from the outer swirl into the core.
+         * Matched to the figure at the head of OpenAI's Navier-Stokes post. Its
+         * caption says orange marks faster angular rotation and TEAL slower, and
+         * the image bears that out: measured by distance from the drawn axis, the
+         * outermost trajectories there are 99% teal, the middle band blue, and the
+         * warm tones appear only in the innermost band. Teal therefore belongs at
+         * the cold end and blue in the middle, which is the opposite of the more
+         * usual blue-to-cyan direction.
+         *
+         * The stop positions are set from the traced field rather than by eye.
+         * With the colour range anchored between four and half a core radius, the
+         * mean normalized value inside one core radius is 0.83, between one and
+         * two it is 0.52, between two and three 0.14, and beyond three it pins at
+         * zero. The warm stop therefore has to start below 0.8 or the core comes
+         * out blue.
+         *
+         * The jump from deep blue into amber is abrupt on purpose. There is no
+         * transitional band in the original either: the warm core simply sits
+         * inside the blue coil, and the pale highlights on it are the lighting,
+         * not a stop.
          *
          * These are base colours for a lit surface, and a lit tube against a dark
-         * ground loses most of its lower half to shadow. That is why even the cold
-         * end is a saturated blue rather than a navy: a stop dark enough to look
-         * right on a swatch disappears entirely once it is shaded.
+         * ground loses most of its lower half to shadow, so every stop is more
+         * saturated than it would be on a swatch.
          */
         inline const std::vector<TFStop>& vortexRateStops()
         {
             static const std::vector<TFStop> stops = {
-                {0.00f, {0.098f, 0.267f, 0.639f, 1.0f}},   // deep blue
-                {0.18f, {0.114f, 0.451f, 0.878f, 1.0f}},   // royal blue
-                {0.38f, {0.129f, 0.667f, 0.910f, 1.0f}},   // blue-cyan
-                {0.56f, {0.271f, 0.878f, 0.949f, 1.0f}},   // cyan
-                {0.70f, {0.580f, 0.945f, 0.941f, 1.0f}},   // turquoise
-                {0.82f, {0.945f, 0.902f, 0.804f, 1.0f}},   // pale
-                {0.91f, {0.976f, 0.769f, 0.322f, 1.0f}},   // amber
-                {1.00f, {0.929f, 0.545f, 0.098f, 1.0f}},   // orange
+                {0.00f, {0.322f, 0.941f, 0.949f, 1.0f}},   // teal, slowest
+                {0.18f, {0.157f, 0.784f, 0.929f, 1.0f}},   // teal-blue
+                {0.40f, {0.114f, 0.478f, 0.878f, 1.0f}},   // royal blue
+                {0.62f, {0.110f, 0.286f, 0.667f, 1.0f}},   // deep blue
+                {0.74f, {0.898f, 0.541f, 0.114f, 1.0f}},   // amber
+                {1.00f, {0.976f, 0.780f, 0.341f, 1.0f}},   // bright amber, fastest
             };
             return stops;
         }

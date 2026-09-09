@@ -18,7 +18,7 @@
 //   [  ]  step tau toward and away from the singular time
 //   SPACE  run the collapse: sweep tau down to the singular time and back
 //   L  switch tubes / wide lines             K  cycle the colour source
-//   A  toggle supersampling
+//   A  cycle anti-aliasing: off, standard, high
 //
 
 #define NS_PRIVATE_IMPLEMENTATION
@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <iterator>
 
 #include <QuartzCore/QuartzCore.hpp>
 
@@ -88,6 +89,57 @@ namespace
         default:
             break;
         }
+    }
+
+    /// Anti-aliasing settings for the offscreen scene target.
+    ///
+    /// Thin tubes crossing each other are the worst case for aliasing: at this
+    /// gauge the coil turns into moire long before the geometry is wrong.
+    /// Multisampling softens the edges; the render scale draws the scene larger
+    /// than the output and lets the compose blit filter it back down, which also
+    /// catches the shading between edges that multisampling alone leaves alone.
+    ///
+    /// Measured on this scene as mean squared edge gradient, where lower is a
+    /// softer, better resolved edge: scale 1 gives 9009, scale 2 gives 6859,
+    /// scale 3 gives 6349, scale 4 gives 6333. Past two the returns are small and
+    /// the cost is quadratic, so ultra exists for stills rather than for use.
+    ///
+    /// Those numbers only hold since the compose pass learned to reduce over the
+    /// whole footprint. Before that a scale above two made the image WORSE than
+    /// scale one, because the single bilinear tap it fetched with covers the
+    /// footprint exactly at two and only a corner of it above.
+    struct AaLevel
+    {
+        const char* name;
+        int samples;
+        float renderScale;
+    };
+
+    constexpr AaLevel kAaLevels[] = {
+        {"off", 1, 1.0f},
+        {"standard", 4, 1.0f},
+        {"high", 4, 2.0f},
+        {"ultra", 4, 3.0f},
+    };
+
+    void applyAa(CameraComponent* cameraComp, const AaLevel& level, const int deviceMaxSamples)
+    {
+        if (!cameraComp) {
+            return;
+        }
+
+        // Ask for no more than the device grants. Over-asking is silently clamped
+        // deeper down, which makes a log line claiming eight samples a lie.
+        const int samples = std::min(level.samples, std::max(deviceMaxSamples, 1));
+
+        auto rendering = cameraComp->rendering();
+        rendering.toneMapping = TONEMAP_ACES;
+        rendering.samples = samples;
+        rendering.renderTargetScale = level.renderScale;
+        cameraComp->setRendering(rendering);
+
+        spdlog::info("Anti-aliasing: {} ({}x MSAA, render scale {:.1f})",
+            level.name, samples, level.renderScale);
     }
 
     const char* nameOf(const ColorSource source)
@@ -253,26 +305,15 @@ int main()
     cameraControls->setOrbitDistance(sceneRadius * 2.9f);
     cameraControls->storeResetState();
 
+    // A display that is not high density has one device pixel per screen pixel,
+    // so it needs the most help. A high-density one is already supersampling in
+    // hardware and the render scale on top buys little for four times the pixels.
+    const float pixelDensity = SDL_GetWindowPixelDensity(window);
+    const int deviceMaxSamples = graphicsDevice->maxSamples();
+    int aaLevel = pixelDensity < 1.5f ? 2 : 1;
+    applyAa(cameraComp, kAaLevels[aaLevel], deviceMaxSamples);
+
     if (cameraComp) {
-        // Thin tubes crossing each other are the worst case for aliasing: at this
-        // gauge the coil turns into moiré long before the geometry is wrong.
-        // Multisampling the offscreen scene target is the same treatment the
-        // depth-of-field example gives its scene.
-        auto rendering = cameraComp->rendering();
-        rendering.toneMapping = TONEMAP_ACES;
-        rendering.samples = 4;
-
-        // On a display that is not high density there is one device pixel per
-        // screen pixel, and multisampling alone still leaves the coil crawling.
-        // Render the scene larger than the output and let the compose blit filter
-        // it back down. A high-density display is already doing this in hardware.
-        const float density = SDL_GetWindowPixelDensity(window);
-        rendering.renderTargetScale = density < 1.5f ? 2.0f : 1.0f;
-        cameraComp->setRendering(rendering);
-
-        spdlog::info("Anti-aliasing: {}x MSAA, render scale {:.1f} (pixel density {:.1f})",
-            rendering.samples, rendering.renderTargetScale, density);
-
         // Temporal accumulation is the wrong tool here. Every frame of the
         // collapse is a fresh trace, so there is no previous frame to reuse and
         // TAA would smear one core across the next.
@@ -325,7 +366,7 @@ int main()
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("Core: [ ] step tau, SPACE run the collapse");
-    spdlog::info("Draw: L tubes/wide lines, K colour source, A toggle supersampling");
+    spdlog::info("Draw: L tubes/wide lines, K colour source, A cycle anti-aliasing");
 
     bool running = true;
     const uint64_t perfFreq = SDL_GetPerformanceFrequency();
@@ -360,10 +401,8 @@ int main()
                 retrace(params.coreParams.tau);
                 spdlog::info("Colour source: {}", nameOf(colorSource));
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_A && cameraComp) {
-                auto rendering = cameraComp->rendering();
-                rendering.renderTargetScale = rendering.renderTargetScale > 1.5f ? 1.0f : 2.0f;
-                cameraComp->setRendering(rendering);
-                spdlog::info("Render scale: {:.1f}", rendering.renderTargetScale);
+                aaLevel = (aaLevel + 1) % static_cast<int>(std::size(kAaLevels));
+                applyAa(cameraComp, kAaLevels[aaLevel], deviceMaxSamples);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F && cameraControls) {
                 cameraControls->focus(Vector3(0.0f, 0.0f, 0.0f), sceneRadius * 2.0f);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_R && cameraControls) {

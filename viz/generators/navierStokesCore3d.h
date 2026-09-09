@@ -80,7 +80,13 @@ namespace vis
             /// rotation rate has already collapsed. That separation is what makes
             /// a distant trajectory travel almost straight inward before the swirl
             /// catches it and winds it into the column.
-            float meridionalWidth = 3.5f;
+            ///
+            /// It also sets how long the incoming trajectories are on screen.
+            /// Widen it and fluid far out is pulled in briskly, so the approach is
+            /// over in a moment and almost nothing is drawn where the rotation is
+            /// slowest; narrow it and the same fluid drifts in, tracing the long
+            /// slow blades that carry the cold end of the colour ramp.
+            float meridionalWidth = 2.5f;
 
             /// Axial reach of the meridional cell, as a multiple of the core
             /// height. The core height sets where the flow turns over; this
