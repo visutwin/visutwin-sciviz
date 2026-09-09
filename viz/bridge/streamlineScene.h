@@ -95,14 +95,12 @@ namespace vis
         TubeMeshBridgeResult resources{};
     };
 
-    /// Sweep the lines into a tube mesh and wrap it in an unparented entity.
-    inline StreamlineTubes createStreamlineTubes(visutwin::canvas::GraphicsDevice* device,
-                                                 const LineSet3D& lines,
-                                                 const StreamlineSceneParams& params)
+    /// Sweep the lines into a tube mesh. Pure CPU, so this is the half that can
+    /// run somewhere other than the thread owning the graphics device.
+    inline TubeMesh generateStreamlineTubeMesh(const LineSet3D& lines,
+                                               const StreamlineSceneParams& params)
     {
-        using namespace visutwin::canvas;
-
-        if (!device || lines.empty()) {
+        if (lines.empty()) {
             return {};
         }
 
@@ -110,11 +108,24 @@ namespace vis
         tubeParams.speedMax = std::max(lines.maxSpeed(), 0.001f);
 
         TubeMeshGenerator tubeGen;
-        const TubeMesh tubeMesh = tubeGen.generate(lines, tubeParams);
+        TubeMesh mesh = tubeGen.generate(lines, tubeParams);
 
         spdlog::debug("[StreamlineScene] Tube mesh: {} vertices, {} triangles",
-            tubeMesh.vertexCount(), tubeMesh.triangleCount());
+            mesh.vertexCount(), mesh.triangleCount());
+        return mesh;
+    }
 
+    /// Upload an already swept tube mesh and wrap it in an unparented entity.
+    /// This is the half that has to run on the graphics thread.
+    inline StreamlineTubes uploadStreamlineTubes(visutwin::canvas::GraphicsDevice* device,
+                                                 const TubeMesh& tubeMesh,
+                                                 const StreamlineSceneParams& params)
+    {
+        using namespace visutwin::canvas;
+
+        if (!device) {
+            return {};
+        }
         if (tubeMesh.empty()) {
             spdlog::warn("[StreamlineScene] Empty tube mesh");
             return {};
@@ -146,12 +157,24 @@ namespace vis
         return {entity, std::move(bridgeResult)};
     }
 
+    /// Sweep and upload in one go, on the graphics thread.
+    inline StreamlineTubes createStreamlineTubes(visutwin::canvas::GraphicsDevice* device,
+                                                 const LineSet3D& lines,
+                                                 const StreamlineSceneParams& params)
+    {
+        if (!device || lines.empty()) {
+            return {};
+        }
+        return uploadStreamlineTubes(device, generateStreamlineTubeMesh(lines, params), params);
+    }
+
     class StreamlineScene;
 
     inline std::unique_ptr<StreamlineScene> buildStreamlineScene(
         visutwin::canvas::Engine* engine,
         std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
         LineSet3D lines,
+        TubeMesh tubeMesh,
         const StreamlineSceneParams& params);
 
     /**
@@ -250,7 +273,7 @@ namespace vis
     private:
         friend std::unique_ptr<StreamlineScene> buildStreamlineScene(
             visutwin::canvas::Engine*, std::shared_ptr<visutwin::canvas::GraphicsDevice>,
-            LineSet3D, const StreamlineSceneParams&);
+            LineSet3D, TubeMesh, const StreamlineSceneParams&);
 
         LineSet3D _lines;
         visutwin::canvas::Entity* _tubeEntity = nullptr;
@@ -263,10 +286,14 @@ namespace vis
     /// Build whichever representations the params ask for from an already traced
     /// line set, attaching each to the engine root. Returns null when the set is
     /// empty or nothing was requested.
+    ///
+    /// `tubeMesh` may be a mesh already swept elsewhere — on a worker thread, say.
+    /// Pass an empty one to sweep it here.
     inline std::unique_ptr<StreamlineScene> buildStreamlineScene(
         visutwin::canvas::Engine* engine,
         std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
         LineSet3D lines,
+        TubeMesh tubeMesh,
         const StreamlineSceneParams& params)
     {
         if (engine == nullptr || device == nullptr) {
@@ -286,7 +313,10 @@ namespace vis
         scene->_lines = std::move(lines);
 
         if (params.buildTubes) {
-            auto tubes = createStreamlineTubes(device.get(), scene->_lines, params);
+            if (tubeMesh.empty()) {
+                tubeMesh = generateStreamlineTubeMesh(scene->_lines, params);
+            }
+            auto tubes = uploadStreamlineTubes(device.get(), tubeMesh, params);
             if (tubes.entity != nullptr) {
                 scene->_tubeEntity = tubes.entity;
                 scene->_tubeResources = std::move(tubes.resources);

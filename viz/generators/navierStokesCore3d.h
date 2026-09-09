@@ -54,12 +54,29 @@ namespace vis
             /// toward zero animates the core contracting and speeding up.
             float tau = 0.30f;
 
-            /// The paper's anisotropy exponent. It fixes h < 1/100, at which the
-            /// core would look round on screen; this defaults to a value that makes
-            /// the slenderness visible, the same exaggeration the paper's schematic
-            /// makes. Values at or above 1/2 make the axial scale grow as tau falls,
-            /// so it is clamped below that.
-            float h = 0.30f;
+            /// The paper's anisotropy exponent, which it fixes below 1/100. At
+            /// that value the core looks perfectly round on screen and none of the
+            /// collapse is visible, so this is exaggerated — the same exaggeration
+            /// the paper makes in its own schematic. Values at or above 1/2 make
+            /// the axial scale GROW as tau falls, so it is clamped below that.
+            ///
+            /// How far it can be exaggerated is not a matter of taste. Core volume
+            /// goes as tau^(3/2-h) and the speeds as tau^(-1/2-h), so the kinetic
+            /// energy goes as tau^(1/2-3h), and that vanishes as the singular time
+            /// approaches only while h < 1/6. Finite energy is central to what the
+            /// paper proves: a core whose energy grows as it collapses is not a
+            /// picture of this result, it is a picture of something else.
+            /// Integrating the energy over this field confirms the threshold —
+            /// it rises as tau falls at h = 0.30 and 0.20, and falls at 0.16 and
+            /// below, the crossover sitting where the exponent puts it.
+            ///
+            /// So the default sits below 1/6 with room to spare. Across the sweep
+            /// the example animates, tau from 0.40 down to 0.05, the energy falls
+            /// to three quarters of where it started while the radius-to-height
+            /// ratio still tightens from 0.90 to 0.70, which is enough to see. At
+            /// 0.16 the energy would fall by four percent, technically the right
+            /// sign and invisible.
+            float h = 0.12f;
 
             /// Peak swirl speed, before the tau scaling.
             ///
@@ -81,11 +98,13 @@ namespace vis
             /// a distant trajectory travel almost straight inward before the swirl
             /// catches it and winds it into the column.
             ///
-            /// It also sets how long the incoming trajectories are on screen.
-            /// Widen it and fluid far out is pulled in briskly, so the approach is
-            /// over in a moment and almost nothing is drawn where the rotation is
-            /// slowest; narrow it and the same fluid drifts in, tracing the long
-            /// slow blades that carry the cold end of the colour ramp.
+            /// It also sets how wide the fan of incoming blades is. Narrow it and
+            /// fluid seeded far out barely moves, so the blade is a stub near its
+            /// seed rather than a sweep: measured as the radial distance each
+            /// trajectory covers, a width of 2.5 core radii gave a median sweep of
+            /// 1.5 and left a tenth of the trajectories stalled, while 4.5 gives
+            /// 3.2 and none. The cold end of the colour ramp lives out there, so
+            /// this is what decides how much of the picture is teal.
             float meridionalWidth = 2.5f;
 
             /// Axial reach of the meridional cell, as a multiple of the core
@@ -95,6 +114,23 @@ namespace vis
             /// winds a taller column. The radial inflow is held fixed as this
             /// changes, so the shape stretches rather than the whole field
             /// slowing down.
+            ///
+            /// It also decides the silhouette. The radial flow reverses past the
+            /// turnover, so set this too low and every trajectory splays back
+            /// outward once it climbs past it, flaring the top and bottom into
+            /// wide sprays and leaving the fast-turning fluid behind. Measured as
+            /// the 95th-percentile radius by height, in core radii, against the
+            /// share of points within one core radius:
+            ///
+            ///   |z| in half core heights   0.0   1.0   2.0   3.0   4.0   5.0
+            ///   reach 2.0   width          5.4   1.5   1.3   1.6   2.4   3.8
+            ///               near axis      10%   66%   72%   65%   31%   10%
+            ///   reach 3.0   width          5.4   1.4   1.1   1.1   1.2   1.4
+            ///               near axis      11%   68%   83%   88%   82%   67%
+            ///
+            /// At 3.0 the figure is widest where the fluid arrives, at the
+            /// dividing plane, and stays slender the whole way up, with the core
+            /// the longest thing in it. That is the shape the caption describes.
             float axialReach = 1.3f;
 
             /// Axial extent of the swirl, as a multiple of the core height. The

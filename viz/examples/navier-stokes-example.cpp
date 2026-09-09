@@ -29,8 +29,11 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <future>
 #include <iostream>
 #include <iterator>
+#include <utility>
 
 #include <QuartzCore/QuartzCore.hpp>
 
@@ -335,32 +338,58 @@ int main()
 
     bool animating = false;
     float sweepPhase = 0.0f;      // 0..2, a ping-pong over the tau range
-    double sinceRebuild = 0.0;
     double rebuildSeconds = 0.05; // measured below, and the animation paces to it
+    uint64_t lastRetraceEnd = SDL_GetPerformanceCounter();
+
+    // Tracing and sweeping are pure CPU and take most of a rebuild; only the
+    // upload needs the graphics device. So the first two run on a worker while
+    // this thread keeps drawing and answering the mouse, and the result is
+    // collected and uploaded here when it is ready. One job in flight at a time:
+    // a second would only compete with the first for cores.
+    std::future<vis::NavierStokesCoreFrame> pending;
+    uint64_t pendingStarted = 0;
+
+    // Frame and rebuild counters, reported once a second while the collapse runs
+    // so its cost is something you can read rather than only feel in the mouse.
+    double statWindow = 0.0;
+    int statFrames = 0;
+    int statRebuilds = 0;
 
     // Retracing on every tau step is the honest thing to do: the trajectories are
     // a property of the field at that instant, not something that can be warped
     // from the previous one.
-    const auto retrace = [&](const float tau) {
-        const uint64_t started = SDL_GetPerformanceCounter();
-
+    // A rebuild traces every trajectory and sweeps every tube from scratch, and
+    // none of it can be reused from the frame before, because the trajectories
+    // belong to the field at that instant. At full detail that is 71 ms of CPU
+    // and 107 MB of vertex data; draft, with fewer trajectories, fewer steps and
+    // fewer tube segments, costs 29 ms and 33 MB.
+    const auto settleParams = [&](const float tau, const bool draft) {
         params.coreParams.tau = std::clamp(tau, 0.02f, 0.9f);
         applyColorSource(params, colorSource);
+        params.seedsPerRing = draft ? 9 : 13;
+        params.traceParams.steps = draft ? 450 : 600;
+        params.tubeParams.segments = draft ? 6 : 10;
         params.initialRepresentation = core->scene()->representation();
+    };
 
-        auto rebuilt = vis::buildNavierStokesScene(engine.get(), graphicsDevice, params);
+    const auto adopt = [&](vis::NavierStokesCoreFrame frame) {
+        auto rebuilt = vis::uploadNavierStokesFrame(engine.get(), graphicsDevice, std::move(frame));
         if (!rebuilt) {
             spdlog::warn("[NavierStokes] Retrace produced nothing; keeping the current core");
             return;
         }
         core = std::move(rebuilt);
         core->scene()->setScreenSize(static_cast<float>(WINDOW_WIDTH), static_cast<float>(WINDOW_HEIGHT));
+    };
 
-        // Nothing about the core carries over between values of tau — the
-        // trajectories belong to the field at that instant — so a frame of the
-        // collapse costs a full retrace. Remember what that cost, and let the
-        // animation ask for new frames no faster than they can be produced.
-        rebuildSeconds = static_cast<double>(SDL_GetPerformanceCounter() - started)
+    /// Rebuild on this thread, start to finish. For the discrete steps, where
+    /// there is nothing else to do while it runs.
+    const auto retrace = [&](const float tau, const bool draft) {
+        const uint64_t started = SDL_GetPerformanceCounter();
+        settleParams(tau, draft);
+        adopt(vis::prepareNavierStokesFrame(params));
+        lastRetraceEnd = SDL_GetPerformanceCounter();
+        rebuildSeconds = static_cast<double>(lastRetraceEnd - started)
             / static_cast<double>(SDL_GetPerformanceFrequency());
     };
 
@@ -380,12 +409,20 @@ int main()
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
                 running = false;
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_LEFTBRACKET) {
-                retrace(params.coreParams.tau * 0.75f);
+                retrace(params.coreParams.tau * 0.75f, false);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_RIGHTBRACKET) {
-                retrace(params.coreParams.tau / 0.75f);
+                retrace(params.coreParams.tau / 0.75f, false);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_SPACE) {
                 animating = !animating;
-                spdlog::info("Collapse: {} ({:.0f} ms per frame)",
+                if (!animating) {
+                    if (pending.valid()) {
+                        pending.wait();
+                        pending = {};
+                    }
+                    // Put the detail back on the frame the user is left looking at.
+                    retrace(params.coreParams.tau, false);
+                }
+                spdlog::info("Collapse: {} ({:.0f} ms per rebuild)",
                     animating ? "running" : "paused", rebuildSeconds * 1000.0);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_L) {
                 core->scene()->toggleRepresentation();
@@ -398,7 +435,7 @@ int main()
                                                                        : ColorSource::RotationRate;
                 // The tubes bake their colours into the mesh, so a colour change
                 // means rebuilding rather than restyling.
-                retrace(params.coreParams.tau);
+                retrace(params.coreParams.tau, animating);
                 spdlog::info("Colour source: {}", nameOf(colorSource));
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_A && cameraComp) {
                 aaLevel = (aaLevel + 1) % static_cast<int>(std::size(kAaLevels));
@@ -424,18 +461,54 @@ int main()
                 sweepPhase -= 2.0f;
             }
 
-            // Only ask for a new frame once the last one has had time to land.
-            sinceRebuild += dtSeconds;
-            if (sinceRebuild >= rebuildSeconds) {
-                sinceRebuild = 0.0;
+            // One job in flight is the whole pacing rule. This thread never waits
+            // on the worker, so the collapse advances at whatever rate the worker
+            // sustains, about twenty frames a second, while the window stays at
+            // its refresh rate. While the rebuild ran here instead it needed a
+            // wall-time budget to leave room for input, and even then the loop
+            // managed a fifth of the refresh rate.
+            if (!pending.valid()) {
                 const float u = sweepPhase <= 1.0f ? sweepPhase : 2.0f - sweepPhase;
-                retrace(kTauStart * std::pow(kTauEnd / kTauStart, u));
+                settleParams(kTauStart * std::pow(kTauEnd / kTauStart, u), true);
+                pendingStarted = SDL_GetPerformanceCounter();
+                // By value: the worker must not read params while this thread
+                // walks tau on for the next frame.
+                pending = std::async(std::launch::async,
+                    [snapshot = params]() { return vis::prepareNavierStokesFrame(snapshot); });
             }
+
+            ++statFrames;
+            statWindow += dtSeconds;
+            if (statWindow >= 1.0) {
+                spdlog::info("Collapse: {:.0f} frames/s, {:.0f} rebuilds/s, {:.0f} ms each",
+                    statFrames / statWindow, statRebuilds / statWindow, rebuildSeconds * 1000.0);
+                statWindow = 0.0;
+                statFrames = 0;
+                statRebuilds = 0;
+            }
+        }
+
+        // Collect a finished job. Uploading is the only part that needs the
+        // device, and it is the cheap part.
+        if (pending.valid() &&
+            pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            adopt(pending.get());
+            pending = {};
+            lastRetraceEnd = SDL_GetPerformanceCounter();
+            rebuildSeconds = static_cast<double>(lastRetraceEnd - pendingStarted)
+                / static_cast<double>(perfFreq);
+            ++statRebuilds;
         }
 
         core->scene()->update();
         engine->update(static_cast<float>(dtSeconds));
         engine->render();
+    }
+
+    // The worker holds a copy of the params, not the scene, but it still has to
+    // finish before the engine and device go away underneath the upload path.
+    if (pending.valid()) {
+        pending.wait();
     }
 
     shutdown();

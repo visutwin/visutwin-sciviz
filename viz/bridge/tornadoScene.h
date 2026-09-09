@@ -212,6 +212,6 @@ namespace vis
         const TornadoSceneParams& params = TornadoSceneParams{})
     {
         spdlog::info("[TornadoScene] Generating tornado visualization...");
-        return buildStreamlineScene(engine, std::move(device), traceTornadoLines(params), params);
+        return buildStreamlineScene(engine, std::move(device), traceTornadoLines(params), TubeMesh{}, params);
     }
 }

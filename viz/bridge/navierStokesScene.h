@@ -100,6 +100,14 @@ namespace vis
         /// fixed in world units would thin away to nothing as the core contracts.
         float tubeRadiusInCoreRadii = 0.026f;
 
+        /// How much of the height spread the OUTERMOST ring gets, as a fraction
+        /// of what the innermost gets. The inflow that feeds the core arrives
+        /// along the dividing plane, so the blades belong in a thin band at the
+        /// equator; only fluid already inside the column is spread through its
+        /// height. Give every ring the same spread and the fan smears over the
+        /// whole column instead of fanning out of its middle.
+        float seedHeightOuterScale = 1.0f;
+
         /// Rotation between successive rings, in turns. An irrational-ish value
         /// keeps rings from stacking into visible spokes.
         float ringTwist = 0.618f;
@@ -240,7 +248,8 @@ namespace vis
             const float ht = layers == 1
                 ? 0.5f
                 : static_cast<float>(layer) / static_cast<float>(layers - 1);
-            const float z = (params.seedHeightMin + (params.seedHeightMax - params.seedHeightMin) * ht) * lz;
+            const float heightOffset =
+                (params.seedHeightMin + (params.seedHeightMax - params.seedHeightMin) * ht) * lz;
 
             for (int ring = 0; ring < rings; ++ring) {
                 // Spread the rings geometrically: the rotation rate falls off like
@@ -251,6 +260,22 @@ namespace vis
                     : static_cast<float>(ring) / static_cast<float>(rings - 1);
                 const float radius = lr * params.seedRadiusMin
                     * std::pow(params.seedRadiusMax / std::max(params.seedRadiusMin, 1.0e-3f), rt);
+
+                // Squeeze the height spread towards the plane as the ring widens.
+                const float heightScale =
+                    1.0f + (std::clamp(params.seedHeightOuterScale, 0.0f, 1.0f) - 1.0f) * rt;
+                float z = heightOffset * heightScale;
+
+                // The dividing plane is invariant: the axial velocity vanishes on
+                // it, so a seed placed there circles in it forever and draws a
+                // flat disc instead of a trajectory. An odd layer count over a
+                // symmetric range puts one sheet exactly there, and the squeeze
+                // above pulls the outer rings towards it, so nudge anything that
+                // lands on it rather than relying on the caller to avoid it.
+                const float minOffset = 0.03f * lz;
+                if (std::abs(z) < minOffset) {
+                    z = minOffset;
+                }
 
                 const float phase = twoPi * params.ringTwist * static_cast<float>(ringIndex++);
                 for (int i = 0; i < perRing; ++i) {
@@ -279,6 +304,62 @@ namespace vis
 
         return lines;
     }
+
+    /**
+     * Everything a frame of the core needs that can be computed without a
+     * graphics device: the trajectories, and the tube mesh swept from them.
+     *
+     * The split exists so the expensive half can run somewhere other than the
+     * thread that owns the device. Tracing and sweeping are most of the cost of a
+     * frame and touch no GPU resource; only the upload does.
+     */
+    struct NavierStokesCoreFrame
+    {
+        fieldGenerators3d::NavierStokesCoreParams coreParams{};
+        NavierStokesSceneParams params{};   ///< with the tau-derived values resolved
+        LineSet3D lines;
+        TubeMesh tubeMesh;                  ///< empty when tubes were not asked for
+
+        [[nodiscard]] bool valid() const { return !lines.empty(); }
+    };
+
+    /// Trace the core and sweep its tubes on the calling thread. Touches no
+    /// graphics device, so a worker can run this while the main thread draws.
+    inline NavierStokesCoreFrame prepareNavierStokesFrame(const NavierStokesSceneParams& params)
+    {
+        NavierStokesCoreFrame frame;
+        frame.coreParams = params.coreParams;
+        frame.params = params;
+
+        // The field reads its parameters through a pointer, so it has to be the
+        // frame's own copy: the caller's may be gone by the time this returns.
+        frame.lines = traceNavierStokesCore(params, &frame.coreParams);
+        if (!frame.valid()) {
+            return frame;
+        }
+
+        const auto scales = fieldGenerators3d::navierStokesCoreScales(frame.coreParams);
+        frame.params.tubeParams.radius = params.tubeRadiusInCoreRadii * scales.radialExtent;
+
+        const float rateOuter = coreRotationRateAt(params.colorRadiusOuter, frame.coreParams);
+        const float rateInner = coreRotationRateAt(params.colorRadiusInner, frame.coreParams);
+        frame.params.tubeParams.scalarRange.scalarMin = rateOuter;
+        frame.params.tubeParams.scalarRange.scalarMax = rateInner;
+        frame.params.wideLineStyle.range.scalarMin = rateOuter;
+        frame.params.wideLineStyle.range.scalarMax = rateInner;
+
+        if (frame.params.buildTubes) {
+            frame.tubeMesh = generateStreamlineTubeMesh(frame.lines, frame.params);
+        }
+        return frame;
+    }
+
+    class NavierStokesScene;
+
+    inline std::unique_ptr<NavierStokesScene> uploadNavierStokesFrame(
+        visutwin::canvas::Engine* engine,
+        std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
+        NavierStokesCoreFrame frame);
 
     /**
      * The core scene: the trajectories plus whichever representations were asked
@@ -331,48 +412,45 @@ namespace vis
         }
 
     private:
-        friend std::unique_ptr<NavierStokesScene> buildNavierStokesScene(
+        friend std::unique_ptr<NavierStokesScene> uploadNavierStokesFrame(
             visutwin::canvas::Engine*, std::shared_ptr<visutwin::canvas::GraphicsDevice>,
-            const NavierStokesSceneParams&);
+            NavierStokesCoreFrame);
 
         std::unique_ptr<fieldGenerators3d::NavierStokesCoreParams> _coreParams;
         std::unique_ptr<StreamlineScene> _scene;
     };
 
-    /// Trace the core once and build whichever representations the params ask for.
-    /// Returns null when the trace yields nothing.
+    /// Upload a prepared frame and attach it to the scene. Must run on the thread
+    /// that owns the graphics device.
+    inline std::unique_ptr<NavierStokesScene> uploadNavierStokesFrame(
+        visutwin::canvas::Engine* engine,
+        std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
+        NavierStokesCoreFrame frame)
+    {
+        if (!frame.valid()) {
+            spdlog::warn("[NavierStokes] No trajectories to upload");
+            return nullptr;
+        }
+
+        auto owned = std::unique_ptr<NavierStokesScene>(new NavierStokesScene());
+        owned->_coreParams =
+            std::make_unique<fieldGenerators3d::NavierStokesCoreParams>(frame.coreParams);
+        owned->_scene = buildStreamlineScene(engine, std::move(device),
+            std::move(frame.lines), std::move(frame.tubeMesh), frame.params);
+        if (!owned->_scene) {
+            return nullptr;
+        }
+        return owned;
+    }
+
+    /// Trace the core once and build whichever representations the params ask for,
+    /// all on the calling thread. Returns null when the trace yields nothing.
     inline std::unique_ptr<NavierStokesScene> buildNavierStokesScene(
         visutwin::canvas::Engine* engine,
         std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
         const NavierStokesSceneParams& params = NavierStokesSceneParams{})
     {
         spdlog::info("[NavierStokes] Generating blowup core visualization...");
-
-        auto owned = std::unique_ptr<NavierStokesScene>(new NavierStokesScene());
-        owned->_coreParams =
-            std::make_unique<fieldGenerators3d::NavierStokesCoreParams>(params.coreParams);
-
-        LineSet3D lines = traceNavierStokesCore(params, owned->_coreParams.get());
-
-        NavierStokesSceneParams scaled = params;
-        scaled.tubeParams.radius = params.tubeRadiusInCoreRadii
-            * fieldGenerators3d::navierStokesCoreScales(*owned->_coreParams).radialExtent;
-
-        const float rateOuter = coreRotationRateAt(params.colorRadiusOuter, *owned->_coreParams);
-        const float rateInner = coreRotationRateAt(params.colorRadiusInner, *owned->_coreParams);
-        scaled.tubeParams.scalarRange.scalarMin = rateOuter;
-        scaled.tubeParams.scalarRange.scalarMax = rateInner;
-        scaled.wideLineStyle.range.scalarMin = rateOuter;
-        scaled.wideLineStyle.range.scalarMax = rateInner;
-
-        spdlog::debug("[NavierStokes] colour range: {:.4g} at {:.1f} core radii to {:.4g} at {:.1f}",
-            rateOuter, params.colorRadiusOuter, rateInner, params.colorRadiusInner);
-
-        owned->_scene = buildStreamlineScene(engine, std::move(device), std::move(lines), scaled);
-        if (!owned->_scene) {
-            return nullptr;
-        }
-
-        return owned;
+        return uploadNavierStokesFrame(engine, std::move(device), prepareNavierStokesFrame(params));
     }
 }
