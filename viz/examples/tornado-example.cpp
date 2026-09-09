@@ -8,6 +8,7 @@
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
 //   F  focus on scene    R  reset camera     N  toggle normal debug
+//   L  switch tubes / wide lines             K  cycle the wide-line colour source
 //   T  toggle TAA        Y  toggle TAA quality
 //   [  ]  adjust TAA jitter
 //   ESC  quit
@@ -30,6 +31,7 @@
 #include "framework/engine.h"
 #include "log.h"
 #include "../bridge/tornadoScene.h"
+#include "../bridge/wideLineBridge.h"
 #include "../bridge/dataHandle.h"
 #include "../bridge/volumeTexture3d.h"
 #include "../bridge/vectorFieldTexture3d.h"
@@ -250,15 +252,25 @@ int main()
     tornadoParams.scale = 12.0f;
     tornadoParams.posY = 0.0f;
 
-    auto* tornadoEntity = vis::createTornadoScene(graphicsDevice.get(), tornadoParams);
-    if (!tornadoEntity) {
+    // Build both representations from one trace. Tubes are shown first; L swaps.
+    tornadoParams.buildTubes = true;
+    tornadoParams.buildWideLines = true;
+    tornadoParams.initialRepresentation = vis::TornadoRepresentation::Tubes;
+    tornadoParams.wideLineStyle.minWidth = 1.2f;
+    tornadoParams.wideLineStyle.maxWidth = 4.5f;
+    tornadoParams.wideLineStyle.pointStride = 3;
+
+    const auto tornado = vis::buildTornadoScene(engine.get(), graphicsDevice, tornadoParams);
+    if (!tornado) {
         spdlog::error("Failed to create tornado visualization");
         shutdown();
         return -1;
     }
-    tornadoEntity->setEngine(engine.get());
-    engine->root()->addChild(tornadoEntity);
+    tornado->setScreenSize(static_cast<float>(WINDOW_WIDTH), static_cast<float>(WINDOW_HEIGHT));
+    auto* tornadoEntity = tornado->tubeEntity();
     spdlog::info("Tornado visualization added to scene");
+
+    int colorSource = 0;
 
     // ── Camera ──────────────────────────────────────────────────────────
 
@@ -308,6 +320,7 @@ int main()
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("Render: N normal-debug, T toggle TAA, Y TAA quality, [ ] TAA jitter");
+    spdlog::info("Lines: L tubes/wide lines, K cycle the wide-line colour source");
     logTaaState("init");
 
     while (running) {
@@ -341,6 +354,35 @@ int main()
                 taa.jitter = std::min(2.0f, taa.jitter + 0.1f);
                 cameraComp->setTaa(taa);
                 logTaaState("jitter");
+            } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_L) {
+                tornado->toggleRepresentation();
+                spdlog::info("Representation: {}",
+                    tornado->representation() == vis::TornadoRepresentation::WideLines
+                        ? "wide lines" : "tubes");
+            } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_K) {
+                colorSource = (colorSource + 1) % 3;
+                vis::WideLineStyle style = tornadoParams.wideLineStyle;
+                switch (colorSource) {
+                case 1:
+                    // Angular rate spans many decades in a vortex, so the ramp has
+                    // to be logarithmic to show anything but the core.
+                    style.scalar = vis::lineScalars::angularRate();
+                    style.colorMap = vis::lineColorMaps::tealOrange();
+                    style.logScalar = true;
+                    spdlog::info("Wide-line colour: angular rotation rate, log scale (teal to orange)");
+                    break;
+                case 2:
+                    style.scalar = vis::lineScalars::arcFraction();
+                    style.colorMap = vis::lineColorMaps::coolWarm();
+                    spdlog::info("Wide-line colour: position along the line (cool to warm)");
+                    break;
+                default:
+                    style.scalar = vis::lineScalars::speed();
+                    style.colorMap = vis::lineColorMaps::speedRamp();
+                    spdlog::info("Wide-line colour: speed");
+                    break;
+                }
+                tornado->restyleWideLines(style);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F && cameraControls) {
                 cameraControls->focus(bbox.center(), std::max(sceneRadius * 2.0f, 8.0f));
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_R && cameraControls) {
@@ -357,6 +399,7 @@ int main()
         const double dtSeconds = static_cast<double>(nowCounter - prevCounter) / static_cast<double>(perfFreq);
         prevCounter = nowCounter;
 
+        tornado->update();
         engine->update(static_cast<float>(dtSeconds));
         engine->render();
     }

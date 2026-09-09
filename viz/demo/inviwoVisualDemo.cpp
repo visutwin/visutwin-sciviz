@@ -1040,11 +1040,10 @@ namespace vis
     {
         if (!modeRoot) return;
 
-        // Remove old children
+        // Remove old children. removeChild hands back the owning pointer, so
+        // letting it fall out of scope is what frees the node.
         while (!modeRoot->children().empty()) {
-            auto* child = modeRoot->children().back();
-            modeRoot->removeChild(child);
-            delete child;
+            const auto owned = modeRoot->removeChild(modeRoot->children().back().get());
         }
         s_mode5Resources.clear();
 

@@ -376,12 +376,11 @@ namespace vis
             newWaterBridge = createIsosurfaceMesh(device, isoMesh, waterMat);
         }
 
-        // Replace water entity: remove old, create new.
-        // Entity has no removeComponent(), so we swap the entire entity
-        // (same approach as rebuildMode5 in the visual demo).
+        // Replace water entity: remove old, create new. Swapping the whole entity
+        // keeps the mesh, material and buffers replaced together, which is what a
+        // new isosurface needs (same approach as rebuildMode5 in the visual demo).
         if (scene.waterEntity) {
-            scene.rootEntity->removeChild(scene.waterEntity);
-            delete scene.waterEntity;
+            const auto owned = scene.rootEntity->removeChild(scene.waterEntity);
             scene.waterEntity = nullptr;
         }
 
