@@ -1,0 +1,316 @@
+//
+// Navier-Stokes blowup core visualization scene.
+//
+//   Core field -> ring seeds -> RK4 trajectories -> StreamlineScene
+//
+// Draws the picture the OpenAI writeup puts at the head of its Navier-Stokes
+// post: a snapshot of local incompressible motion, trajectories spiralling
+// inward and stretching along the axis, coloured by how fast the fluid is
+// turning rather than how fast it is moving. Orange is faster angular rotation,
+// teal slower, and because the rate falls off steeply with radius the ramp has
+// to be logarithmic to show anything but the core.
+//
+// Seeds are placed on rings whose radii and heights are measured in core radii
+// and core heights, so lowering tau contracts the seeding along with the core
+// and the picture stays framed as the singularity approaches.
+//
+// Usage:
+//   auto scene = vis::buildNavierStokesScene(engine.get(), device, params);
+//   ... every frame:  scene->update();
+//
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <numbers>
+#include <utility>
+#include <vector>
+
+#include <spdlog/spdlog.h>
+
+#include "streamlineScene.h"
+#include "../data/lineColorRamps.h"
+#include "../algorithms/integralLineTracer3d.h"
+#include "../generators/navierStokesCore3d.h"
+#include "../types/seedSet3d.h"
+
+#include "framework/engine.h"
+
+namespace vis
+{
+    /// Parameters controlling the core visualization: the field, the seeding and
+    /// the trace here, everything about drawing the result in the base.
+    struct NavierStokesSceneParams : StreamlineSceneParams
+    {
+        fieldGenerators3d::NavierStokesCoreParams coreParams{};
+
+        /// Tubes carry the figure by default: shaded, tapered, and read as solid
+        /// objects. The wide lines are built too, so L can swap to the cheap
+        /// representation of the same trajectories.
+        NavierStokesSceneParams();
+
+        // ── Seeding ──
+        // Radii are in core radii, heights in core heights, so the seed cloud
+        // follows the core as it contracts.
+        // Seeds sit out where the flow is still nearly radial, in two thin sheets
+        // just off the dividing plane. The plane itself is invariant — the axial
+        // velocity vanishes on it — so a seed placed exactly there would circle
+        // forever without ever rising into the column.
+        int ringCount = 5;
+        int seedsPerRing = 13;
+        float seedRadiusMin = 1.8f;
+        float seedRadiusMax = 4.5f;
+
+        int heightLayers = 2;
+        float seedHeightMin = -0.30f;
+        float seedHeightMax = 0.30f;
+
+        /// Tube radius, as a fraction of the core radius. Held in core units so a
+        /// tube keeps its gauge relative to the structure as tau falls; a radius
+        /// fixed in world units would thin away to nothing as the core contracts.
+        float tubeRadiusInCoreRadii = 0.026f;
+
+        /// Rotation between successive rings, in turns. An irrational-ish value
+        /// keeps rings from stacking into visible spokes.
+        float ringTwist = 0.618f;
+
+        // ── Trace domain ──
+        // Also in core radii and core heights. Trajectories that leave it stop.
+        float domainRadius = 9.0f;
+        float domainHeight = 7.0f;
+
+        /// Integration step, in units of the core's own advective time. That time
+        /// is the core radius over the radial speed, which for this field is
+        /// exactly tau: the core evolves on the timescale of the time it has left.
+        /// Stepping in those units keeps a trajectory the same shape at every tau.
+        /// A step fixed in absolute time would wind the same trajectory tighter
+        /// and tighter as the collapse accelerates, until the picture is a solid
+        /// shell of overlapping tubes.
+        float traceStepInCoreTimes = 0.0133f;
+
+        // Forward only, and long: a trajectory has to travel in from the outer
+        // seeding radius, get caught by the swirl, and then wind its way up or
+        // down the column. Tracing backwards as well would only add the mirror of
+        // a journey the picture already shows. `stepSize` here is overwritten from
+        // `traceStepInCoreTimes`.
+        IntegralLineTrace3DParams traceParams{
+            .steps = 900,
+            .stepSize = 0.004f,
+            .direction = TraceDirection3D::Forward,
+            .scheme = TraceIntegrationScheme3D::RK4,
+            .normalizeSamples = false,
+            .minVelocity = 1.0e-5f
+        };
+    };
+
+    /// The core axis is +Y, matching the field generator, so this is the scalar
+    /// the caption is about: how fast the fluid is turning, not how fast it moves.
+    inline LineScalarFn navierStokesRotationRate()
+    {
+        return lineScalars::angularRate({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    }
+
+    /// Tube settings for the figure: rotation rate through the vortex ramp, and a
+    /// taper so each trajectory ends in a point rather than a cut-off cylinder.
+    inline TubeMeshParams navierStokesTubeParams()
+    {
+        TubeMeshParams tube;
+        tube.radius = 0.014f;
+        tube.segments = 10;
+        tube.capEnds = false;
+        tube.endTaper = 0.14f;
+        tube.transferFn = colorRamps::vortexRate();
+        tube.scalarFn = navierStokesRotationRate();
+        tube.scalarRange.logScalar = true;
+        return tube;
+    }
+
+    /// The wide-line equivalent, for the cheaper representation of the same thing.
+    inline WideLineStyle navierStokesWideLineStyle()
+    {
+        return WideLineStyle{
+            .minWidth = 1.0f,
+            .maxWidth = 5.5f,
+            .cap = visutwin::canvas::LineCap::Round,
+            .join = visutwin::canvas::LineJoin::Round,
+            .range = {.logScalar = true},
+            .pointStride = 2,
+            .colorMap = lineColorMaps::vortexRate(),
+            .scalar = navierStokesRotationRate()
+        };
+    }
+
+    inline NavierStokesSceneParams::NavierStokesSceneParams()
+    {
+        tubeParams = navierStokesTubeParams();
+        wideLineStyle = navierStokesWideLineStyle();
+        materialParams.metalness = 0.0f;
+        materialParams.gloss = 0.82f;
+        buildTubes = true;
+        buildWideLines = true;
+        initialRepresentation = LineRepresentation::Tubes;
+        scale = 6.0f;
+    }
+
+    /// Trace the core field and return the trajectories, in field coordinates
+    /// (before the entity transform).
+    inline LineSet3D traceNavierStokesCore(const NavierStokesSceneParams& params,
+                                           const fieldGenerators3d::NavierStokesCoreParams* coreParams)
+    {
+        using namespace fieldGenerators3d;
+
+        const NavierStokesCoreScales scales = navierStokesCoreScales(*coreParams);
+        const float lr = scales.radialExtent;
+        const float lz = scales.axialExtent;
+
+        const Domain3D domain{
+            {-params.domainRadius * lr, -params.domainHeight * lz, -params.domainRadius * lr},
+            { params.domainRadius * lr,  params.domainHeight * lz,  params.domainRadius * lr}
+        };
+
+        const AnalyticVectorField3D field = makeNavierStokesCore(domain, coreParams);
+
+        // ── Ring seeds ──
+        SeedSet3D seeds;
+        seeds.space = SeedSpace3D::World;
+
+        const int rings = std::max(params.ringCount, 1);
+        const int perRing = std::max(params.seedsPerRing, 1);
+        const int layers = std::max(params.heightLayers, 1);
+        seeds.positions.reserve(static_cast<size_t>(rings) * perRing * layers);
+
+        constexpr float twoPi = 2.0f * std::numbers::pi_v<float>;
+        int ringIndex = 0;
+
+        for (int layer = 0; layer < layers; ++layer) {
+            const float ht = layers == 1
+                ? 0.5f
+                : static_cast<float>(layer) / static_cast<float>(layers - 1);
+            const float z = (params.seedHeightMin + (params.seedHeightMax - params.seedHeightMin) * ht) * lz;
+
+            for (int ring = 0; ring < rings; ++ring) {
+                // Spread the rings geometrically: the rotation rate falls off like
+                // a power of the radius, so equal steps in radius would crowd every
+                // seed into the slow outside.
+                const float rt = rings == 1
+                    ? 0.0f
+                    : static_cast<float>(ring) / static_cast<float>(rings - 1);
+                const float radius = lr * params.seedRadiusMin
+                    * std::pow(params.seedRadiusMax / std::max(params.seedRadiusMin, 1.0e-3f), rt);
+
+                const float phase = twoPi * params.ringTwist * static_cast<float>(ringIndex++);
+                for (int i = 0; i < perRing; ++i) {
+                    const float angle = phase + twoPi * static_cast<float>(i) / static_cast<float>(perRing);
+                    seeds.positions.push_back({radius * std::cos(angle), z, radius * std::sin(angle)});
+                }
+            }
+        }
+
+        IntegralLineTrace3DParams traceParams = params.traceParams;
+        traceParams.stepSize = params.traceStepInCoreTimes * std::max(coreParams->tau, 1.0e-6f);
+
+        IntegralLineTracer3D tracer;
+        LineSet3D lines = tracer.trace(field, seeds, traceParams);
+
+        size_t totalVerts = 0;
+        for (const auto& line : lines.lines) {
+            totalVerts += line.size();
+        }
+        // Debug rather than info: the collapse animation retraces every frame, and
+        // a line per frame buries everything else.
+        spdlog::debug("[NavierStokes] tau={:.3f} h={:.3f}  core radius {:.4f}, height {:.4f}, ratio {:.3f}",
+            coreParams->tau, coreParams->h, lr, lz, scales.slenderness);
+        spdlog::debug("[NavierStokes] Seeds: {}, trajectories: {}, vertices: {}, maxSpeed: {:.3f}",
+            seeds.positions.size(), lines.lines.size(), totalVerts, lines.maxSpeed());
+
+        return lines;
+    }
+
+    /**
+     * The core scene: the trajectories plus whichever representations were asked
+     * for, and the core parameters they were traced from.
+     *
+     * The field samples its parameters through a pointer, so the scene owns a
+     * stable copy of them rather than letting a caller's temporary go out from
+     * under the tracer.
+     */
+    class NavierStokesScene
+    {
+    public:
+        [[nodiscard]] StreamlineScene* scene() const { return _scene.get(); }
+        [[nodiscard]] const fieldGenerators3d::NavierStokesCoreParams& coreParams() const { return *_coreParams; }
+        [[nodiscard]] fieldGenerators3d::NavierStokesCoreScales scales() const
+        {
+            return fieldGenerators3d::navierStokesCoreScales(*_coreParams);
+        }
+
+        /// Extent the trajectories actually occupy, in field units: half the
+        /// column's height, and the radius of the disc they sweep. Measured from
+        /// the traced points rather than predicted from the scales, because how
+        /// far a particle rides the axial flow past the turnover depends on the
+        /// trace length as much as on the field.
+        [[nodiscard]] std::pair<float, float> tracedExtent(const float quantile = 0.97f) const
+        {
+            std::vector<float> heights;
+            std::vector<float> radii;
+            for (const auto& line : _scene->lines().lines) {
+                for (size_t i = 0; i < line.size(); i += 4) {
+                    const auto& p = line.vertices[i].position;
+                    heights.push_back(std::abs(p[1]));
+                    radii.push_back(std::sqrt(p[0] * p[0] + p[2] * p[2]));
+                }
+            }
+            if (heights.empty()) {
+                return {0.0f, 0.0f};
+            }
+
+            // A handful of trajectories ride the axis much further than the rest.
+            // Framing on the outright maximum shrinks the structure to the middle
+            // of the screen to make room for them, so take a high quantile of each.
+            const auto pick = [quantile](std::vector<float>& values) {
+                const auto index = static_cast<size_t>(
+                    static_cast<float>(values.size() - 1) * std::clamp(quantile, 0.0f, 1.0f));
+                std::nth_element(values.begin(), values.begin() + index, values.end());
+                return values[index];
+            };
+            return {pick(heights), pick(radii)};
+        }
+
+    private:
+        friend std::unique_ptr<NavierStokesScene> buildNavierStokesScene(
+            visutwin::canvas::Engine*, std::shared_ptr<visutwin::canvas::GraphicsDevice>,
+            const NavierStokesSceneParams&);
+
+        std::unique_ptr<fieldGenerators3d::NavierStokesCoreParams> _coreParams;
+        std::unique_ptr<StreamlineScene> _scene;
+    };
+
+    /// Trace the core once and build whichever representations the params ask for.
+    /// Returns null when the trace yields nothing.
+    inline std::unique_ptr<NavierStokesScene> buildNavierStokesScene(
+        visutwin::canvas::Engine* engine,
+        std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
+        const NavierStokesSceneParams& params = NavierStokesSceneParams{})
+    {
+        spdlog::info("[NavierStokes] Generating blowup core visualization...");
+
+        auto owned = std::unique_ptr<NavierStokesScene>(new NavierStokesScene());
+        owned->_coreParams =
+            std::make_unique<fieldGenerators3d::NavierStokesCoreParams>(params.coreParams);
+
+        LineSet3D lines = traceNavierStokesCore(params, owned->_coreParams.get());
+
+        NavierStokesSceneParams scaled = params;
+        scaled.tubeParams.radius = params.tubeRadiusInCoreRadii
+            * fieldGenerators3d::navierStokesCoreScales(*owned->_coreParams).radialExtent;
+
+        owned->_scene = buildStreamlineScene(engine, std::move(device), std::move(lines), scaled);
+        if (!owned->_scene) {
+            return nullptr;
+        }
+
+        return owned;
+    }
+}

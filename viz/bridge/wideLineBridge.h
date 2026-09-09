@@ -28,6 +28,8 @@
 #include <utility>
 #include <vector>
 
+#include "../data/lineColorRamps.h"
+#include "../types/lineScalars.h"
 #include "../types/lineSet3d.h"
 
 #include "core/math/color.h"
@@ -45,11 +47,6 @@ namespace vis
 {
     /// Maps a normalised scalar in [0, 1] to a colour.
     using LineColorMap = std::function<visutwin::canvas::Color(float)>;
-
-    /// Picks the scalar that drives colour and width at one point of a polyline.
-    /// Taking the whole line rather than the vertex lets a map use neighbouring
-    /// points — curvature, or the rotation rate of a swirling field.
-    using LineScalarFn = std::function<float(const Polyline3D& line, size_t index)>;
 
     /// Ready-made colour ramps. Each takes a normalised scalar and returns a colour.
     namespace lineColorMaps
@@ -87,6 +84,18 @@ namespace vis
             };
         }
 
+        /// Rotation rate in a vortex: deep blue through turquoise to amber, the
+        /// ramp the tubes use. Shared stops, so the two representations of the
+        /// same field agree.
+        inline LineColorMap vortexRate()
+        {
+            return [](const float t) {
+                static const TransferFunction1D ramp = colorRamps::vortexRate();
+                const Vec4f c = ramp.sample(t);
+                return visutwin::canvas::Color(c[0], c[1], c[2], 1.0f);
+            };
+        }
+
         /// Dark blue to yellow through green, the same sequence the tube bridge uses
         /// for speed. Sequential, so it carries magnitude rather than deviation.
         inline LineColorMap speedRamp()
@@ -101,63 +110,6 @@ namespace vis
                 const float scaled = std::clamp(t, 0.0f, 1.0f) * 3.0f;
                 const int index = std::min(static_cast<int>(scaled), 2);
                 return lerp(stops[index], stops[index + 1], scaled - static_cast<float>(index));
-            };
-        }
-    }
-
-    /// Ready-made scalar selectors.
-    namespace lineScalars
-    {
-        /// Speed as recorded by the tracer.
-        inline LineScalarFn speed()
-        {
-            return [](const Polyline3D& line, const size_t index) {
-                return line.vertices[index].speed;
-            };
-        }
-
-        /// Angular rotation rate about `axis` through `origin`: the tangential part
-        /// of the velocity divided by the distance from the axis. Two points can
-        /// share a speed and still rotate at very different rates, which is what
-        /// separates a tight inner core from a slow outer swirl.
-        inline LineScalarFn angularRate(const Vec3f& origin = {0.0f, 0.0f, 0.0f},
-                                        const Vec3f& axis = {0.0f, 1.0f, 0.0f})
-        {
-            return [origin, axis](const Polyline3D& line, const size_t index) {
-                const auto& vertex = line.vertices[index];
-
-                // Split the offset from the axis into its axial and radial parts.
-                const float dx = vertex.position[0] - origin[0];
-                const float dy = vertex.position[1] - origin[1];
-                const float dz = vertex.position[2] - origin[2];
-                const float along = dx * axis[0] + dy * axis[1] + dz * axis[2];
-                const float rx = dx - along * axis[0];
-                const float ry = dy - along * axis[1];
-                const float rz = dz - along * axis[2];
-                const float radius = std::sqrt(rx * rx + ry * ry + rz * rz);
-                if (radius < 1.0e-6f) {
-                    return 0.0f;
-                }
-
-                // The azimuthal direction is the axis crossed with the radial one.
-                const float ax = axis[1] * rz - axis[2] * ry;
-                const float ay = axis[2] * rx - axis[0] * rz;
-                const float az = axis[0] * ry - axis[1] * rx;
-                const float tangential =
-                    (vertex.velocity[0] * ax + vertex.velocity[1] * ay + vertex.velocity[2] * az) / radius;
-
-                return std::abs(tangential) / radius;
-            };
-        }
-
-        /// Position along the line, from 0 at the first point to 1 at the last.
-        /// Useful for fading a trajectory into its own tail.
-        inline LineScalarFn arcFraction()
-        {
-            return [](const Polyline3D& line, const size_t index) {
-                return line.size() < 2
-                    ? 0.0f
-                    : static_cast<float>(index) / static_cast<float>(line.size() - 1);
             };
         }
     }
@@ -178,18 +130,9 @@ namespace vis
         float dashLength = 0.0f;
         float gapLength = 0.0f;
 
-        /// Scalar range mapped onto [0, 1]. Leave them equal to take the range from
-        /// the set itself, which is what you want unless several sets must share a
-        /// legend.
-        float scalarMin = 0.0f;
-        float scalarMax = 0.0f;
-
-        /// Spread the ramp over the logarithm of the scalar instead of the scalar.
-        /// A quantity concentrated near a singularity — angular rate in a vortex
-        /// core, speed near a blowup — covers many decades, and a linear ramp puts
-        /// all but a handful of points in the bottom bin. Values at or below zero
-        /// are floored at a millionth of the largest, so the ramp keeps six decades.
-        bool logScalar = false;
+        /// How the scalar range is chosen: explicit bounds, a log ramp, and how
+        /// much of each tail to trim when the range comes from the set.
+        ScalarRangeParams range{};
 
         /// Keep every Nth point. Traced lines are often far denser than the screen
         /// can show, and every dropped point is one fewer segment instance.
@@ -243,7 +186,7 @@ namespace vis
             const LineColorMap colorMap = style.colorMap ? style.colorMap : lineColorMaps::speedRamp();
             const LineScalarFn scalar = style.scalar ? style.scalar : lineScalars::speed();
             const int stride = std::max(style.pointStride, 1);
-            const ScalarMapping mapping = resolveMapping(set, style, scalar, stride);
+            const ScalarMapping mapping = resolveScalarMapping(set, scalar, style.range, stride);
 
             _renderer->setWidthUnits(style.widthUnits);
 
@@ -291,62 +234,6 @@ namespace vis
         }
 
     private:
-        /// Turns a raw scalar into the [0, 1] the ramps are indexed by.
-        struct ScalarMapping
-        {
-            float low = 0.0f;
-            float span = 1.0f;
-            bool logarithmic = false;
-            float floorValue = 1.0e-12f;
-
-            [[nodiscard]] float transform(const float value) const
-            {
-                return logarithmic ? std::log10(std::max(value, floorValue)) : value;
-            }
-
-            [[nodiscard]] float normalize(const float value) const
-            {
-                return std::clamp((transform(value) - low) / span, 0.0f, 1.0f);
-            }
-        };
-
-        /// The range the colour and width ramps are stretched over. An explicit
-        /// range in the style is taken as given; otherwise it comes from the set.
-        static ScalarMapping resolveMapping(const LineSet3D& set,
-                                            const WideLineStyle& style,
-                                            const LineScalarFn& scalar,
-                                            const int stride)
-        {
-            ScalarMapping mapping;
-            mapping.logarithmic = style.logScalar;
-
-            float low = style.scalarMin;
-            float high = style.scalarMax;
-
-            if (high <= low) {
-                low = std::numeric_limits<float>::max();
-                high = std::numeric_limits<float>::lowest();
-                for (const auto& polyline : set.lines) {
-                    for (size_t i = 0; i < polyline.size(); i += static_cast<size_t>(stride)) {
-                        const float value = scalar(polyline, i);
-                        low = std::min(low, value);
-                        high = std::max(high, value);
-                    }
-                }
-            }
-
-            // Six decades below the top is enough to show structure without the
-            // ramp being dominated by whatever the smallest sample happened to be.
-            if (mapping.logarithmic) {
-                mapping.floorValue = std::max(high, 1.0e-30f) * 1.0e-6f;
-                low = std::max(low, mapping.floorValue);
-            }
-
-            mapping.low = mapping.transform(low);
-            mapping.span = std::max(mapping.transform(std::max(high, low)) - mapping.low, 1.0e-6f);
-            return mapping;
-        }
-
         /// Fills one WideLine, returning false when too few points survive.
         static bool fill(visutwin::canvas::WideLine& line,
                          const Polyline3D& polyline,

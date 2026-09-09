@@ -368,7 +368,7 @@ int main()
                     // to be logarithmic to show anything but the core.
                     style.scalar = vis::lineScalars::angularRate();
                     style.colorMap = vis::lineColorMaps::tealOrange();
-                    style.logScalar = true;
+                    style.range.logScalar = true;
                     spdlog::info("Wide-line colour: angular rotation rate, log scale (teal to orange)");
                     break;
                 case 2:

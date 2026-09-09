@@ -85,3 +85,12 @@ add_executable(visutwin-flywire MACOSX_BUNDLE
 target_include_directories(visutwin-flywire PRIVATE ${CAMERA_CONTROLS_INC})
 target_link_libraries(visutwin-flywire PRIVATE visutwin-viz)
 visutwin_set_macos_bundle(visutwin-flywire com.visutwin.flywire)
+
+# ── 7. visutwin-navier-stokes (blowup core trajectories) ──────────────
+add_executable(visutwin-navier-stokes MACOSX_BUNDLE
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/navier-stokes-example.cpp
+    ${CAMERA_CONTROLS_CPP}
+)
+target_include_directories(visutwin-navier-stokes PRIVATE ${CAMERA_CONTROLS_INC})
+target_link_libraries(visutwin-navier-stokes PRIVATE visutwin-viz)
+visutwin_set_macos_bundle(visutwin-navier-stokes com.visutwin.navier-stokes)

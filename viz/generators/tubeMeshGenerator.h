@@ -17,6 +17,7 @@
 
 #include "../data/transferFunction.h"
 #include "../types/lineSet3d.h"
+#include "../types/lineScalars.h"
 #include "../types/vectorTypes.h"
 
 namespace vis
@@ -107,6 +108,25 @@ namespace vis
         float speedMin = 0.0f;     // for normalizing speed → [0,1]
         float speedMax = 1.0f;
 
+        /// Colour by something other than speed. When set, this scalar is
+        /// evaluated at every point, its range resolved across the whole line set
+        /// under `scalarRange`, and the normalized result fed to the transfer
+        /// function in place of normalized speed. Angular rotation rate is the
+        /// motivating case: two points of a vortex can share a speed and still be
+        /// turning at completely different rates.
+        LineScalarFn scalarFn = nullptr;
+        ScalarRangeParams scalarRange{};
+
+        /// Shrink the radius to nothing over this fraction of the line at each
+        /// end, so a tube ends in a point rather than a cut-off cylinder. Zero
+        /// keeps the full radius all the way to the tip. Tapered ends need no
+        /// caps, and `capEnds` is ignored while this is positive.
+        float endTaper = 0.0f;
+
+        /// Radius at the widest point, as a multiple of `radius`, when the scalar
+        /// is at the top of its range. One keeps every tube the same thickness.
+        float radiusScalarGain = 1.0f;
+
         /// Sample the active transfer function at parameter t ∈ [0,1].
         [[nodiscard]] Vec4f sampleColor(float t) const
         {
@@ -145,10 +165,16 @@ namespace vis
             mesh.vertices.reserve(totalVerts);
             mesh.indices.reserve(totalTris * 3);
 
+            // The scalar range spans the whole set, so one line's extremes do not
+            // give it a different colour scale from its neighbours.
+            const ScalarMapping mapping = params.scalarFn
+                ? resolveScalarMapping(lineSet, params.scalarFn, params.scalarRange)
+                : ScalarMapping{};
+
             size_t lineIdx = 0;
             for (const auto& line : lineSet.lines) {
                 if (line.size() < 2) { ++lineIdx; continue; }
-                appendTube(mesh, line, params, segs, lineIdx);
+                appendTube(mesh, line, params, segs, lineIdx, mapping);
                 ++lineIdx;
             }
 
@@ -163,14 +189,19 @@ namespace vis
                 return mesh;
             }
             const int segs = std::max(3, params.segments);
-            appendTube(mesh, line, params, segs, line.seedIndex);
+            LineSet3D single;
+            single.lines.push_back(line);
+            const ScalarMapping mapping = params.scalarFn
+                ? resolveScalarMapping(single, params.scalarFn, params.scalarRange)
+                : ScalarMapping{};
+            appendTube(mesh, line, params, segs, line.seedIndex, mapping);
             return mesh;
         }
 
     private:
         void appendTube(TubeMesh& mesh, const Polyline3D& line,
                         const TubeMeshParams& params, const int segs,
-                        const size_t lineIndex) const
+                        const size_t lineIndex, const ScalarMapping& mapping) const
         {
             const auto& verts = line.vertices;
             const size_t n = verts.size();
@@ -253,8 +284,22 @@ namespace vis
                 }
 
                 const float v = static_cast<float>(i) / static_cast<float>(n - 1);
-                const float speedNorm = std::clamp((verts[i].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                const Vec4f color = useFlatColor ? flatColor : params.sampleColor(speedNorm);
+                const float t = params.scalarFn
+                    ? mapping.normalize(params.scalarFn(line, i))
+                    : std::clamp((verts[i].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
+                const Vec4f color = useFlatColor ? flatColor : params.sampleColor(t);
+
+                // Taper towards whichever end is nearer. Radius proportional to the
+                // square root of the distance from the tip rounds the very end
+                // instead of drawing it out into a needle.
+                float ringRadius = params.radius;
+                if (params.radiusScalarGain != 1.0f) {
+                    ringRadius *= 1.0f + (params.radiusScalarGain - 1.0f) * t;
+                }
+                if (params.endTaper > 0.0f) {
+                    const float fromEnd = std::min(v, 1.0f - v) / std::min(params.endTaper, 0.5f);
+                    ringRadius *= std::sqrt(std::clamp(fromEnd, 0.0f, 1.0f));
+                }
 
                 for (int s = 0; s < segs; ++s) {
                     const float angle = 2.0f * 3.14159265358979f * static_cast<float>(s) / static_cast<float>(segs);
@@ -263,7 +308,7 @@ namespace vis
 
                     // Point on circle: center + radius * (cos * normal + sin * binormal)
                     const Vec3f circleDir = add(scale(ringNormal, cosA), scale(ringBinormal, sinA));
-                    const Vec3f pos = add(verts[i].position, scale(circleDir, params.radius));
+                    const Vec3f pos = add(verts[i].position, scale(circleDir, ringRadius));
                     const Vec3f norm = normalize(circleDir);
                     const float u = static_cast<float>(s) / static_cast<float>(segs);
 
@@ -296,8 +341,8 @@ namespace vis
                 }
             }
 
-            // Cap ends
-            if (params.capEnds) {
+            // Cap ends. A tapered tube already closes at a point.
+            if (params.capEnds && params.endTaper <= 0.0f) {
                 // Start cap
                 {
                     const uint32_t centerIdx = static_cast<uint32_t>(mesh.vertices.size());
