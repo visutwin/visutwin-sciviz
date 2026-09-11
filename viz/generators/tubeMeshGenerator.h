@@ -29,6 +29,18 @@ namespace vis
         Vec3f normal{0.0f, 0.0f, 0.0f};
         Vec2f uv{0.0f, 0.0f};
         Vec4f color{1.0f, 1.0f, 1.0f, 1.0f}; // RGBA vertex color
+
+        /// A second channel a custom shader can read, carried through to the
+        /// engine's uv1 attribute. The first component is whatever `auxScalarFn`
+        /// returned at this ring; the second is the ring's radius.
+        ///
+        /// The radius is always written, because it is what lets a shader undo
+        /// the sweep: the centre of the ring is `position - uv1.y * normal`, the
+        /// normal being the outward direction the point was offset along. A
+        /// shader that has to move the curve rather than the surface — bending a
+        /// trajectory without shearing the tube drawn around it — needs the two
+        /// apart, and this is the only place they can still be separated.
+        Vec2f uv1{0.0f, 0.0f};
     };
 
     /// A complete tube mesh ready for GPU upload.
@@ -116,6 +128,12 @@ namespace vis
         /// turning at completely different rates.
         LineScalarFn scalarFn = nullptr;
         ScalarRangeParams scalarRange{};
+
+        /// A second per-point scalar, written to each vertex's `uv1.x` raw —
+        /// no range resolution, no normalization, no ramp. It is not a colour
+        /// source but a quantity a custom shader needs at full precision, so
+        /// mapping it to [0, 1] here would throw away exactly what it is for.
+        LineScalarFn auxScalarFn = nullptr;
 
         /// Shrink the radius to nothing over this fraction of the line at each
         /// end, so a tube ends in a point rather than a cut-off cylinder. Zero
@@ -288,6 +306,7 @@ namespace vis
                     ? mapping.normalize(params.scalarFn(line, i))
                     : std::clamp((verts[i].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
                 const Vec4f color = useFlatColor ? flatColor : params.sampleColor(t);
+                const float aux = params.auxScalarFn ? params.auxScalarFn(line, i) : 0.0f;
 
                 // Taper towards whichever end is nearer. Radius proportional to the
                 // square root of the distance from the tip rounds the very end
@@ -316,7 +335,8 @@ namespace vis
                         .position = pos,
                         .normal = norm,
                         .uv = {u, v},
-                        .color = color
+                        .color = color,
+                        .uv1 = {aux, ringRadius}
                     });
                 }
             }
@@ -354,7 +374,8 @@ namespace vis
                         .position = verts[0].position,
                         .normal = capNormal,
                         .uv = {0.5f, 0.0f},
-                        .color = color
+                        .color = color,
+                        .uv1 = {params.auxScalarFn ? params.auxScalarFn(line, 0) : 0.0f, 0.0f}
                     });
 
                     const uint32_t firstRing = baseIndex;
@@ -378,7 +399,8 @@ namespace vis
                         .position = verts[n - 1].position,
                         .normal = capNormal,
                         .uv = {0.5f, 1.0f},
-                        .color = color
+                        .color = color,
+                        .uv1 = {params.auxScalarFn ? params.auxScalarFn(line, n - 1) : 0.0f, 0.0f}
                     });
 
                     const uint32_t lastRing = baseIndex + static_cast<uint32_t>(n - 1) * static_cast<uint32_t>(segs);

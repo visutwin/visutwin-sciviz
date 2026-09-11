@@ -62,5 +62,38 @@ namespace vis
         {
             return TransferFunction1D(vortexRateStops(), "vortex-rate");
         }
+
+        /**
+         * Axial escape from a dividing plane: teal in the plane where the fluid
+         * arrives, warming to orange along the axis it leaves by.
+         *
+         * Two colours and one crossing, unlike the rate ramp's four. The quantity
+         * is a position, and a position has no interesting intermediate regime to
+         * give a band to — every extra stop would read as a structure in the
+         * column that is not there.
+         *
+         * The crossing sits at 0.38 rather than halfway. With the range anchored
+         * from a quarter of a core height to two and a half, half of the ramp
+         * would put the change of colour a core height and a quarter up, which is
+         * above where the flow actually turns over; at 0.38 it lands close to one
+         * core height, where the axial velocity peaks and the fluid commits to
+         * leaving.
+         */
+        inline const std::vector<TFStop>& axialEscapeStops()
+        {
+            static const std::vector<TFStop> stops = {
+                {0.00f, {0.075f, 0.639f, 0.729f, 1.0f}},   // teal, in the plane
+                {0.38f, {0.239f, 0.475f, 0.678f, 1.0f}},   // the turnover
+                {0.70f, {0.925f, 0.478f, 0.153f, 1.0f}},   // orange, leaving
+                {1.00f, {1.000f, 0.780f, 0.376f, 1.0f}},   // pale, farthest out
+            };
+            return stops;
+        }
+
+        /// The same ramp as a transfer function, for the tube generator.
+        inline TransferFunction1D axialEscape()
+        {
+            return TransferFunction1D(axialEscapeStops(), "axial-escape");
+        }
     }
 }

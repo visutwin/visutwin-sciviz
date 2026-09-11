@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "lineSet3d.h"
@@ -66,6 +67,101 @@ namespace vis
                     (vertex.velocity[0] * ax + vertex.velocity[1] * ay + vertex.velocity[2] * az) / radius;
 
                 return std::abs(tangential) / radius;
+            };
+        }
+
+        /// Distance from the plane through `origin` perpendicular to `axis`.
+        ///
+        /// For a column standing on its dividing plane this is how far along the
+        /// axis the fluid has escaped, which is a different question from how
+        /// fast it is going: colour by this and the picture separates the disc
+        /// where fluid arrives from the column it leaves along.
+        inline LineScalarFn axialDistance(const Vec3f& origin = {0.0f, 0.0f, 0.0f},
+                                          const Vec3f& axis = {0.0f, 1.0f, 0.0f})
+        {
+            return [origin, axis](const Polyline3D& line, const size_t index) {
+                const auto& p = line.vertices[index].position;
+                return std::abs((p[0] - origin[0]) * axis[0]
+                              + (p[1] - origin[1]) * axis[1]
+                              + (p[2] - origin[2]) * axis[2]);
+            };
+        }
+
+        /// Total angle the point has turned about `axis` since the start of its
+        /// line, in radians, signed and unwrapped — so a trajectory that has gone
+        /// round three times reads 6*pi, not zero.
+        ///
+        /// This is an accumulation, not a property of one vertex, so it cannot be
+        /// evaluated from the vertex alone: every step from the seed contributes.
+        /// The prefix sums for one line are built on first touch and kept until
+        /// the caller moves to another, which makes a front-to-back sweep linear
+        /// and a random probe no worse than one rebuild.
+        ///
+        /// Unwrapping is by principal value per step, which is right exactly while
+        /// no single step turns more than half a revolution. A tracer stepping
+        /// that coarsely has already lost the trajectory, so the assumption costs
+        /// nothing here.
+        inline LineScalarFn windingAngle(const Vec3f& origin = {0.0f, 0.0f, 0.0f},
+                                         const Vec3f& axis = {0.0f, 1.0f, 0.0f})
+        {
+            struct Cache
+            {
+                const Polyline3D* line = nullptr;
+                std::vector<float> turned;
+            };
+            auto cache = std::make_shared<Cache>();
+
+            // A frame in the plane the turning happens in. Built once: the axis is
+            // fixed, so the basis is too.
+            //
+            // The SENSE matters and is fixed here: the angle is atan2 of the second
+            // basis vector against the first, with the second taken as the first
+            // crossed INTO the axis. For the +y axis that makes the frame (x, z),
+            // so the angle is atan2(z, x) and a positive step turns x toward z.
+            // Anything that consumes this — a shader rotating the same points by a
+            // multiple of it — has to turn the same way, and there is no way to
+            // recover the intended sense from the accumulated number alone.
+            Vec3f n = axis;
+            const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            n = len > 1.0e-12f ? Vec3f{n[0] / len, n[1] / len, n[2] / len} : Vec3f{0.0f, 1.0f, 0.0f};
+
+            // Start from whichever axis the normal leans on least, so the two are
+            // never near-parallel and the frame never degenerates.
+            const Vec3f pick = std::abs(n[0]) < 0.9f ? Vec3f{1.0f, 0.0f, 0.0f} : Vec3f{0.0f, 0.0f, 1.0f};
+            const float along = pick[0] * n[0] + pick[1] * n[1] + pick[2] * n[2];
+            Vec3f e1{pick[0] - along * n[0], pick[1] - along * n[1], pick[2] - along * n[2]};
+            const float e1len = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+            e1 = {e1[0] / e1len, e1[1] / e1len, e1[2] / e1len};
+            const Vec3f e2{e1[1] * n[2] - e1[2] * n[1],
+                           e1[2] * n[0] - e1[0] * n[2],
+                           e1[0] * n[1] - e1[1] * n[0]};
+
+            return [cache, origin, e1, e2](const Polyline3D& line, const size_t index) {
+                if (cache->line != &line) {
+                    constexpr float pi = 3.14159265358979f;
+                    cache->turned.assign(line.size(), 0.0f);
+
+                    float accumulated = 0.0f;
+                    float previous = 0.0f;
+                    for (size_t i = 0; i < line.size(); ++i) {
+                        const auto& p = line.vertices[i].position;
+                        const float dx = p[0] - origin[0];
+                        const float dy = p[1] - origin[1];
+                        const float dz = p[2] - origin[2];
+                        const float angle = std::atan2(dx * e2[0] + dy * e2[1] + dz * e2[2],
+                                                       dx * e1[0] + dy * e1[1] + dz * e1[2]);
+                        if (i > 0) {
+                            float step = angle - previous;
+                            while (step >  pi) step -= 2.0f * pi;
+                            while (step < -pi) step += 2.0f * pi;
+                            accumulated += step;
+                        }
+                        previous = angle;
+                        cache->turned[i] = accumulated;
+                    }
+                    cache->line = &line;
+                }
+                return index < cache->turned.size() ? cache->turned[index] : 0.0f;
             };
         }
 

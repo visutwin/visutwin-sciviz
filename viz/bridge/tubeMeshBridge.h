@@ -9,7 +9,7 @@
 //   attribute(1) float3  normal      offset 12
 //   attribute(2) float2  uv0         offset 24
 //   attribute(3) float4  tangent     offset 32
-//   attribute(4) float2  uv1         offset 48
+//   attribute(4) float2  uv1         offset 48   (aux scalar, ring radius)
 //   attribute(5) float4  color       offset 56
 //   stride = 72
 //
@@ -135,9 +135,13 @@ namespace vis
             }
             constexpr float tw = 1.0f; // tangent handedness
 
-            // Mirror UV0 into UV1
-            const float u1 = u0;
-            const float v1 = v0;
+            // uv1 is the tube's second channel, not a second texture coordinate:
+            // x is whatever the generator's aux scalar produced, y the radius the
+            // ring was swept at. A shader that has to move the curve rather than
+            // the surface reads them; nothing else does, and a mesh built without
+            // an aux scalar leaves x at zero.
+            const float u1 = tv.uv1[0];
+            const float v1 = tv.uv1[1];
 
             // Vertex color (RGBA)
             const float cr = tv.color[0];

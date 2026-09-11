@@ -96,6 +96,17 @@ namespace vis
             };
         }
 
+        /// Axial escape from the dividing plane: teal where the fluid arrives,
+        /// orange where it leaves along the axis. Shared stops with the tubes.
+        inline LineColorMap axialEscape()
+        {
+            return [](const float t) {
+                static const TransferFunction1D ramp = colorRamps::axialEscape();
+                const Vec4f c = ramp.sample(t);
+                return visutwin::canvas::Color(c[0], c[1], c[2], 1.0f);
+            };
+        }
+
         /// Dark blue to yellow through green, the same sequence the tube bridge uses
         /// for speed. Sequential, so it carries magnitude rather than deviation.
         inline LineColorMap speedRamp()

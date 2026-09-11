@@ -8,14 +8,28 @@
 // inward and stretching along the axis, coloured by how fast the fluid is
 // turning rather than how fast it is moving. Orange is faster angular rotation,
 // teal slower, and because the rate falls off steeply with radius the ramp has
-// to be logarithmic to show anything but the core.
+// to be logarithmic to show anything but the core. Colouring by how far the
+// fluid has escaped along the axis instead is the other way to read the same
+// figure, and the one that separates the two halves of the motion by eye.
 //
 // Seeds are placed on rings whose radii and heights are measured in core radii
 // and core heights, so lowering tau contracts the seeding along with the core
 // and the picture stays framed as the singularity approaches.
 //
+// THE FIELD IS TRACED ONCE. Every other instant of it is that trace under a
+// turn and a stretch, because the field is exactly self-similar; the collapse
+// is therefore a uniform the vertex stage reads, not a reason to integrate the
+// field again. `NavierStokesCollapse` below derives the whole of it from tau,
+// and the long comment there says why the two numbers are enough.
+//
+// What that leaves is a picture with no size of its own. The core radius is
+// divided out — it is what the camera would be zooming by — so the figure keeps
+// its scale on screen while the column grows slender inside it, and the radius
+// the picture cannot show is a number to read off instead.
+//
 // Usage:
 //   auto scene = vis::buildNavierStokesScene(engine.get(), device, params);
+//   scene->setTau(tau);            // free: no retrace, no re-sweep
 //   ... every frame:  scene->update();
 //
 
@@ -100,6 +114,24 @@ namespace vis
         /// fixed in world units would thin away to nothing as the core contracts.
         float tubeRadiusInCoreRadii = 0.026f;
 
+        /// Colour the tubes by how far along the axis the fluid has escaped,
+        /// rather than by how fast it is turning. Teal where it arrives, in the
+        /// disc around the dividing plane, warm where it leaves along the column.
+        ///
+        /// Both answer the caption. Rotation rate says where the fast-turning core
+        /// is; this says which half of the motion a trajectory is in, so the
+        /// inward spiral and the axial escape separate by colour instead of having
+        /// to be read out of the shape.
+        bool colorByAxialEscape = false;
+
+        /// Axial distances, in core heights, anchoring the two ends of the axial
+        /// ramp. The inner one is where the warm end starts, so it belongs just
+        /// off the dividing plane rather than at zero: seeds straddle the plane
+        /// within a fifth of a core height, and starting the ramp below that would
+        /// colour the arriving fluid as though it had already left.
+        float colorAxialInner = 0.25f;
+        float colorAxialOuter = 2.6f;
+
         /// How much of the height spread the OUTERMOST ring gets, as a fraction
         /// of what the innermost gets. The inflow that feeds the core arrives
         /// along the dividing plane, so the blades belong in a thin band at the
@@ -145,6 +177,215 @@ namespace vis
         };
     };
 
+    // ── The collapse, as a transform ────────────────────────────────────
+    //
+    // Tracing the field again at every tau is not wrong, only wasteful: the field
+    // is exactly self-similar, so one trace determines them all.
+    //
+    // Write the motion in the core's own units, R = r / tau^(1/2) and
+    // Z = z / tau^(1/2-h), and measure time in units of tau, which is the core's
+    // advective time. In those variables the meridional motion loses every trace
+    // of tau — dR/ds and dZ/ds are the same functions at every instant — and the
+    // only thing left that remembers it is how fast the fluid turns:
+    //
+    //     dtheta/ds = tau^(-h) * G(R, Z)
+    //
+    // So a trajectory at one tau is a trajectory at any other, wound more or less
+    // tightly. Against a trace at a reference tau, with `curl` = (tau/tauRef)^(-h),
+    // the trajectory at tau is
+    //
+    //     theta -> theta + (curl - 1) * winding,      Z -> Z,      R -> R,
+    //
+    // where `winding` is the angle that point had already turned through. Measured
+    // in core radii — the frame a camera holding the core at constant size works
+    // in — the axial coordinate then carries the whole of the remaining change:
+    // z / tau^(1/2) grows by exactly `curl`. Two numbers, both the same one.
+    //
+    // Checked against independent traces from tau = 0.3 down to 1e-6, where curl
+    // reaches 4.5: the transformed reference and the fresh trace agree to five
+    // parts in a hundred thousand of the figure's own size, which is the
+    // integrator's noise and not a difference in shape.
+
+    /// One instant of the collapse, relative to the instant the geometry holds.
+    struct NavierStokesCollapse
+    {
+        float tau = 0.0f;
+        float referenceTau = 0.0f;
+
+        /// (tau/tauRef)^(-h). Extra winding per unit of accumulated angle, and,
+        /// in core radii, the factor the column stretches along its axis by.
+        /// One when nothing has to move.
+        float curl = 1.0f;
+
+        /// Core radius as a fraction of the reference, (tau/tauRef)^(1/2). This is
+        /// the number the figure cannot show, because the camera divides it out.
+        float radiusFraction = 1.0f;
+
+        /// Core speeds against the reference, (tau/tauRef)^(-1/2-h). Rises without
+        /// bound as tau falls, which is the whole claim.
+        float speedFactor = 1.0f;
+
+        /// Kinetic energy in the core against the reference. Volume goes as
+        /// tau^(3/2-h) and speed squared as tau^(-1-2h), so this is
+        /// (tau/tauRef)^(1/2-3h) — which vanishes with tau only while h < 1/6.
+        /// That is the other half of the claim, and the reason h is not free.
+        float energyFraction = 1.0f;
+    };
+
+    inline NavierStokesCollapse navierStokesCollapse(const float tau, const float referenceTau,
+                                                     const float h)
+    {
+        const float safeTau = std::max(tau, 1.0e-12f);
+        const float safeRef = std::max(referenceTau, 1.0e-12f);
+        const float clampedH = std::clamp(h, 0.0f, 0.49f);
+        const float ratio = safeTau / safeRef;
+
+        NavierStokesCollapse collapse;
+        collapse.tau = safeTau;
+        collapse.referenceTau = safeRef;
+        collapse.curl = std::pow(ratio, -clampedH);
+        collapse.radiusFraction = std::sqrt(ratio);
+        collapse.speedFactor = std::pow(ratio, -0.5f - clampedH);
+        collapse.energyFraction = std::pow(ratio, 0.5f - 3.0f * clampedH);
+        return collapse;
+    }
+
+    /// The angle each point has turned through since its seed, which is what the
+    /// transform above scales. The core axis is +Y, matching the field generator.
+    inline LineScalarFn navierStokesWinding()
+    {
+        return lineScalars::windingAngle({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    }
+
+    /// Apply the collapse to traced lines on the CPU, in the same convention the
+    /// shader below uses.
+    ///
+    /// The tubes do this on the GPU and never need it. Two things still do: the
+    /// wide lines, which are built from the points rather than swept from them and
+    /// have no vertex stage of their own to put it in, and re-baking the tubes
+    /// when tau settles, which folds the transform back into the geometry so that
+    /// everything reading the mesh — the depth prepass most of all — sees the
+    /// shape that is actually on screen.
+    inline LineSet3D navierStokesLinesAt(const LineSet3D& reference, const float curl)
+    {
+        LineSet3D moved = reference;
+        auto winding = navierStokesWinding();
+
+        for (size_t l = 0; l < moved.lines.size(); ++l) {
+            const auto& source = reference.lines[l];
+            auto& line = moved.lines[l];
+            for (size_t i = 0; i < line.size(); ++i) {
+                const float angle = (curl - 1.0f) * winding(source, i);
+                const float ca = std::cos(angle);
+                const float sa = std::sin(angle);
+
+                auto& p = line.vertices[i].position;
+                const float x = p[0], z = p[2];
+                p = {x * ca - z * sa, p[1] * curl, x * sa + z * ca};
+
+                // The velocity turns with the point and grows with it. Only its
+                // direction is read downstream — the speed colouring is anchored
+                // to the field, not to the trace — so the tau scaling in front is
+                // left off and the rotation is all that matters.
+                auto& v = line.vertices[i].velocity;
+                const float vx = v[0], vz = v[2];
+                v = {vx * ca - vz * sa, v[1] * curl, vx * sa + vz * ca};
+            }
+        }
+        return moved;
+    }
+
+    /// The vertex stage that does the collapse, as an override of the engine's
+    /// `forward-vertex` chunk for the tube material alone.
+    ///
+    /// Inputs it needs beyond the standard ones:
+    ///   uv1.x  the angle this ring's trajectory had turned through
+    ///   uv1.y  the radius the ring was swept at
+    ///   curl   arrives as the material's displacement BIAS
+    ///
+    /// The uniform is a borrowed one. The engine has no general per-material
+    /// scalar, and displacement is off for this material, so its bias is a float
+    /// that reaches the vertex stage and nothing else wants. The cost of borrowing
+    /// it is that turning displacement on for this material would silently mean
+    /// something else.
+    ///
+    /// Bias rather than scale, for two reasons. The scale's typed setter also
+    /// raises the material's shader-dirty flag, which would invite a recompile on
+    /// a value that changes every frame; and setting either through the string
+    /// parameter form — `setParameter("material_displacementScale", ...)` — was
+    /// measured NOT to reach the shader at all, while the typed setter does. So
+    /// this writes it the typed way and reads `.z`.
+    ///
+    /// Only the plain vertex path is written here. This material draws one
+    /// non-instanced, unskinned mesh, and a chunk that covered the other paths
+    /// would be four copies of the engine's own file to keep in step for branches
+    /// that cannot be reached.
+    inline const char* navierStokesCollapseVertexChunkMsl()
+    {
+        return R"MSL(
+vertex RasterizerData VT_VERTEX_ENTRY(VertexData v [[stage_in]],
+                                      constant SceneData &scene [[buffer(1)]],
+                                      constant ModelData &model [[buffer(2)]],
+                                      constant MaterialData &material [[buffer(3)]])
+{
+    RasterizerData rd;
+
+    const float curl = max(material.detailDisplacementParams.z, 1.0e-6);
+    const float angle = (curl - 1.0) * v.uv1.x;
+    const float ca = cos(angle);
+    const float sa = sin(angle);
+
+    // The core axis is +y, so the turning happens in the xz plane. Columns, and
+    // the same sense the winding was accumulated in: x turns toward z.
+    const float3x3 turn = float3x3(float3(ca, 0.0, sa),
+                                   float3(0.0, 1.0, 0.0),
+                                   float3(-sa, 0.0, ca));
+
+    // Split the trajectory from the tube drawn around it. uv1.y is the radius the
+    // ring was swept at and the normal is the direction it was swept along, so the
+    // trajectory point is one step back along the normal.
+    //
+    // Only the trajectory is stretched. The tube is a gauge for seeing the curve,
+    // not part of the flow, and stretching it would flatten a tube lying in the
+    // dividing plane into a ribbon while leaving one standing along the axis
+    // round — an anisotropy in the drawing, reading as one in the field.
+    //
+    // What the split does NOT correct is the cross-section's aim: it stays
+    // perpendicular to the curve as traced, and the stretch tilts the curve out
+    // from under it. That widens an oblique tube by one over the cosine of the
+    // tilt, which at the curl of four this figure reaches is at most about a
+    // tenth, and nothing at the two places the eye checks — along the column and
+    // in the plane — where the curve tilts not at all.
+    const float3 offset = v.uv1.y * v.normal;
+    float3 curve = turn * (v.position - offset);
+    curve.y *= curl;
+
+    const float3 localNormal = turn * v.normal;
+    const float3 localPos = curve + v.uv1.y * localNormal;
+
+    float4 world = model.modelMatrix * float4(localPos, 1.0);
+    float4 clip = scene.projViewMatrix * world;
+    clip.z = 0.5 * (clip.z + clip.w);
+
+    rd.position = clip;
+    rd.worldPos = world.xyz;
+    rd.worldNormal = normalize((model.normalMatrix * float4(localNormal, 0.0)).xyz);
+    const float3 tangentWorld = normalize((model.normalMatrix * float4(turn * v.tangent.xyz, 0.0)).xyz);
+    rd.worldTangent = float4(tangentWorld, v.tangent.w);
+    rd.uv0 = v.uv0;
+    rd.uv1 = v.uv1;
+
+#if VT_FEATURE_VERTEX_COLORS
+    rd.vertexColor = float4(pow(max(v.color.rgb, float3(0.0)), float3(2.2)), v.color.a);
+#endif
+#if VT_FEATURE_POINT_SIZE
+    rd.pointSize = 3.0;
+#endif
+    return rd;
+}
+)MSL";
+    }
+
     /// The core axis is +Y, matching the field generator, so this is the scalar
     /// the caption is about: how fast the fluid is turning, not how fast it moves.
     inline LineScalarFn navierStokesRotationRate()
@@ -184,6 +425,11 @@ namespace vis
         tube.transferFn = colorRamps::vortexRate();
         tube.scalarFn = navierStokesRotationRate();
         tube.scalarRange.logScalar = true;
+
+        // Every ring carries the angle its trajectory had turned through, which
+        // is what the vertex stage scales to put the figure at another tau.
+        // Without it the tubes draw one instant and nothing else.
+        tube.auxScalarFn = navierStokesWinding();
         return tube;
     }
 
@@ -200,6 +446,22 @@ namespace vis
             .colorMap = lineColorMaps::vortexRate(),
             .scalar = navierStokesRotationRate()
         };
+    }
+
+    /// The axial-escape colouring, for both representations: linear in distance
+    /// from the dividing plane, so the ramp reads as a height rather than as a
+    /// rate. The rate ramp has to be logarithmic because a rate near a singularity
+    /// covers decades; a distance does not, and taking its logarithm would only
+    /// crowd the column's whole length into the warm end.
+    inline void applyAxialEscapeColoring(TubeMeshParams& tube, WideLineStyle& wide)
+    {
+        tube.scalarFn = lineScalars::axialDistance({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        tube.scalarRange.logScalar = false;
+        tube.transferFn = colorRamps::axialEscape();
+
+        wide.scalar = tube.scalarFn;
+        wide.range.logScalar = false;
+        wide.colorMap = lineColorMaps::axialEscape();
     }
 
     inline NavierStokesSceneParams::NavierStokesSceneParams()
@@ -320,11 +582,64 @@ namespace vis
         LineSet3D lines;
         TubeMesh tubeMesh;                  ///< empty when tubes were not asked for
 
+        /// How much collapse this geometry already carries, against the trace it
+        /// came from. One for a fresh trace. A re-baked frame carries the curl it
+        /// was baked at, and the vertex stage then only has to supply the rest —
+        /// the two compose exactly, because a turn of (a - 1) followed by one of
+        /// (b - 1) on the already-turned angle is a turn of (ab - 1).
+        float bakedCurl = 1.0f;
+
         [[nodiscard]] bool valid() const { return !lines.empty(); }
     };
 
+    /// Resolve everything about drawing a frame that depends on the core's own
+    /// scales, and sweep the tubes. `axialStretch` is how far the lines have
+    /// already been stretched along the axis relative to the traced geometry —
+    /// one for a fresh trace, `curl` for lines a collapse has been folded into.
+    ///
+    /// Both colourings are anchored to the field rather than taken from the
+    /// points, and both anchors are quoted in core units: a radius in core radii
+    /// for the rate, a height in core heights for the axial escape. That is what
+    /// makes colour survive the collapse. The camera holds the core at a constant
+    /// size, so a place on screen is a fixed number of core radii out whatever tau
+    /// is, and anchoring there means a trajectory keeps its colour while it moves
+    /// instead of drifting through the ramp as the range is re-derived under it.
+    inline void sweepNavierStokesFrame(NavierStokesCoreFrame& frame,
+                                       const NavierStokesSceneParams& params,
+                                       const float axialStretch = 1.0f)
+    {
+        const auto scales = fieldGenerators3d::navierStokesCoreScales(frame.coreParams);
+        frame.params.tubeParams.radius = params.tubeRadiusInCoreRadii * scales.radialExtent;
+
+        if (params.colorByAxialEscape) {
+            applyAxialEscapeColoring(frame.params.tubeParams, frame.params.wideLineStyle);
+
+            const float inner = params.colorAxialInner * scales.axialExtent * axialStretch;
+            const float outer = params.colorAxialOuter * scales.axialExtent * axialStretch;
+            frame.params.tubeParams.scalarRange.scalarMin = inner;
+            frame.params.tubeParams.scalarRange.scalarMax = outer;
+            frame.params.wideLineStyle.range.scalarMin = inner;
+            frame.params.wideLineStyle.range.scalarMax = outer;
+        } else {
+            const float rateOuter = coreRotationRateAt(params.colorRadiusOuter, frame.coreParams);
+            const float rateInner = coreRotationRateAt(params.colorRadiusInner, frame.coreParams);
+            frame.params.tubeParams.scalarRange.scalarMin = rateOuter;
+            frame.params.tubeParams.scalarRange.scalarMax = rateInner;
+            frame.params.wideLineStyle.range.scalarMin = rateOuter;
+            frame.params.wideLineStyle.range.scalarMax = rateInner;
+        }
+
+        if (frame.params.buildTubes) {
+            frame.tubeMesh = generateStreamlineTubeMesh(frame.lines, frame.params);
+        }
+    }
+
     /// Trace the core and sweep its tubes on the calling thread. Touches no
     /// graphics device, so a worker can run this while the main thread draws.
+    ///
+    /// This is the expensive path and, now that the collapse is a transform, the
+    /// one that runs once. `params.coreParams.tau` becomes the reference tau the
+    /// scene twists away from.
     inline NavierStokesCoreFrame prepareNavierStokesFrame(const NavierStokesSceneParams& params)
     {
         NavierStokesCoreFrame frame;
@@ -337,20 +652,36 @@ namespace vis
         if (!frame.valid()) {
             return frame;
         }
+        sweepNavierStokesFrame(frame, params);
+        return frame;
+    }
 
-        const auto scales = fieldGenerators3d::navierStokesCoreScales(frame.coreParams);
-        frame.params.tubeParams.radius = params.tubeRadiusInCoreRadii * scales.radialExtent;
-
-        const float rateOuter = coreRotationRateAt(params.colorRadiusOuter, frame.coreParams);
-        const float rateInner = coreRotationRateAt(params.colorRadiusInner, frame.coreParams);
-        frame.params.tubeParams.scalarRange.scalarMin = rateOuter;
-        frame.params.tubeParams.scalarRange.scalarMax = rateInner;
-        frame.params.wideLineStyle.range.scalarMin = rateOuter;
-        frame.params.wideLineStyle.range.scalarMax = rateInner;
-
-        if (frame.params.buildTubes) {
-            frame.tubeMesh = generateStreamlineTubeMesh(frame.lines, frame.params);
+    /// Fold a collapse back into the geometry: transform the reference lines by
+    /// `curl` and sweep them, so the mesh holds the shape being drawn and the
+    /// vertex stage has nothing left to do.
+    ///
+    /// Costs a full sweep, which is why it is not what the collapse runs on. What
+    /// it buys is everything that reads the mesh WITHOUT going through the tube
+    /// material's own vertex stage — the depth prepass above all, and through it
+    /// ambient occlusion — seeing the same shape the forward pass draws. Worth
+    /// paying once when tau settles; not worth paying per frame.
+    /// `residualCurl` is what the vertex stage is currently supplying on top of
+    /// `lines`; `totalCurl` is where the result then stands against the original
+    /// trace, and is what the colour anchors are measured against.
+    inline NavierStokesCoreFrame rebakeNavierStokesFrame(const NavierStokesSceneParams& params,
+                                                         const LineSet3D& lines,
+                                                         const float residualCurl,
+                                                         const float totalCurl)
+    {
+        NavierStokesCoreFrame frame;
+        frame.coreParams = params.coreParams;   ///< still the original trace: the
+        frame.params = params;                  ///  sweep anchors colour to it
+        frame.bakedCurl = totalCurl;
+        frame.lines = navierStokesLinesAt(lines, residualCurl);
+        if (!frame.valid()) {
+            return frame;
         }
+        sweepNavierStokesFrame(frame, params, totalCurl);
         return frame;
     }
 
@@ -379,16 +710,98 @@ namespace vis
             return fieldGenerators3d::navierStokesCoreScales(*_coreParams);
         }
 
-        /// Extent the trajectories actually occupy, in field units: half the
-        /// column's height, and the radius of the disc they sweep. Measured from
-        /// the traced points rather than predicted from the scales, because how
-        /// far a particle rides the axial flow past the turnover depends on the
-        /// trace length as much as on the field.
-        [[nodiscard]] std::pair<float, float> tracedExtent(const float quantile = 0.97f) const
+        /// The tau the field was traced at. Everything the scene draws is this one
+        /// trace, moved; colour and tube gauge stay anchored to it whatever tau is
+        /// on screen.
+        [[nodiscard]] float referenceTau() const { return _coreParams->tau; }
+
+        /// Where the figure currently stands, against that trace.
+        [[nodiscard]] const NavierStokesCollapse& collapse() const { return _collapse; }
+
+        /// The part of the collapse the vertex stage is supplying, as opposed to
+        /// the part already folded into the mesh. One when the two agree.
+        [[nodiscard]] float residualCurl() const
+        {
+            return _collapse.curl / std::max(_bakedCurl, 1.0e-6f);
+        }
+
+        /// Put the figure at another tau.
+        ///
+        /// Costs one uniform write. The trajectories are not retraced and the tube
+        /// mesh is not re-swept, because the field is self-similar and the mesh
+        /// already holds, per vertex, the one thing that changes: the angle its
+        /// trajectory had turned through.
+        ///
+        /// The wide lines are the exception. They are expanded from the points in
+        /// a shader that knows nothing of this, so they are rebuilt on the CPU —
+        /// but only while they are the representation on screen, which is why the
+        /// work is deferred to `update` rather than done here.
+        void setTau(const float tau)
+        {
+            _collapse = navierStokesCollapse(tau, _coreParams->tau, _coreParams->h);
+
+            if (auto* material = _scene->tubeMaterial()) {
+                material->setDisplacementBias(residualCurl());
+            }
+            _wideLinesStale = true;
+        }
+
+        /// True while the mesh on the GPU is not the shape on screen, because the
+        /// vertex stage is moving it.
+        ///
+        /// Anything that reads the geometry WITHOUT that vertex stage is looking at
+        /// the wrong shape while this holds. The depth prepass is the one that
+        /// matters: it draws casters through the engine's shared depth-only
+        /// program, not the material's own, so ambient occlusion built on it
+        /// belongs to the traced figure rather than the drawn one. A caller that
+        /// wants occlusion should either hold tau at the reference or re-bake.
+        [[nodiscard]] bool geometryIsStale() const
+        {
+            return std::abs(residualCurl() - 1.0f) > 1.0e-4f;
+        }
+
+        /// Extent the figure occupies, in field units: half the column's height,
+        /// and the radius of the disc it sweeps. Measured from the traced points
+        /// rather than predicted from the scales, because how far a particle rides
+        /// the axial flow past the turnover depends on the trace length as much as
+        /// on the field.
+        ///
+        /// Measured once; the collapse is applied to the answer rather than
+        /// re-measured through it, because a camera asks this every frame and the
+        /// measurement is a pass over every traced point. It leaves the swept
+        /// radius alone and stretches the column, so only the height moves.
+        /// Turning changes neither: it carries points around the axis, not away
+        /// from it.
+        [[nodiscard]] std::pair<float, float> tracedExtent() const
+        {
+            return {_baseExtent.first * residualCurl(), _baseExtent.second};
+        }
+
+        /// Bring anything deferred up to date. Cheap when nothing changed.
+        void update()
+        {
+            if (_wideLinesStale &&
+                _scene->representation() == LineRepresentation::WideLines) {
+                _scene->rebuildWideLines(navierStokesLinesAt(_scene->lines(), residualCurl()));
+                _wideLinesStale = false;
+            }
+            _scene->update();
+        }
+
+    private:
+        friend std::unique_ptr<NavierStokesScene> uploadNavierStokesFrame(
+            visutwin::canvas::Engine*, std::shared_ptr<visutwin::canvas::GraphicsDevice>,
+            NavierStokesCoreFrame);
+
+        std::unique_ptr<fieldGenerators3d::NavierStokesCoreParams> _coreParams;
+        std::unique_ptr<StreamlineScene> _scene;
+        /// Half-height and radius of the stored geometry, before the collapse.
+        static std::pair<float, float> measureExtent(const LineSet3D& lines,
+                                                     const float quantile = 0.97f)
         {
             std::vector<float> heights;
             std::vector<float> radii;
-            for (const auto& line : _scene->lines().lines) {
+            for (const auto& line : lines.lines) {
                 for (size_t i = 0; i < line.size(); i += 4) {
                     const auto& p = line.vertices[i].position;
                     heights.push_back(std::abs(p[1]));
@@ -411,13 +824,10 @@ namespace vis
             return {pick(heights), pick(radii)};
         }
 
-    private:
-        friend std::unique_ptr<NavierStokesScene> uploadNavierStokesFrame(
-            visutwin::canvas::Engine*, std::shared_ptr<visutwin::canvas::GraphicsDevice>,
-            NavierStokesCoreFrame);
-
-        std::unique_ptr<fieldGenerators3d::NavierStokesCoreParams> _coreParams;
-        std::unique_ptr<StreamlineScene> _scene;
+        NavierStokesCollapse _collapse{};
+        std::pair<float, float> _baseExtent{0.0f, 0.0f};
+        float _bakedCurl = 1.0f;
+        bool _wideLinesStale = true;
     };
 
     /// Upload a prepared frame and attach it to the scene. Must run on the thread
@@ -440,6 +850,21 @@ namespace vis
         if (!owned->_scene) {
             return nullptr;
         }
+
+        // The tubes get their own vertex stage, so tau becomes a uniform rather
+        // than a reason to trace the field again. Metal only: the chunk is written
+        // in MSL, and the engine's Vulkan vertex stage is a family of prebuilt
+        // modules rather than composed source, so there is nothing to override
+        // there. On any other backend the figure still draws, at its traced tau.
+        if (auto* material = owned->_scene->tubeMaterial()) {
+            material->setShaderChunk("forward-vertex", navierStokesCollapseVertexChunkMsl());
+        }
+        owned->_bakedCurl = std::max(frame.bakedCurl, 1.0e-6f);
+        owned->_baseExtent = NavierStokesScene::measureExtent(owned->_scene->lines());
+
+        // Starts at the tau the geometry stands for, which after a re-bake is not
+        // the tau the caller is looking at. Whoever adopts a frame sets tau again.
+        owned->setTau(frame.coreParams.tau);
         return owned;
     }
 

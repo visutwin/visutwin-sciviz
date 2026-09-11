@@ -207,6 +207,14 @@ namespace vis
         [[nodiscard]] const LineSet3D& lines() const { return _lines; }
 
         [[nodiscard]] visutwin::canvas::Entity* tubeEntity() const { return _tubeEntity; }
+
+        /// The tube material, for a caller that has to reach past the standard
+        /// parameters — a shader chunk override, or a uniform driven per frame.
+        /// Null when tubes were not built.
+        [[nodiscard]] visutwin::canvas::StandardMaterial* tubeMaterial() const
+        {
+            return _tubeResources.material.get();
+        }
         [[nodiscard]] WideLineSet* wideLines() const { return _wideLines.get(); }
 
         [[nodiscard]] LineRepresentation representation() const { return _representation; }
@@ -237,6 +245,17 @@ namespace vis
             setRepresentation(_representation == LineRepresentation::Tubes
                 ? LineRepresentation::WideLines
                 : LineRepresentation::Tubes);
+        }
+
+        /// Rebuild the wide lines from a different set of points, keeping the
+        /// style. For a caller whose geometry moves without being retraced: the
+        /// tubes can be deformed in their vertex stage, the wide lines cannot,
+        /// because they are expanded from the points rather than swept from them.
+        void rebuildWideLines(const LineSet3D& lines) const
+        {
+            if (_wideLines) {
+                _wideLines->build(lines, _style);
+            }
         }
 
         /// Rebuild the wide lines with a new style — a different colour source, a
