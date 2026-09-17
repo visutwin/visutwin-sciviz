@@ -72,7 +72,7 @@
 #include "platform/graphics/metal/metalGraphicsDevice.h"
 #include "scene/graphics/renderPassConstants.h"
 
-#include "../overlay/imguiOverlay.h"
+#include "viz/overlay/imguiOverlay.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
 

@@ -55,7 +55,7 @@
 #include "../bridge/floodScene.h"
 
 // ImGui overlay
-#include "../overlay/imguiOverlay.h"
+#include "viz/overlay/imguiOverlay.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
 

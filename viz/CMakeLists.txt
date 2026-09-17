@@ -8,11 +8,10 @@ function(visutwin_set_macos_bundle target_name bundle_id)
 endfunction()
 
 # ── Static library — compiled sources ──────────────────────────────────
+# The ImGui/ImPlot overlay (viz/overlay/imguiOverlay.h) comes from the engine.
 add_library(visutwin-viz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/networkEvaluator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rendering/volumeShaderComposer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/overlay/imguiOverlay.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/overlay/imguiMetalBridge.mm
 )
 add_library(visutwin::viz ALIAS visutwin-viz)
 
