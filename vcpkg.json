@@ -4,7 +4,7 @@
   "version-string": "0.1.0",
   "description": "Scientific visualization pipeline for VisuTwin, built on visutwin-canvas",
   "license": "Apache-2.0",
-  "builtin-baseline": "1e199d32ad53aab1defda61ce41c380302e3f95c",
+  "builtin-baseline": "b472291f295551b7127359ea38fdd2ca092f6f1b",
   "dependencies": [
     {
       "name": "spdlog",
@@ -25,6 +25,8 @@
       "default-features": false,
       "features": [ "docking-experimental", "metal-binding", "sdl3-binding" ]
     },
-    { "name": "implot" }
+    { "name": "implot" },
+    { "name": "joltphysics" },
+    { "name": "ktx" }
   ]
 }

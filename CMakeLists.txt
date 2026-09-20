@@ -7,19 +7,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-# ── External project paths ─────────────────────────────────────────────
-set(VISUTWIN_CANVAS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../visutwin-canvas"
-    CACHE PATH "Path to visutwin-canvas source tree")
-
-if(NOT EXISTS "${VISUTWIN_CANVAS_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR
-        "visutwin-canvas not found at ${VISUTWIN_CANVAS_DIR}. "
-        "Set VISUTWIN_CANVAS_DIR to the root of the visutwin-canvas project.")
-endif()
-
-# ── Bring in the canvas engine library only (skip canvas examples) ─────
-set(VISUTWIN_ROOT_DIR "${VISUTWIN_CANVAS_DIR}")
-add_subdirectory("${VISUTWIN_CANVAS_DIR}/engine" "${CMAKE_BINARY_DIR}/_deps/visutwin-canvas-engine")
+# ── The canvas engine ──────────────────────────────────────────────────
+#
+# Consumed as an installed library, never by add_subdirectory: canvas is built
+# and installed once, and every consumer links that one artifact instead of
+# compiling its own copy into its build tree.
+#
+#   cmake -S . -B build -DCMAKE_PREFIX_PATH="<canvas-prefix>;<canvas-vcpkg-tree>"
+#
+# Build and install canvas first (a shared build keeps consumers small):
+#   cmake -S ../visutwin-canvas -B ../visutwin-canvas/build-install \
+#         -DVISUTWIN_CANVAS_SHARED=ON -DCMAKE_INSTALL_PREFIX=<canvas-prefix>
+#   cmake --build ../visutwin-canvas/build-install --target install
+find_package(VisuTwinCanvas CONFIG REQUIRED)
+message(STATUS "visutwin-canvas: ${VisuTwinCanvas_DIR} (shared=${VISUTWIN_CANVAS_SHARED})")
 
 # ── ImGui / ImPlot (viz's own deps, not in canvas) ────────────────────
 find_package(imgui CONFIG REQUIRED)

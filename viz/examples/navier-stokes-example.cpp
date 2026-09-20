@@ -51,7 +51,7 @@
 
 #include <QuartzCore/QuartzCore.hpp>
 
-#include "cameraControls.h"
+#include "extras/script/cameraControls.h"
 #include "log.h"
 #include "../bridge/navierStokesScene.h"
 

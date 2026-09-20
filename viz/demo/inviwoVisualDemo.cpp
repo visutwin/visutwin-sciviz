@@ -43,7 +43,7 @@
 
 #include <QuartzCore/QuartzCore.hpp>
 
-#include "cameraControls.h"
+#include "extras/script/cameraControls.h"
 #include "framework/engine.h"
 #include "log.h"
 
