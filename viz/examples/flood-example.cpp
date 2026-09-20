@@ -34,7 +34,7 @@
 
 #include "extras/script/cameraControls.h"
 #include "framework/engine.h"
-#include "log.h"
+#include "core/log.h"
 
 // Engine includes
 #include "framework/appOptions.h"
@@ -55,7 +55,7 @@
 #include "../bridge/floodScene.h"
 
 // ImGui overlay
-#include "viz/overlay/imguiOverlay.h"
+#include "overlay/imguiOverlay.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
 

@@ -52,7 +52,7 @@
 #include <QuartzCore/QuartzCore.hpp>
 
 #include "extras/script/cameraControls.h"
-#include "log.h"
+#include "core/log.h"
 #include "../bridge/navierStokesScene.h"
 
 #include "core/shape/boundingBox.h"
@@ -72,7 +72,7 @@
 #include "platform/graphics/metal/metalGraphicsDevice.h"
 #include "scene/graphics/renderPassConstants.h"
 
-#include "viz/overlay/imguiOverlay.h"
+#include "overlay/imguiOverlay.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
 

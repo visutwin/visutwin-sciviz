@@ -29,7 +29,7 @@
 
 #include "extras/script/cameraControls.h"
 #include "framework/engine.h"
-#include "log.h"
+#include "core/log.h"
 #include "../bridge/tornadoScene.h"
 #include "../bridge/wideLineBridge.h"
 #include "../bridge/dataHandle.h"

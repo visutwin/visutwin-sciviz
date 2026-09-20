@@ -8,7 +8,7 @@ function(visutwin_set_macos_bundle target_name bundle_id)
 endfunction()
 
 # ── Static library — compiled sources ──────────────────────────────────
-# The ImGui/ImPlot overlay (viz/overlay/imguiOverlay.h) comes from the engine.
+# The ImGui/ImPlot overlay (overlay/imguiOverlay.h) comes from the engine.
 # ── In-situ coupling API (header-only, no renderer dependency) ─────────
 #
 # viz/insitu and viz/types use nothing but the standard library and POSIX, so a

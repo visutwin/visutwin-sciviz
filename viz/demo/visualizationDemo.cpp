@@ -15,7 +15,7 @@
 #include "../nodes/nodes.h"
 #include "../types/seedSet3d.h"
 #include "../types/types.h"
-#include "log.h"
+#include "core/log.h"
 
 namespace vis
 {

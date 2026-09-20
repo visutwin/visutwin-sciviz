@@ -30,7 +30,7 @@
 #include <thread>
 #include <vector>
 
-#include "log.h"
+#include "core/log.h"
 
 // ── Viz pipeline ─────────────────────────────────────────────────────
 

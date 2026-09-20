@@ -41,7 +41,7 @@
 
 #include "extras/script/cameraControls.h"
 #include "framework/engine.h"
-#include "log.h"
+#include "core/log.h"
 #include "../bridge/flywireScene.h"
 #include "framework/appOptions.h"
 #include "framework/constants.h"
