@@ -9,11 +9,27 @@ endfunction()
 
 # ── Static library — compiled sources ──────────────────────────────────
 # The ImGui/ImPlot overlay (viz/overlay/imguiOverlay.h) comes from the engine.
+# ── In-situ coupling API (header-only, no renderer dependency) ─────────
+#
+# viz/insitu and viz/types use nothing but the standard library and POSIX, so a
+# simulation can push timesteps into the visualization pipeline without linking
+# canvas, ImGui or the rest of viz. Exported on its own for exactly that reason;
+# visutwin-viz below builds on it.
+add_library(visutwin-viz-insitu INTERFACE)
+add_library(visutwin::viz-insitu ALIAS visutwin-viz-insitu)
+set_target_properties(visutwin-viz-insitu PROPERTIES EXPORT_NAME viz-insitu)
+target_compile_features(visutwin-viz-insitu INTERFACE cxx_std_23)
+target_include_directories(visutwin-viz-insitu
+    INTERFACE
+        $<BUILD_INTERFACE:${VISUTWIN_VIZ_ROOT_DIR}>
+        $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
+
 add_library(visutwin-viz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/networkEvaluator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rendering/volumeShaderComposer.cpp
 )
 add_library(visutwin::viz ALIAS visutwin-viz)
+set_target_properties(visutwin-viz PROPERTIES EXPORT_NAME viz)
 
 target_include_directories(visutwin-viz
     PUBLIC
@@ -22,6 +38,7 @@ target_include_directories(visutwin-viz
 
 target_link_libraries(visutwin-viz
     PUBLIC
+        visutwin::viz-insitu
         visutwin::canvas
         imgui::imgui
         implot::implot
@@ -80,3 +97,42 @@ add_executable(visutwin-navier-stokes MACOSX_BUNDLE
 )
 target_link_libraries(visutwin-navier-stokes PRIVATE visutwin-viz)
 visutwin_set_macos_bundle(visutwin-navier-stokes com.visutwin.navier-stokes)
+
+# ── Install and export ─────────────────────────────────────────────────
+# Only the in-situ API is packaged for now: it is header-only and has no
+# dependencies, which is what a simulation coupling to viz needs. The renderer
+# side (visutwin-viz) still expects a source checkout.
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+install(TARGETS visutwin-viz-insitu EXPORT VisuTwinVizTargets
+    INCLUDES DESTINATION ${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR})
+
+foreach(_dir IN ITEMS insitu types)
+    install(DIRECTORY "${VISUTWIN_VIZ_ROOT_DIR}/viz/${_dir}"
+        DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz"
+        FILES_MATCHING PATTERN "*.h")
+endforeach()
+install(FILES
+        "${VISUTWIN_VIZ_ROOT_DIR}/viz/dataFlow.h"
+        "${VISUTWIN_VIZ_ROOT_DIR}/viz/volume.h"
+    DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz")
+install(FILES "${VISUTWIN_VIZ_ROOT_DIR}/viz/nodes/sensorDataNode.h"
+    DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz/nodes")
+
+configure_package_config_file(
+    "${VISUTWIN_VIZ_ROOT_DIR}/cmake/VisuTwinVizConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/VisuTwinVizConfig.cmake"
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/VisuTwinViz")
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/VisuTwinVizConfigVersion.cmake"
+    VERSION 0.1.0 COMPATIBILITY SameMinorVersion)
+
+install(EXPORT VisuTwinVizTargets
+    FILE VisuTwinVizTargets.cmake
+    NAMESPACE visutwin::
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/VisuTwinViz")
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/VisuTwinVizConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/VisuTwinVizConfigVersion.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/VisuTwinViz")

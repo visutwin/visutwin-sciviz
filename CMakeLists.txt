@@ -31,5 +31,8 @@ find_package(implot CONFIG REQUIRED)
 # ── Project root for Info.plist and source references ──────────────────
 set(VISUTWIN_VIZ_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
+include(GNUInstallDirs)
+set(VISUTWIN_VIZ_INSTALL_INCLUDE_DIR "${CMAKE_INSTALL_INCLUDEDIR}/visutwin/viz")
+
 # ── Viz sources and targets ────────────────────────────────────────────
 add_subdirectory(viz)
