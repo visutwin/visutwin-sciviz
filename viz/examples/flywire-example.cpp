@@ -44,6 +44,9 @@
 #include "core/log.h"
 #include "../bridge/flywireScene.h"
 #include "framework/appOptions.h"
+#include "platform/input/keyboard.h"
+#include "platform/input/mouse.h"
+#include "platform/input/touchDevice.h"
 #include "framework/constants.h"
 #include "framework/components/camera/cameraComponentSystem.h"
 #include "framework/components/animation/animationComponentSystem.h"
@@ -62,16 +65,6 @@ SDL_Renderer* renderer;
 using namespace visutwin::canvas;
 
 const std::string rootPath = "/Users/arnis/dev/visutwin/visutwin-canvas";
-
-const auto helipad = std::make_unique<Asset>(
-    "helipad-env-atlas",
-    AssetType::TEXTURE,
-    rootPath + "/assets/cubemaps/helipad-env-atlas.png",
-    AssetData{
-        .type = TextureType::TEXTURETYPE_RGBP,
-        .mipmaps = false
-    }
-);
 
 namespace
 {
@@ -253,6 +246,10 @@ int main(int argc, char** argv)
     AppOptions createOptions;
     auto graphicsDevice = std::shared_ptr<GraphicsDevice>(std::move(device));
     createOptions.graphicsDevice = graphicsDevice;
+    // CameraControls reads the engine's input devices; the loop below feeds them.
+    createOptions.keyboard = std::make_shared<Keyboard>();
+    createOptions.mouse = std::make_shared<Mouse>();
+    createOptions.touch = std::make_shared<TouchDevice>();
     createOptions.registerComponentSystem<RenderComponentSystem>();
     createOptions.registerComponentSystem<CameraComponentSystem>();
     createOptions.registerComponentSystem<AnimationComponentSystem>();
@@ -278,6 +275,18 @@ int main(int argc, char** argv)
 
     scene->setSkyboxMip(6);
     scene->setSkyboxIntensity(0.7f);
+    // The env atlas is a local of main, created after the engine, so it is released
+    // while the graphics device still exists. A global would be destroyed after main
+    // returns, its texture's destructor reaching a device already freed.
+    auto helipad = std::make_unique<Asset>(
+        "helipad-env-atlas",
+        AssetType::TEXTURE,
+        rootPath + "/assets/cubemaps/helipad-env-atlas.png",
+        AssetData{
+            .type = TextureType::TEXTURETYPE_RGBP,
+            .mipmaps = false
+        }
+    );
     const auto helipadResource = helipad->resource();
     if (!helipadResource) {
         spdlog::error("Failed to load helipad texture");
@@ -430,8 +439,14 @@ int main(int argc, char** argv)
     logTaaState("init");
 
     while (running) {
+        // Wait for the frame slot and the display BEFORE polling input, so the frame
+        // shows input as fresh as it can be.
+        engine->waitForNextFrame();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            // The engine's devices drive CameraControls (orbit, pan, wheel and touch zoom).
+            engine->handleInputEvent(event);
+
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
@@ -464,11 +479,6 @@ int main(int argc, char** argv)
                 cameraControls->focus(bbox.center(), std::max(sceneRadius * 2.0f, 8.0f));
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_R && cameraControls) {
                 cameraControls->reset();
-            } else if (event.type == SDL_EVENT_MOUSE_WHEEL && cameraControls) {
-                cameraControls->addZoomInput(event.wheel.y);
-            } else if (event.type == SDL_EVENT_PINCH_UPDATE && cameraControls) {
-                const float pinchDelta = (event.pinch.scale - 1.0f) * 10.0f;
-                cameraControls->addZoomInput(pinchDelta);
             }
         }
 
@@ -479,6 +489,11 @@ int main(int argc, char** argv)
         engine->update(static_cast<float>(dtSeconds));
         engine->render();
     }
+
+    // Release the env atlas before the window and the device go, and leave the scene
+    // no pointer to it.
+    scene->setEnvAtlas(nullptr);
+    helipad.reset();
 
     shutdown();
 

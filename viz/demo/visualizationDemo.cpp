@@ -202,8 +202,8 @@ namespace vis
                 constexpr int floatsPerVertex = 18;
                 constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
                 static_assert(bytesPerVertex == 72, "Vertex stride must be 72 bytes");
-                static_assert(sizeof(TubeVertex) == 12 * sizeof(float),
-                    "TubeVertex: pos(3) + normal(3) + uv(2) + color(4) = 12 floats");
+                static_assert(sizeof(TubeVertex) == 14 * sizeof(float),
+                    "TubeVertex: pos(3) + normal(3) + uv(2) + color(4) + uv1(2) = 14 floats");
 
                 std::cout << "[VisualizationDemo] Interleaved vertex: " << floatsPerVertex
                           << " floats, " << bytesPerVertex << " bytes/vertex\n";

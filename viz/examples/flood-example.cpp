@@ -38,6 +38,9 @@
 
 // Engine includes
 #include "framework/appOptions.h"
+#include "platform/input/keyboard.h"
+#include "platform/input/mouse.h"
+#include "platform/input/touchDevice.h"
 #include "framework/constants.h"
 #include "framework/entity.h"
 #include "framework/assets/asset.h"
@@ -159,6 +162,10 @@ int main()
     AppOptions createOptions;
     auto graphicsDevice = std::shared_ptr<GraphicsDevice>(std::move(device));
     createOptions.graphicsDevice = graphicsDevice;
+    // CameraControls reads the engine's input devices; the loop below feeds them.
+    createOptions.keyboard = std::make_shared<Keyboard>();
+    createOptions.mouse = std::make_shared<Mouse>();
+    createOptions.touch = std::make_shared<TouchDevice>();
     createOptions.registerComponentSystem<RenderComponentSystem>();
     createOptions.registerComponentSystem<CameraComponentSystem>();
     createOptions.registerComponentSystem<AnimationComponentSystem>();
@@ -452,10 +459,19 @@ int main()
     uint64_t prevCounter = SDL_GetPerformanceCounter();
 
     while (running) {
+        // Wait for the frame slot and the display BEFORE polling input, so the frame
+        // shows input as fresh as it can be.
+        engine->waitForNextFrame();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             // Forward events to ImGui first
             imguiOverlay.processEvent(event);
+            // The engine's devices drive CameraControls (orbit, pan, wheel and touch zoom);
+            // a drag that starts on the panel must not also move the camera.
+            engine->handleInputEvent(event);
+            if (cameraControls) {
+                cameraControls->setInputBlocked(imguiOverlay.wantCaptureMouse());
+            }
 
             // Skip camera events if ImGui is consuming input
             if (imguiOverlay.wantCaptureKeyboard() &&
@@ -492,11 +508,6 @@ int main()
                 } else if (key == SDLK_R && cameraControls) {
                     cameraControls->reset();
                 }
-            } else if (event.type == SDL_EVENT_MOUSE_WHEEL && cameraControls) {
-                cameraControls->addZoomInput(event.wheel.y);
-            } else if (event.type == SDL_EVENT_PINCH_UPDATE && cameraControls) {
-                const float pinchDelta = (event.pinch.scale - 1.0f) * 10.0f;
-                cameraControls->addZoomInput(pinchDelta);
             }
         }
 

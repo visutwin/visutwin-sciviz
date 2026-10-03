@@ -616,6 +616,9 @@ int main()
     uint64_t prevCounter = SDL_GetPerformanceCounter();
 
     while (running) {
+        // Wait for the frame slot and the display BEFORE polling input, so the frame
+        // shows input as fresh as it can be.
+        engine->waitForNextFrame();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             // Both, always. ImGui reports whether it RECOGNISED an event, not
@@ -694,11 +697,8 @@ int main()
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL && cameraControls) {
                 // Zooming is the user taking the camera over. Keeping the guided
                 // distance after that would drag the view back on the next step.
+                // The controls read the wheel from the engine's mouse themselves.
                 guidedFraming = false;
-                cameraControls->addZoomInput(event.wheel.y);
-            } else if (event.type == SDL_EVENT_PINCH_UPDATE && cameraControls) {
-                guidedFraming = false;
-                cameraControls->addZoomInput((event.pinch.scale - 1.0f) * 10.0f);
             }
         }
 

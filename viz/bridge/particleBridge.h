@@ -214,6 +214,8 @@ namespace vis
         constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
         result.material->setShaderVariantKey(
             result.material->shaderVariantKey() | VERTEX_COLORS_BIT);
+        // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
+        result.material->setVertexColorGamma(true);
 
         result.particleCount = static_cast<uint32_t>(particleCount);
 

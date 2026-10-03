@@ -198,6 +198,8 @@ namespace vis
 
         constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
         material->setShaderVariantKey(material->shaderVariantKey() | VERTEX_COLORS_BIT);
+        // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
+        material->setVertexColorGamma(true);
 
         // ── Assemble result ─────────────────────────────────────────────
         result.mesh = std::move(mesh);
