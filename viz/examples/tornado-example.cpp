@@ -69,7 +69,7 @@ BoundingBox calcEntityAABB(Entity* entity)
     }
 
     bool hasAny = false;
-    for (auto* rc : RenderComponent::instances()) {
+    for (auto* rc : entity->findComponents<RenderComponent>()) {
         if (!rc || !rc->entity()) {
             continue;
         }

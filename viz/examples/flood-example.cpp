@@ -83,7 +83,7 @@ namespace
         if (!entity) return bbox;
 
         bool hasAny = false;
-        for (auto* rc : RenderComponent::instances()) {
+        for (auto* rc : entity->findComponents<RenderComponent>()) {
             if (!rc || !rc->entity()) continue;
             auto* owner = rc->entity();
             if (owner != entity && !owner->isDescendantOf(entity)) continue;

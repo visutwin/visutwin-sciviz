@@ -27,6 +27,7 @@
     },
     { "name": "implot" },
     { "name": "joltphysics" },
-    { "name": "ktx" }
+    { "name": "ktx" },
+    { "name": "shader-slang", "version>=": "2026.18.3" }
   ]
 }

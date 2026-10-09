@@ -295,8 +295,10 @@ namespace vis
         return moved;
     }
 
-    /// The vertex stage that does the collapse, as an override of the engine's
-    /// `forward-vertex` chunk for the tube material alone.
+    /// The collapse, as an override of the engine's local-space vertex hook
+    /// (`forward-vertex-local`, Slang) for the tube material alone. The hook sees each vertex
+    /// in the mesh's own space before the model transform, on both backends, and the shadow
+    /// pass shares it, so the tubes' shadows collapse with them.
     ///
     /// Inputs it needs beyond the standard ones:
     ///   uv1.x  the angle this ring's trajectory had turned through
@@ -316,22 +318,15 @@ namespace vis
     /// measured NOT to reach the shader at all, while the typed setter does. So
     /// this writes it the typed way and reads `.z`.
     ///
-    /// Only the plain vertex path is written here. This material draws one
-    /// non-instanced, unskinned mesh, and a chunk that covered the other paths
-    /// would be four copies of the engine's own file to keep in step for branches
-    /// that cannot be reached.
-    inline const char* navierStokesCollapseVertexChunkMsl()
+    /// Matrices in the engine's Slang are read row-major: a constructor's rows are the
+    /// columns the MSL wrote, and `M * v` is spelled `mul(v, M)`.
+    inline const char* navierStokesCollapseVertexChunk()
     {
-        return R"MSL(
-vertex RasterizerData VT_VERTEX_ENTRY(VertexData v [[stage_in]],
-                                      constant SceneData &scene [[buffer(1)]],
-                                      constant ModelData &model [[buffer(2)]],
-                                      constant MaterialData &material [[buffer(3)]])
+        return R"SLANG(
+void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4 tangent, float2 uv0, float2 uv1)
 {
-    RasterizerData rd;
-
     const float curl = max(material.detailDisplacementParams.z, 1.0e-6);
-    const float angle = (curl - 1.0) * v.uv1.x;
+    const float angle = (curl - 1.0) * uv1.x;
     const float ca = cos(angle);
     const float sa = sin(angle);
 
@@ -356,34 +351,16 @@ vertex RasterizerData VT_VERTEX_ENTRY(VertexData v [[stage_in]],
     // tilt, which at the curl of four this figure reaches is at most about a
     // tenth, and nothing at the two places the eye checks — along the column and
     // in the plane — where the curve tilts not at all.
-    const float3 offset = v.uv1.y * v.normal;
-    float3 curve = turn * (v.position - offset);
+    const float3 offset = uv1.y * normal;
+    float3 curve = mul(position - offset, turn);
     curve.y *= curl;
 
-    const float3 localNormal = turn * v.normal;
-    const float3 localPos = curve + v.uv1.y * localNormal;
-
-    float4 world = model.modelMatrix * float4(localPos, 1.0);
-    float4 clip = scene.projViewMatrix * world;
-    clip.z = 0.5 * (clip.z + clip.w);
-
-    rd.position = clip;
-    rd.worldPos = world.xyz;
-    rd.worldNormal = normalize((model.normalMatrix * float4(localNormal, 0.0)).xyz);
-    const float3 tangentWorld = normalize((model.normalMatrix * float4(turn * v.tangent.xyz, 0.0)).xyz);
-    rd.worldTangent = float4(tangentWorld, v.tangent.w);
-    rd.uv0 = v.uv0;
-    rd.uv1 = v.uv1;
-
-#if VT_FEATURE_VERTEX_COLORS
-    rd.vertexColor = float4(pow(max(v.color.rgb, float3(0.0)), float3(2.2)), v.color.a);
-#endif
-#if VT_FEATURE_POINT_SIZE
-    rd.pointSize = 3.0;
-#endif
-    return rd;
+    const float3 localNormal = mul(normal, turn);
+    position = curve + uv1.y * localNormal;
+    normal = localNormal;
+    tangent = float4(mul(tangent.xyz, turn), tangent.w);
 }
-)MSL";
+)SLANG";
     }
 
     /// The core axis is +Y, matching the field generator, so this is the scalar
@@ -851,13 +828,10 @@ vertex RasterizerData VT_VERTEX_ENTRY(VertexData v [[stage_in]],
             return nullptr;
         }
 
-        // The tubes get their own vertex stage, so tau becomes a uniform rather
-        // than a reason to trace the field again. Metal only: the chunk is written
-        // in MSL, and the engine's Vulkan vertex stage is a family of prebuilt
-        // modules rather than composed source, so there is nothing to override
-        // there. On any other backend the figure still draws, at its traced tau.
+        // The tubes get their own local-space vertex hook, so tau becomes a uniform
+        // rather than a reason to trace the field again.
         if (auto* material = owned->_scene->tubeMaterial()) {
-            material->setShaderChunk("forward-vertex", navierStokesCollapseVertexChunkMsl());
+            material->setShaderChunk("forward-vertex-local", navierStokesCollapseVertexChunk());
         }
         owned->_bakedCurl = std::max(frame.bakedCurl, 1.0e-6f);
         owned->_baseExtent = NavierStokesScene::measureExtent(owned->_scene->lines());
