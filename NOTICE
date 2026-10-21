@@ -1,0 +1,35 @@
+VisuTwin Viz
+Copyright 2025-2026 Arnis Lektauers
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+
+Algorithms and interfaces with published origins
+
+Flying Edges (viz/algorithms/flyingEdges3d.h) implements the algorithm of
+Schroeder, Maynard and Geveci (2015). The integrator interface in
+viz/algorithms/odeIntegrator3d.h and the surface LIC defaults in
+viz/algorithms/surfaceLIC.h follow the design of the corresponding VTK
+classes (https://vtk.org, BSD-3-Clause); no VTK source code is included.
+
+The tornado and Lorenz vector-field generators in
+viz/generators/vectorFieldGenerators3d.h port the field equations of Inviwo's
+tornadogenerator.cpp and lorenzsystem.cpp (https://inviwo.org,
+BSD-2-Clause, Copyright Inviwo Foundation). The demo in viz/demo/ follows
+Inviwo's bundled workspace patterns.
+
+The PVM volume reader (viz/loaders/pvmLoader.h) and the DDS decompressor
+(viz/loaders/ddsDecompressor.h) read the PVM and DDS file formats defined by
+Stefan Roettger's V^3 (Versatile Volume Viewer) tool chain. See the header of
+ddsDecompressor.h for the format references consulted.
+
+================================================================================
+
+Data not included in this repository
+
+FlyWire connectome data (https://flywire.ai) is neither included nor
+redistributed; data/flywire/README.md explains how to obtain it under
+FlyWire's own terms, or how to synthesise a stand-in. The IEEE Visualization
+2004 Contest "Hurricane Isabel" dataset read by viz/loaders/isabelDataLoader.h
+is likewise not included.
