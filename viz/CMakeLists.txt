@@ -166,6 +166,9 @@ install(FILES
     DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz")
 install(FILES "${VISUTWIN_VIZ_ROOT_DIR}/viz/nodes/sensorDataNode.h"
     DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz/nodes")
+# dataFlow.h includes it (and it only types/, installed above).
+install(FILES "${VISUTWIN_VIZ_ROOT_DIR}/viz/data/colormaps.h"
+    DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz/data")
 
 configure_package_config_file(
     "${VISUTWIN_VIZ_ROOT_DIR}/cmake/VisuTwinVizConfig.cmake.in"
