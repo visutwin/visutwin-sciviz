@@ -43,6 +43,7 @@
 #include "isosurfaceMeshBridge.h"
 #include "tubeMeshBridge.h"
 #include "../algorithms/flyingEdges3d.h"
+#include "../algorithms/halton.h"
 #include "../algorithms/integralLineTracer3d.h"
 #include "../algorithms/marchingCubes.h"
 #include "../generators/tubeMeshGenerator.h"
@@ -142,19 +143,6 @@ namespace vis
 
     namespace detail_flywire
     {
-        /// Halton low-discrepancy sequence (same as tornadoScene).
-        inline float halton(int index, int base)
-        {
-            float result = 0.0f;
-            float f = 1.0f;
-            int i = index;
-            while (i > 0) {
-                f /= static_cast<float>(base);
-                result += f * static_cast<float>(i % base);
-                i /= base;
-            }
-            return result;
-        }
     } // namespace detail_flywire
 
     /// Create a FlyWire connectome streamtube visualization entity.
@@ -210,9 +198,9 @@ namespace vis
         seeds.positions.reserve(static_cast<size_t>(totalSeeds));
 
         for (int i = 1; i <= totalSeeds; ++i) {
-            const float u = detail_flywire::halton(i, 2);
-            const float v = detail_flywire::halton(i, 3);
-            const float w = detail_flywire::halton(i, 5);
+            const float u = halton(i, 2);
+            const float v = halton(i, 3);
+            const float w = halton(i, 5);
             seeds.positions.push_back({
                 seedDomain.min[0] + u * seedDomain.extentX(),
                 seedDomain.min[1] + v * seedDomain.extentY(),

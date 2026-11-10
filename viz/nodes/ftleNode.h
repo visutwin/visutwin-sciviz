@@ -56,11 +56,6 @@ namespace vis
             vectorFieldInput_ = std::move(input);
         }
 
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            if (portIdx == 0) setVectorFieldInput(std::move(source));
-        }
-
         void setParams(const FTLEParams& params)
         {
             params_ = params;

@@ -31,15 +31,6 @@ namespace vis
         void setVectorFieldInput(std::shared_ptr<DataflowNode> input) { vectorFieldInput_ = std::move(input); }
         void setSeedInput(std::shared_ptr<DataflowNode> input) { seedInput_ = std::move(input); }
 
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            switch (portIdx) {
-                case 0: setVectorFieldInput(std::move(source)); break;
-                case 1: setSeedInput(std::move(source)); break;
-                default: break;
-            }
-        }
-
         void setTraceParams(const IntegralLineTrace3DParams& params) { traceParams_ = params; }
         [[nodiscard]] const IntegralLineTrace3DParams& traceParams() const { return traceParams_; }
 

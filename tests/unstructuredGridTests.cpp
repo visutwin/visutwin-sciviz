@@ -84,6 +84,47 @@ int main()
         check(grid.sampleAt({3.0f, 0.5f, 0.5f}) == 0.0f, "a point outside the grid samples as 0");
     }
 
+    std::cout << "\nthe vector field (the same code over Vec3f)\n";
+    {
+        const auto scalar = hexRow(3);
+        UnstructuredVectorField3D field;
+        field.positions = scalar.positions;
+        field.cells = scalar.cells;
+        field.connectivity = scalar.connectivity;
+        for (const auto& p : field.positions) {
+            field.values.push_back({p[0], 2.0f * p[1], -p[2]});
+        }
+        field.updateDomain();
+        bool exact = true;
+        for (const float x : {0.3f, 1.4f, 2.6f}) {
+            const Vec3f v = field.sampleAt({x, 0.25f, 0.75f});
+            exact = exact && near(v[0], x, 1e-4f) && near(v[1], 0.5f, 1e-4f) && near(v[2], -0.75f, 1e-4f);
+        }
+        check(exact, "a linear vector field over hexahedra is reproduced, each sample from its own cell");
+        check(field.sampleAt({5.0f, 0.5f, 0.5f}) == Vec3f{0.0f, 0.0f, 0.0f}, "and is zero outside the grid");
+    }
+
+    std::cout << "\nthe locator\n";
+    {
+        // Never versioned (version 0) and buildLocator never called: sampling builds it.
+        auto grid = hexRow(2);
+        UnstructuredScalarField3D fresh;
+        fresh.positions = grid.positions;
+        fresh.values = grid.values;
+        fresh.cells = grid.cells;
+        fresh.connectivity = grid.connectivity;
+        fresh.updateDomain();
+        check(fresh.version == 0 && near(fresh.sampleAt({1.5f, 0.5f, 0.5f}), 1.5f, 1e-4f),
+            "a field at version 0 is sampled without an explicit buildLocator");
+        // Moving the geometry and bumping the version rebuilds it.
+        for (auto& p : fresh.positions) {
+            p[0] += 10.0f;
+        }
+        fresh.updateDomain();
+        ++fresh.version;
+        check(near(fresh.sampleAt({11.5f, 0.5f, 0.5f}), 1.5f, 1e-4f), "and a version bump rebuilds it for moved geometry");
+    }
+
     std::cout << "\ntetrahedra\n";
     {
         // The unit cube split into five tetrahedra; the value is x + 2y + 3z, linear, so any

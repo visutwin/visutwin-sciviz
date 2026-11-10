@@ -151,11 +151,6 @@ public:
         vectorFieldInput_ = std::move(input);
     }
 
-    void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-    {
-        if (portIdx == 0) setVectorFieldInput(std::move(source));
-    }
-
     const ParticleSystem3D& system() const { return system_; }
     ParticleSystem3D& system() { return system_; }
 

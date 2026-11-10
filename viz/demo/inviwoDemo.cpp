@@ -35,6 +35,7 @@
 // ── Viz pipeline ─────────────────────────────────────────────────────
 
 #include "../algorithms/integralLineTracer3d.h"
+#include "../algorithms/halton.h"
 #include "../algorithms/marchingCubes.h"
 #include "../bridge/isosurfaceMeshBridge.h"
 #include "../bridge/sensorGlyphBridge.h"
@@ -81,17 +82,6 @@ namespace vis
             // 1b. Generate Halton seed points in the core domain
             SeedSet3D seeds;
             seeds.space = SeedSpace3D::World;
-            auto halton = [](int index, int base) -> float {
-                float result = 0.0f;
-                float f = 1.0f;
-                int i = index;
-                while (i > 0) {
-                    f /= static_cast<float>(base);
-                    result += f * static_cast<float>(i % base);
-                    i /= base;
-                }
-                return result;
-            };
             constexpr int seedCount = 150;
             for (int i = 1; i <= seedCount; ++i) {
                 seeds.positions.push_back({

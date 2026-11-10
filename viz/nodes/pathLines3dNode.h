@@ -51,15 +51,6 @@ namespace vis
             seedInput_ = std::move(input);
         }
 
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            switch (portIdx) {
-                case 0: setVectorFieldInput(std::move(source)); break;
-                case 1: setSeedInput(std::move(source)); break;
-                default: break;
-            }
-        }
-
         void setTraceParams(const PathlineTraceParams& params)
         {
             traceParams_ = params;

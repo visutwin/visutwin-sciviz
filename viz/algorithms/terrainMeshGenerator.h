@@ -22,6 +22,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "../data/colormaps.h"
 #include "../types/heightfield2d.h"
 #include "../types/vectorTypes.h"
 
@@ -59,67 +60,8 @@ namespace vis
         float skirtDrop = 5.0f;         ///< Skirt depth below lowest elevation (meters).
     };
 
-    // ── Viridis colormap (perceptually uniform) ──────────────────────
-
     namespace detail_terrain
     {
-        /// Viridis colormap — 16 control points, linearly interpolated.
-        /// Source: matplotlib viridis, sampled at even intervals.
-        inline Vec4f viridis(float t)
-        {
-            t = std::clamp(t, 0.0f, 1.0f);
-
-            constexpr int N = 16;
-            constexpr std::array<std::array<float, 3>, N> lut = {{
-                {0.267f, 0.004f, 0.329f},  // 0.000
-                {0.283f, 0.141f, 0.458f},  // 0.067
-                {0.254f, 0.265f, 0.530f},  // 0.133
-                {0.207f, 0.372f, 0.553f},  // 0.200
-                {0.164f, 0.471f, 0.558f},  // 0.267
-                {0.128f, 0.567f, 0.551f},  // 0.333
-                {0.135f, 0.659f, 0.518f},  // 0.400
-                {0.267f, 0.749f, 0.441f},  // 0.467
-                {0.478f, 0.821f, 0.318f},  // 0.533
-                {0.741f, 0.873f, 0.150f},  // 0.600
-                {0.993f, 0.906f, 0.144f},  // 0.667
-                {0.993f, 0.906f, 0.144f},  // 0.733 (plateau)
-                {0.845f, 0.858f, 0.116f},  // 0.800
-                {0.650f, 0.803f, 0.114f},  // 0.867
-                {0.478f, 0.821f, 0.318f},  // 0.933
-                {0.993f, 0.906f, 0.144f},  // 1.000
-            }};
-
-            // Correct viridis — use the standard 9-point LUT for better accuracy
-            constexpr int M = 9;
-            constexpr std::array<std::array<float, 3>, M> viridisLUT = {{
-                {0.267f, 0.004f, 0.329f},  // 0.000 — dark violet
-                {0.283f, 0.141f, 0.458f},  // 0.125 — indigo
-                {0.230f, 0.322f, 0.546f},  // 0.250 — blue
-                {0.164f, 0.471f, 0.558f},  // 0.375 — teal
-                {0.128f, 0.567f, 0.551f},  // 0.500 — green-teal
-                {0.267f, 0.749f, 0.441f},  // 0.625 — green
-                {0.478f, 0.821f, 0.318f},  // 0.750 — yellow-green
-                {0.741f, 0.873f, 0.150f},  // 0.875 — yellow
-                {0.993f, 0.906f, 0.144f},  // 1.000 — bright yellow
-            }};
-
-            (void)lut; // suppress unused warning for the larger LUT
-
-            const float scaled = t * static_cast<float>(M - 1);
-            const int idx = std::clamp(static_cast<int>(std::floor(scaled)), 0, M - 2);
-            const float frac = scaled - static_cast<float>(idx);
-
-            const auto& c0 = viridisLUT[static_cast<size_t>(idx)];
-            const auto& c1 = viridisLUT[static_cast<size_t>(idx + 1)];
-
-            return {
-                c0[0] + (c1[0] - c0[0]) * frac,
-                c0[1] + (c1[1] - c0[1]) * frac,
-                c0[2] + (c1[2] - c0[2]) * frac,
-                1.0f
-            };
-        }
-
         /// Compute surface normal via central differences on the heightfield.
         inline Vec3f computeNormal(
             const Heightfield2D& hf,
@@ -225,7 +167,7 @@ namespace vis
                 };
 
                 const float t = std::clamp((elev - colorMin) / colorRange, 0.0f, 1.0f);
-                v.color = detail_terrain::viridis(t);
+                v.color = colormaps::viridis(t);
             }
         }
 

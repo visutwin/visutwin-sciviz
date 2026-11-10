@@ -48,11 +48,6 @@ namespace vis
             volumeInput_ = std::move(input);
         }
 
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            if (portIdx == 0) setVolumeInput(std::move(source));
-        }
-
         void setPlane(const Plane3D& plane) { plane_ = plane; }
         [[nodiscard]] const Plane3D& plane() const { return plane_; }
 

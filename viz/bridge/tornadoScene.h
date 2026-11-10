@@ -28,6 +28,7 @@
 #include "streamlineScene.h"
 #include "tubeMeshBridge.h"
 #include "../algorithms/integralLineTracer3d.h"
+#include "../algorithms/halton.h"
 #include "../generators/tubeMeshGenerator.h"
 #include "../generators/vectorFieldGenerators3d.h"
 #include "../types/seedSet3d.h"
@@ -125,18 +126,6 @@ namespace vis
         seeds.positions.reserve(static_cast<size_t>(totalSeeds));
 
         // Halton sequence with primes 2, 3, 5 — seeds placed within the seed domain
-        auto halton = [](int index, int base) -> float {
-            float result = 0.0f;
-            float f = 1.0f;
-            int i = index;
-            while (i > 0) {
-                f /= static_cast<float>(base);
-                result += f * static_cast<float>(i % base);
-                i /= base;
-            }
-            return result;
-        };
-
         for (int i = 1; i <= totalSeeds; ++i) {
             const float x = seedDomain.min[0] + halton(i, 2) * seedDomain.extentX();
             const float y = seedDomain.min[1] + halton(i, 3) * seedDomain.extentY();

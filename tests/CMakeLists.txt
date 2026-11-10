@@ -26,8 +26,10 @@ endfunction()
 
 visutwin_viz_add_unit_test(visutwin-viz-contour-tests contour contourTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-unstructured-grid-tests unstructured-grid unstructuredGridTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-structured-grid-tests structured-grid structuredGridTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-version-tests volume-version volumeVersionTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-isosurface-facing-tests isosurface-facing isosurfaceFacingTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-shared-helpers-tests shared-helpers sharedHelpersTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-serialization
     snapshotSerializationTests.cpp LABELS insitu)
 visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component

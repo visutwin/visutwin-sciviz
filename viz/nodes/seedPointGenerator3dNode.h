@@ -14,6 +14,7 @@
 #include <random>
 
 #include "../dataFlow.h"
+#include "../algorithms/halton.h"
 #include "../types/seedSet3d.h"
 #include "../types/vectorField3d.h"
 
@@ -35,11 +36,6 @@ namespace vis
         }
 
         void setVectorFieldInput(std::shared_ptr<DataflowNode> input) { vectorFieldInput_ = std::move(input); }
-
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            if (portIdx == 0) setVectorFieldInput(std::move(source));
-        }
 
         void setMode(const SeedGenerator3DMode mode) { mode_ = mode; }
         void setOutputSpace(const SeedSpace3D space) { outputSpace_ = space; }
@@ -104,19 +100,6 @@ namespace vis
         }
 
     private:
-        static float halton(const size_t index, const int base)
-        {
-            float f = 1.0f;
-            float r = 0.0f;
-            size_t i = index;
-            while (i > 0) {
-                f /= static_cast<float>(base);
-                r += f * static_cast<float>(i % static_cast<size_t>(base));
-                i /= static_cast<size_t>(base);
-            }
-            return r;
-        }
-
         Vec3f applyDomain(const Domain3D& d, const Vec3f& uvw) const
         {
             const float u = std::clamp(uvw[0], 0.0f, 1.0f);

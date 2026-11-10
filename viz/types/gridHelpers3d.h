@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cmath>
+#include <type_traits>
 
 #include "vectorTypes.h"
 
@@ -71,6 +72,30 @@ namespace vis::vecmath
         return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
     }
 
+    /// lerp for a Vec3f, so code over a field's value type calls one name.
+    [[nodiscard]] inline Vec3f lerp(const Vec3f& a, const Vec3f& b, const float t) { return lerpVec(a, b, t); }
+
+    // ── A field value, float or Vec3f, for code written once over both ──
+
+    template <class Value>
+    [[nodiscard]] Value zeroValue()
+    {
+        if constexpr (std::is_same_v<Value, float>) {
+            return 0.0f;
+        } else {
+            return Value{0.0f, 0.0f, 0.0f};
+        }
+    }
+
+    /// acc += w * v
+    inline void addWeighted(float& acc, const float w, const float v) { acc += w * v; }
+    inline void addWeighted(Vec3f& acc, const float w, const Vec3f& v)
+    {
+        acc[0] += w * v[0];
+        acc[1] += w * v[1];
+        acc[2] += w * v[2];
+    }
+
     // ── 3x3 matrix (row-major) ──────────────────────────────────────────
     // Used for Jacobian computation in curvilinear and hexahedral grids.
     //   m[0] m[1] m[2]
@@ -90,11 +115,17 @@ namespace vis::vecmath
     }
 
     /// Solve a 3x3 linear system J * x = rhs via Cramer's rule.
-    /// Returns zero vector if the system is singular.
+    /// Returns zero vector if the system is singular: its determinant tiny next to the product
+    /// of its columns' lengths, which scales with the matrix, so a Jacobian of a small cell (a
+    /// determinant of 1e-12 for 1e-4-sized edges) is not mistaken for a singular one.
     [[nodiscard]] inline Vec3f solve3x3(const Mat3f& J, const Vec3f& rhs)
     {
         const float det = determinant3x3(J);
-        if (std::abs(det) < 1.0e-12f) {
+        auto column = [&J](const int c) {
+            return std::sqrt(J.m[c] * J.m[c] + J.m[3 + c] * J.m[3 + c] + J.m[6 + c] * J.m[6 + c]);
+        };
+        const float scale = column(0) * column(1) * column(2);
+        if (!(std::abs(det) > 1.0e-7f * scale) || scale == 0.0f) {
             return {0.0f, 0.0f, 0.0f};
         }
 

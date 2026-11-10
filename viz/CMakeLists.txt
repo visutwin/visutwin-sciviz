@@ -1,10 +1,24 @@
-# ── Helper function ─────────────────────────────────────────────────────
+# ── Helper functions ────────────────────────────────────────────────────
 function(visutwin_set_macos_bundle target_name bundle_id)
     set_target_properties(${target_name} PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${VISUTWIN_VIZ_ROOT_DIR}/Info.plist"
         MACOSX_BUNDLE_GUI_IDENTIFIER ${bundle_id}
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${bundle_id}
     )
+endfunction()
+
+# visutwin-canvas's assets (environment maps), which the interactive programs load through
+# examples/exampleApp.h. By default a sibling visutwin-canvas checkout's; ENV{VISUTWIN_CANVAS_ASSETS}
+# overrides it when they run.
+if(NOT VISUTWIN_CANVAS_ASSETS_DIR AND EXISTS "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-canvas/assets")
+    get_filename_component(_canvasAssets "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-canvas/assets" REALPATH)
+    set(VISUTWIN_CANVAS_ASSETS_DIR "${_canvasAssets}" CACHE PATH "visutwin-canvas's assets directory")
+endif()
+
+# An interactive program: a macOS bundle that finds canvas's assets.
+function(visutwin_viz_interactive target_name bundle_id)
+    visutwin_set_macos_bundle(${target_name} ${bundle_id})
+    target_compile_definitions(${target_name} PRIVATE VISUTWIN_CANVAS_ASSETS_DIR="${VISUTWIN_CANVAS_ASSETS_DIR}")
 endfunction()
 
 # ── Static library — compiled sources ──────────────────────────────────
@@ -25,7 +39,6 @@ target_include_directories(visutwin-viz-insitu
         $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
 
 add_library(visutwin-viz STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/networkEvaluator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rendering/volumeShaderComposer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/isosurface.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/vizTypes.cpp
@@ -54,7 +67,7 @@ add_executable(visutwin-tornado MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/examples/tornado-example.cpp
 )
 target_link_libraries(visutwin-tornado PRIVATE visutwin-viz)
-visutwin_set_macos_bundle(visutwin-tornado com.visutwin.tornado)
+visutwin_viz_interactive(visutwin-tornado com.visutwin.tornado)
 
 # ── 2. visutwin-visualization-demo ─────────────────────────────────────
 add_executable(visutwin-visualization-demo
@@ -79,28 +92,28 @@ add_executable(visutwin-inviwo-visual-demo MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/demo/inviwoVisualDemo.h
 )
 target_link_libraries(visutwin-inviwo-visual-demo PRIVATE visutwin-viz)
-visutwin_set_macos_bundle(visutwin-inviwo-visual-demo com.visutwin.inviwo-visual)
+visutwin_viz_interactive(visutwin-inviwo-visual-demo com.visutwin.inviwo-visual)
 
 # ── 5. visutwin-flood (ImGui + cameraControls) ────────────────────────
 add_executable(visutwin-flood MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/examples/flood-example.cpp
 )
 target_link_libraries(visutwin-flood PRIVATE visutwin-viz)
-visutwin_set_macos_bundle(visutwin-flood com.visutwin.flood)
+visutwin_viz_interactive(visutwin-flood com.visutwin.flood)
 
 # ── 6. visutwin-flywire (FlyWire connectome streamtubes) ──────────────
 add_executable(visutwin-flywire MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/examples/flywire-example.cpp
 )
 target_link_libraries(visutwin-flywire PRIVATE visutwin-viz)
-visutwin_set_macos_bundle(visutwin-flywire com.visutwin.flywire)
+visutwin_viz_interactive(visutwin-flywire com.visutwin.flywire)
 
 # ── 7. visutwin-navier-stokes (blowup core trajectories) ──────────────
 add_executable(visutwin-navier-stokes MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/examples/navier-stokes-example.cpp
 )
 target_link_libraries(visutwin-navier-stokes PRIVATE visutwin-viz)
-visutwin_set_macos_bundle(visutwin-navier-stokes com.visutwin.navier-stokes)
+visutwin_viz_interactive(visutwin-navier-stokes com.visutwin.navier-stokes)
 
 # ── Install and export ─────────────────────────────────────────────────
 # Only the in-situ API is packaged for now: it is header-only and has no

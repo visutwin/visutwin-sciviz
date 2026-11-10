@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "../data/colormaps.h"
 #include "../data/transferFunction.h"
 #include "../types/lineSet3d.h"
 #include "../types/lineScalars.h"
@@ -65,14 +66,10 @@ namespace vis
     /// etc.).
     using LineColorFunction = Vec4f(*)(size_t lineIndex);
 
-    /// Legacy: simplified Viridis approximation (function pointer form).
+    /// The default line colouring: viridis (function pointer form).
     inline Vec4f defaultTransferFunction(const float t)
     {
-        const float v = std::clamp(t, 0.0f, 1.0f);
-        const float r = std::clamp(0.267f + v * (0.993f - 0.267f), 0.0f, 1.0f);
-        const float g = std::clamp(0.005f + v * (0.983f - 0.005f), 0.0f, 1.0f);
-        const float b = std::clamp(0.329f + (1.0f - v) * (0.753f - 0.329f), 0.0f, 1.0f);
-        return {r, g, b, 1.0f};
+        return colormaps::viridis(t);
     }
 
     /// Legacy: heat colormap (function pointer form).

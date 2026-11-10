@@ -58,15 +58,6 @@ namespace vis
             vectorFieldInput_ = std::move(input);
         }
 
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            switch (portIdx) {
-                case 0: setVolumeInput(std::move(source)); break;
-                case 1: setVectorFieldInput(std::move(source)); break;
-                default: break;
-            }
-        }
-
         void setMode(ProbeMode mode) { mode_ = mode; }
         [[nodiscard]] ProbeMode mode() const { return mode_; }
 

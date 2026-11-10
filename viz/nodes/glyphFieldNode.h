@@ -44,11 +44,6 @@ public:
         fieldInput_ = std::move(input);
     }
 
-    void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-    {
-        if (portIdx == 0) setFieldInput(std::move(source));
-    }
-
     void setArrowParams(const ArrowGlyphParams& p) { arrowParams_ = p; }
     ArrowGlyphParams& arrowParams() { return arrowParams_; }
     const ArrowGlyphParams& arrowParams() const { return arrowParams_; }
@@ -116,11 +111,6 @@ public:
         fieldInput_ = std::move(input);
     }
 
-    void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-    {
-        if (portIdx == 0) setFieldInput(std::move(source));
-    }
-
     void setTensorParams(const TensorGlyphParams& p) { tensorParams_ = p; }
     TensorGlyphParams& tensorParams() { return tensorParams_; }
     const TensorGlyphParams& tensorParams() const { return tensorParams_; }
@@ -185,11 +175,6 @@ public:
     void setFieldInput(std::shared_ptr<DataflowNode> input)
     {
         fieldInput_ = std::move(input);
-    }
-
-    void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-    {
-        if (portIdx == 0) setFieldInput(std::move(source));
     }
 
     void setHedgehogParams(const HedgehogParams& p) { hedgehogParams_ = p; }

@@ -15,6 +15,8 @@
 #include <typeinfo>
 #include <vector>
 
+#include "data/colormaps.h"
+
 namespace vis
 {
     using TypeId = std::size_t;
@@ -109,22 +111,6 @@ namespace vis
         virtual std::span<const PortDesc> outputPorts() const = 0;
 
         virtual AnyData evaluate(uint32_t outIdx, EvalContext& ctx) = 0;
-
-        // ── Network evaluator integration (backward-compatible) ──────
-
-        /// Property version — increment when node parameters change.
-        /// The NetworkEvaluator uses this to detect stale caches.
-        uint64_t nodeVersion() const { return nodeVersion_; }
-        void bumpVersion() { ++nodeVersion_; }
-
-        /// Wire an input connection by port index.  Override in subclasses
-        /// to dispatch to the correct typed setter (e.g., setFieldInput).
-        /// Default: no-op — connections must then be wired manually.
-        virtual void setInputNode(uint32_t /*portIdx*/,
-                                  std::shared_ptr<DataflowNode> /*source*/) {}
-
-    protected:
-        uint64_t nodeVersion_ = 0;
     };
 
     struct Field
@@ -177,11 +163,6 @@ namespace vis
 
         void setInput(std::shared_ptr<DataflowNode> input) { input_ = std::move(input); }
 
-        void setInputNode(uint32_t portIdx, std::shared_ptr<DataflowNode> source) override
-        {
-            if (portIdx == 0) setInput(std::move(source));
-        }
-
         void setColormap(ColormapType colormap) { colormap_ = colormap; }
 
         std::span<const PortDesc> inputPorts() const override { return {in_, 1}; }
@@ -232,10 +213,8 @@ namespace vis
                 }
                 case ColormapType::Viridis:
                 default: {
-                    const float r = std::clamp(0.267f + v * (0.748f - 0.267f), 0.0f, 1.0f);
-                    const float g = std::clamp(0.005f + v * (0.993f - 0.005f), 0.0f, 1.0f);
-                    const float b = std::clamp(0.329f + v * (0.984f - 0.329f), 0.0f, 1.0f);
-                    return {r, g, b};
+                    const Vec4f c = colormaps::viridis(v);
+                    return {c[0], c[1], c[2]};
                 }
             }
         }

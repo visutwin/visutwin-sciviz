@@ -39,53 +39,29 @@
 #define MTK_PRIVATE_IMPLEMENTATION
 #define CA_PRIVATE_IMPLEMENTATION
 
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <chrono>
 #include <future>
-#include <iostream>
 #include <iterator>
 #include <numbers>
 #include <utility>
 
 #include <QuartzCore/QuartzCore.hpp>
 
-#include "extras/script/cameraControls.h"
 #include "core/log.h"
+#include "exampleApp.h"
 #include "../bridge/navierStokesScene.h"
-
-#include "core/shape/boundingBox.h"
-#include "framework/appOptions.h"
-#include "framework/constants.h"
-#include "framework/engine.h"
-#include "framework/components/animation/animationComponentSystem.h"
-#include "framework/components/camera/cameraComponentSystem.h"
-#include "framework/components/light/lightComponentSystem.h"
-#include "framework/components/render/renderComponent.h"
-#include "framework/components/render/renderComponentSystem.h"
-#include "framework/components/script/scriptComponentSystem.h"
-#include "platform/graphics/graphicsDeviceCreate.h"
-#include "platform/input/keyboard.h"
-#include "platform/input/mouse.h"
-#include "platform/input/touchDevice.h"
-#include "platform/graphics/metal/metalGraphicsDevice.h"
 #include "scene/graphics/renderPassConstants.h"
 
-#include "overlay/imguiOverlay.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
 
-constexpr int WINDOW_WIDTH = 1100;
-constexpr int WINDOW_HEIGHT = 800;
 
 using namespace visutwin::canvas;
 
 namespace
 {
-    SDL_Window* window = nullptr;
-    SDL_Renderer* renderer = nullptr;
-
     /// The three ways of colouring the trajectories the figure makes sense of.
     enum class ColorSource { RotationRate, AxialEscape, Speed };
 
@@ -257,103 +233,21 @@ int main()
 {
     log::init();
 
-    const auto shutdown = []() {
-        if (renderer) {
-            SDL_DestroyRenderer(renderer);
-            renderer = nullptr;
-        }
-        if (window) {
-            SDL_DestroyWindow(window);
-            window = nullptr;
-        }
-        SDL_Quit();
-    };
-
     spdlog::info("*** VisuTwin Navier-Stokes Core Started ***");
 
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
-    SDL_Init(SDL_INIT_VIDEO);
-
-    window = SDL_CreateWindow(
-        "VisuTwin — Navier-Stokes Core", WINDOW_WIDTH, WINDOW_HEIGHT,
-        SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE
-    );
-    if (!window) {
-        std::cerr << "SDL Window Creation Failed" << std::endl;
-        shutdown();
-        return -1;
+    auto app = vis::example::ExampleApp::create({.title = "VisuTwin — Navier-Stokes Core", .overlay = true});
+    if (!app) {
+        return 1;
     }
-    renderer = SDL_CreateRenderer(window, nullptr);
-    if (!renderer) {
-        std::cerr << "SDL Renderer Creation Failed" << std::endl;
-        shutdown();
-        return -1;
-    }
-    SDL_SetRenderVSync(renderer, SDL_RENDERER_VSYNC_ADAPTIVE);
-
-    auto* swapchain = static_cast<CA::MetalLayer*>(SDL_GetRenderMetalLayer(renderer));
-    if (!swapchain) {
-        std::cerr << "Unable to get render Metal layer" << std::endl;
-        shutdown();
-        return -1;
-    }
-
-    auto device = createGraphicsDevice(GraphicsDeviceOptions{.swapChain = swapchain, .window = window});
-    if (!device) {
-        std::cerr << "Unable to create graphics device" << std::endl;
-        shutdown();
-        return -1;
-    }
-
-    AppOptions createOptions;
-    auto graphicsDevice = std::shared_ptr<GraphicsDevice>(std::move(device));
-    createOptions.graphicsDevice = graphicsDevice;
-
-    // The camera controls read the keyboard and mouse THROUGH the engine, not from
-    // SDL, so without these the script that orbits, pans and zooms returns on its
-    // first line every frame and the camera never moves. The loop below has to
-    // forward each event for the same reason.
-    createOptions.keyboard = std::make_shared<Keyboard>();
-    createOptions.mouse = std::make_shared<Mouse>();
-    createOptions.touch = std::make_shared<TouchDevice>();
-    createOptions.registerComponentSystem<RenderComponentSystem>();
-    createOptions.registerComponentSystem<CameraComponentSystem>();
-    createOptions.registerComponentSystem<AnimationComponentSystem>();
-    createOptions.registerComponentSystem<LightComponentSystem>();
-    createOptions.registerComponentSystem<ScriptComponentSystem>();
-
-    auto engine = std::make_shared<Engine>(window);
-    engine->init(createOptions);
-    engine->setCanvasFillMode(FillMode::FILLMODE_FILL_WINDOW);
-    engine->setCanvasResolution(ResolutionMode::RESOLUTION_AUTO);
-    engine->start();
-
-    const auto scene = engine->scene();
-    scene->setAmbientLight(0.16f, 0.18f, 0.24f);
-    scene->setExposure(1.35f);
+    auto* engine = &app->engine();
+    const auto& graphicsDevice = app->device();
+    app->setLook({.ambient = Color(0.16f, 0.18f, 0.24f, 1.0f), .exposure = 1.35f, .envAtlas = ""});
 
     // Wide lines are unlit; this is for the tubes. A key from above and a cool
     // fill from the far side keep a round tube reading as round against a dark
     // ground, where a single light leaves half of it invisible.
-    auto* keyLight = new Entity();
-    keyLight->setEngine(engine.get());
-    auto* keyComp = static_cast<LightComponent*>(keyLight->addComponent<LightComponent>());
-    keyLight->setLocalEulerAngles(52, 35, 0);
-    if (keyComp) {
-        keyComp->setIntensity(2.4f);
-        keyComp->setColor(Color(1.0f, 0.97f, 0.92f, 1.0f));
-    }
-    engine->root()->addChild(keyLight);
-
-    auto* fillLight = new Entity();
-    fillLight->setEngine(engine.get());
-    auto* fillComp = static_cast<LightComponent*>(fillLight->addComponent<LightComponent>());
-    fillLight->setLocalEulerAngles(20, -135, 0);
-    if (fillComp) {
-        fillComp->setIntensity(0.9f);
-        fillComp->setColor(Color(0.65f, 0.78f, 1.0f, 1.0f));
-    }
-    engine->root()->addChild(fillLight);
+    app->addLight(Vector3(52, 35, 0), 2.4f, Color(1.0f, 0.97f, 0.92f, 1.0f));
+    app->addLight(Vector3(20, -135, 0), 0.9f, Color(0.65f, 0.78f, 1.0f, 1.0f));
 
     // ── Core ────────────────────────────────────────────────────────────
 
@@ -377,13 +271,16 @@ int main()
     ColorSource colorSource = ColorSource::RotationRate;
     applyColorSource(params, colorSource);
 
-    auto core = vis::buildNavierStokesScene(engine.get(), graphicsDevice, params);
+    auto core = vis::buildNavierStokesScene(engine, graphicsDevice, params);
     if (!core) {
         spdlog::error("Failed to build the Navier-Stokes core visualization");
-        shutdown();
-        return -1;
+        return 1;
     }
-    core->scene()->setScreenSize(static_cast<float>(WINDOW_WIDTH), static_cast<float>(WINDOW_HEIGHT));
+    const auto applyScreenSize = [&]() {
+        const auto [w, h] = app->windowSize();
+        core->scene()->setScreenSize(w, h);
+    };
+    applyScreenSize();
 
     // ── Camera ──────────────────────────────────────────────────────────
 
@@ -397,12 +294,12 @@ int main()
     const auto [startHalfHeight, startRadiusInField] = core->tracedExtent();
     const float startRadius = params.scale * std::max(startHalfHeight, startRadiusInField);
 
-    auto* camera = new Entity();
-    camera->setEngine(engine.get());
-    auto* cameraComp = static_cast<CameraComponent*>(camera->addComponent<CameraComponent>());
-    camera->addComponent<ScriptComponent>();
-    camera->setPosition(startRadius * 2.4f, startRadius * 1.1f, startRadius * 1.7f);
-    engine->root()->addChild(camera);
+    BoundingBox startFrame;
+    startFrame.setCenter(0.0f, 0.0f, 0.0f);
+    startFrame.setHalfExtents(startRadius, 0.0f, 0.0f);
+    auto& orbit = app->addOrbitCamera(startFrame,
+        Vector3(startRadius * 2.4f, startRadius * 1.1f, startRadius * 1.7f), 1.0f);
+    auto* cameraComp = orbit.camera;
 
     if (cameraComp && cameraComp->camera()) {
         cameraComp->camera()->setClearColor(Color(0.002f, 0.0025f, 0.004f, 1.0f));
@@ -433,11 +330,8 @@ int main()
             fovIsHorizontal = cameraComp->camera()->horizontalFov();
         }
 
-        int windowWidth = WINDOW_WIDTH;
-        int windowHeight = WINDOW_HEIGHT;
-        SDL_GetWindowSize(window, &windowWidth, &windowHeight);
-        const float aspect = static_cast<float>(std::max(windowWidth, 1))
-            / static_cast<float>(std::max(windowHeight, 1));
+        const auto [windowWidth, windowHeight] = app->windowSize();
+        const float aspect = std::max(windowWidth, 1.0f) / std::max(windowHeight, 1.0f);
 
         const float tanVertical = fovIsHorizontal ? halfAngleTan / aspect : halfAngleTan;
         const float tanHorizontal = fovIsHorizontal ? halfAngleTan : halfAngleTan * aspect;
@@ -447,9 +341,7 @@ int main()
         return std::max(std::max(needVertical, needHorizontal) * kFramingMargin, 1.0f);
     };
 
-    auto* cameraControls = camera->script()->create<CameraControls>();
-    cameraControls->setFocusPoint(Vector3(0.0f, 0.0f, 0.0f));
-    cameraControls->setEnableFly(false);
+    auto* cameraControls = orbit.controls;
     cameraControls->setMoveSpeed(2.0f * startRadius);
     cameraControls->setMoveFastSpeed(4.0f * startRadius);
     cameraControls->setMoveSlowSpeed(startRadius);
@@ -467,7 +359,7 @@ int main()
     // A display that is not high density has one device pixel per screen pixel,
     // so it needs the most help. A high-density one is already supersampling in
     // hardware and the render scale on top buys little for four times the pixels.
-    const float pixelDensity = SDL_GetWindowPixelDensity(window);
+    const float pixelDensity = SDL_GetWindowPixelDensity(app->window());
     const int deviceMaxSamples = graphicsDevice->maxSamples();
     int aaLevel = pixelDensity < 1.5f ? 2 : 1;
     applyAa(cameraComp, kAaLevels[aaLevel], deviceMaxSamples);
@@ -482,15 +374,7 @@ int main()
 
     // ── Readout ─────────────────────────────────────────────────────────
 
-    auto* metalDevice = static_cast<MetalGraphicsDevice*>(graphicsDevice.get());
-    ImGuiOverlay overlay;
-    overlay.init(metalDevice, window);
-
-    engine->on("postrender", [&]() {
-        int ww = 0, wh = 0;
-        SDL_GetWindowSize(window, &ww, &wh);
-        overlay.setWindowSize(ww, wh);
-        overlay.beginFrame();
+    app->onOverlay([&]() {
 
         const auto& collapse = core->collapse();
 
@@ -529,9 +413,6 @@ int main()
         ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.8f), "tau %.3g", collapse.tau);
         ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.8f), "colour: %s", nameOf(colorSource));
         ImGui::End();
-
-        overlay.endFrame();
-        overlay.renderToGPU();
     });
 
     // ── Main loop ───────────────────────────────────────────────────────
@@ -577,7 +458,7 @@ int main()
     };
 
     const auto adopt = [&](vis::NavierStokesCoreFrame frame) {
-        auto rebuilt = vis::uploadNavierStokesFrame(engine.get(), graphicsDevice, std::move(frame));
+        auto rebuilt = vis::uploadNavierStokesFrame(engine, graphicsDevice, std::move(frame));
         if (!rebuilt) {
             spdlog::warn("[NavierStokes] Re-bake produced nothing; keeping the current core");
             return;
@@ -586,7 +467,7 @@ int main()
         core->setTau(tau);
         spdlog::info("[NavierStokes] Collapse folded into the geometry at tau={:.3g}; "
             "occlusion is honest again", tau);
-        core->scene()->setScreenSize(static_cast<float>(WINDOW_WIDTH), static_cast<float>(WINDOW_HEIGHT));
+        applyScreenSize();
     };
 
     /// Put the figure at a tau. Free — one uniform — which is the whole point.
@@ -612,40 +493,17 @@ int main()
     spdlog::info("[NavierStokes] Traced once at tau={:.3g}; every other tau is that trace turned and stretched",
         kReferenceTau);
 
+    app->frameTime();
     bool running = true;
-    const uint64_t perfFreq = SDL_GetPerformanceFrequency();
-    uint64_t prevCounter = SDL_GetPerformanceCounter();
-
     while (running) {
         // Wait for the frame slot and the display BEFORE polling input, so the frame
         // shows input as fresh as it can be.
         engine->waitForNextFrame();
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            // Both, always. ImGui reports whether it RECOGNISED an event, not
-            // whether it should own it, so branching on that return would hand the
-            // overlay every keystroke and leave the camera and the controls below
-            // with nothing. What decides ownership is the capture flags, read
-            // after the fact.
-            overlay.processEvent(event);
-            engine->handleInputEvent(event);
-
-            // Dragging on the panel should not also orbit the scene behind it.
-            if (cameraControls) {
-                cameraControls->setInputBlocked(overlay.wantCaptureMouse());
-            }
-
-            // No matching gate for the keyboard. The overlay turns on ImGui's
-            // keyboard navigation, which makes it claim the keyboard for as long
-            // as it has anything focusable — so asking it would hand it every key
-            // and leave none of the controls below reachable. There is nothing to
-            // type into here: the panel is a readout.
-
-            if (event.type == SDL_EVENT_QUIT) {
-                running = false;
-            } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
-                running = false;
-            } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_LEFTBRACKET) {
+        // The app hands each event to the overlay and the camera first; what is not taken
+        // here falls through to its standard keys (Escape quits; T and N toggle TAA and the
+        // normal-map view).
+        running = app->pollEvents([&](const SDL_Event& event) -> bool {
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_LEFTBRACKET) {
                 animating = false;
                 goTo(tau * kStepFactor);
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_RIGHTBRACKET) {
@@ -700,12 +558,16 @@ int main()
                 // distance after that would drag the view back on the next step.
                 // The controls read the wheel from the engine's mouse themselves.
                 guidedFraming = false;
+            } else {
+                return false;
             }
+            return true;
+        });
+        if (!running) {
+            break;
         }
 
-        const uint64_t nowCounter = SDL_GetPerformanceCounter();
-        const double dtSeconds = static_cast<double>(nowCounter - prevCounter) / static_cast<double>(perfFreq);
-        prevCounter = nowCounter;
+        const double dtSeconds = app->frameTime();
 
         if (animating) {
             sweepPhase += static_cast<float>(dtSeconds) / kSweepSeconds;
@@ -767,8 +629,6 @@ int main()
         pending.wait();
     }
 
-    overlay.shutdown();
-    shutdown();
     spdlog::info("*** VisuTwin Navier-Stokes Core Finished ***");
     return 0;
 }

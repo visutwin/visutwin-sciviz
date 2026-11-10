@@ -68,6 +68,7 @@
 
 // Viz pipeline
 #include "../algorithms/integralLineTracer3d.h"
+#include "../algorithms/halton.h"
 #include "../algorithms/flyingEdges3d.h"
 #include "../algorithms/marchingCubes.h"
 #include "../bridge/isosurfaceMeshBridge.h"
@@ -110,14 +111,10 @@
 #include "../types/vectorTypes.h"
 #include "../volume.h"
 #include "overlay/imguiOverlay.h"
+#include "../examples/exampleApp.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
 #include <implot.h>
-#include "../networkEvaluator.h"
-#include "../properties/property.h"
-#include "../properties/propertySerializer.h"
-#include "../factory/nodeFactory.h"
-#include "../factory/builtinModules.h"
 
 namespace vis
 {
@@ -125,12 +122,7 @@ namespace vis
 
     // ── Constants ────────────────────────────────────────────────────────
 
-    constexpr int WINDOW_WIDTH = 1280;
-    constexpr int WINDOW_HEIGHT = 900;
 
-    static const std::string rootPath = "/Users/arnis/dev/visutwin/visutwin-engine";
-    static const std::string canvasPath = "/Users/arnis/dev/visutwin/visutwin-canvas";
-    static const std::string examplesAssetsPath = "/Users/arnis/dev/visutwin/visutwin-playcanvas-examples/assets";
 
     // ── Globals (owned resources kept alive for the scene graph) ─────────
 
@@ -144,32 +136,6 @@ namespace vis
 
     // ── Helper: compute entity AABB ─────────────────────────────────────
 
-    static BoundingBox calcEntityAABB(Entity* entity)
-    {
-        BoundingBox bbox;
-        bbox.setCenter(0, 0, 0);
-        bbox.setHalfExtents(0, 0, 0);
-
-        if (!entity) return bbox;
-
-        bool hasAny = false;
-        for (auto* rc : entity->findComponents<RenderComponent>()) {
-            if (!rc || !rc->entity()) continue;
-            auto* owner = rc->entity();
-            if (owner != entity && !owner->isDescendantOf(entity)) continue;
-            for (auto* mi : rc->meshInstances()) {
-                if (!mi) continue;
-                bbox.add(mi->aabb());
-                hasAny = true;
-            }
-        }
-
-        if (!hasAny) {
-            bbox.setCenter(entity->position());
-            bbox.setHalfExtents(0.5f, 0.5f, 0.5f);
-        }
-        return bbox;
-    }
 
     // ── Helper: create entity with mesh instances ───────────────────────
 
@@ -542,11 +508,6 @@ namespace vis
 
             SeedSet3D seeds;
             seeds.space = SeedSpace3D::World;
-            auto halton = [](int i, int base) -> float {
-                float r = 0.0f, f = 1.0f;
-                while (i > 0) { f /= static_cast<float>(base); r += f * static_cast<float>(i % base); i /= base; }
-                return r;
-            };
             for (int i = 1; i <= 200; ++i) {
                 seeds.positions.push_back({
                     seedDomain.min[0] + halton(i, 2) * seedDomain.extentX(),
@@ -1088,97 +1049,21 @@ namespace vis
 
         spdlog::info("*** VisuTwin Inviwo Visual Demo Started ***");
 
-        // ── SDL setup ──────────────────────────────────────────────────
-
-        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
-        SDL_Init(SDL_INIT_VIDEO);
-
-        auto* window = SDL_CreateWindow(
-            "VisuTwin — Hurricane Isabel Multi-Modal Visualization",
-            WINDOW_WIDTH, WINDOW_HEIGHT,
-            SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE
-        );
-        if (!window) {
-            std::cerr << "SDL Window Creation Failed" << std::endl;
-            SDL_Quit();
-            return -1;
+        auto app = example::ExampleApp::create(
+            {.title = "VisuTwin — Hurricane Isabel Multi-Modal Visualization", .width = 1280, .height = 900, .overlay = true});
+        if (!app) {
+            return 1;
         }
-
-        auto* sdlRenderer = SDL_CreateRenderer(window, nullptr);
-        if (!sdlRenderer) {
-            std::cerr << "SDL Renderer Creation Failed" << std::endl;
-            SDL_DestroyWindow(window);
-            SDL_Quit();
-            return -1;
-        }
-        SDL_SetRenderVSync(sdlRenderer, SDL_RENDERER_VSYNC_ADAPTIVE);
-
-        auto* swapchain = static_cast<CA::MetalLayer*>(SDL_GetRenderMetalLayer(sdlRenderer));
-        if (!swapchain) {
-            std::cerr << "Unable to get render Metal layer" << std::endl;
-            SDL_DestroyRenderer(sdlRenderer);
-            SDL_DestroyWindow(window);
-            SDL_Quit();
-            return -1;
-        }
-
-        auto device = createGraphicsDevice(
-            GraphicsDeviceOptions{.swapChain = swapchain, .window = window}
-        );
-        if (!device) {
-            std::cerr << "Unable to create graphics device" << std::endl;
-            SDL_DestroyRenderer(sdlRenderer);
-            SDL_DestroyWindow(window);
-            SDL_Quit();
-            return -1;
-        }
-
-        // ── Engine setup ───────────────────────────────────────────────
-
-        AppOptions createOptions;
-        auto graphicsDevice = std::shared_ptr<GraphicsDevice>(std::move(device));
-        createOptions.graphicsDevice = graphicsDevice;
-        // CameraControls reads the engine's input devices; the loop below feeds them.
-        createOptions.keyboard = std::make_shared<Keyboard>();
-        createOptions.mouse = std::make_shared<Mouse>();
-        createOptions.touch = std::make_shared<TouchDevice>();
-        createOptions.registerComponentSystem<RenderComponentSystem>();
-        createOptions.registerComponentSystem<CameraComponentSystem>();
-        createOptions.registerComponentSystem<AnimationComponentSystem>();
-        createOptions.registerComponentSystem<LightComponentSystem>();
-        createOptions.registerComponentSystem<ScriptComponentSystem>();
-
-        auto engine = std::make_shared<Engine>(window);
-        engine->init(createOptions);
-        engine->setCanvasFillMode(FillMode::FILLMODE_FILL_WINDOW);
-        engine->setCanvasResolution(ResolutionMode::RESOLUTION_AUTO);
-        engine->start();
+        const auto& engine = app->enginePtr();
+        const auto& graphicsDevice = app->device();
 
         auto scene = engine->scene();
-        scene->setAmbientLight(0.45f, 0.45f, 0.50f);
+        // The env atlas lights the materials (reflections, IBL); the camera's clear colour is
+        // the sky.
+        app->setLook({.ambient = Color(0.45f, 0.45f, 0.50f, 1.0f), .exposure = 1.4f,
+            .envAtlas = "cubemaps/table-mountain-env-atlas.png", .skyboxMip = 2, .skyboxIntensity = 0.3f});
         scene->setDebugNormalMapsEnabled(false);
-        scene->setExposure(1.4f);
         scene->setToneMapping(TONEMAP_NEUTRAL);
-
-        // Environment
-        static const auto helipad = std::make_unique<Asset>(
-            "helipad-env-atlas",
-            AssetType::TEXTURE,
-            examplesAssetsPath + "/cubemaps/table-mountain-env-atlas.png",
-            AssetData{
-                .type = TextureType::TEXTURETYPE_RGBP,
-                .mipmaps = false
-            }
-        );
-
-        scene->setSkyboxMip(2);
-        scene->setSkyboxIntensity(0.3f);
-        const auto helipadResource = helipad->resource();
-        if (helipadResource) {
-            // Use env atlas for PBR lighting only (reflections/IBL),
-            // not as the visible skybox — the camera clear color provides the sky.
-            scene->setEnvAtlas(std::get<Texture*>(*helipadResource));
-        }
 
         // ── Lights ─────────────────────────────────────────────────────
 
@@ -1376,16 +1261,17 @@ namespace vis
 
         // ── Camera ─────────────────────────────────────────────────────
 
-        auto* camera = new Entity();
-        camera->setEngine(engine.get());
-        auto* cameraComp = static_cast<CameraComponent*>(camera->addComponent<CameraComponent>());
-        camera->addComponent<ScriptComponent>();
-        engine->root()->addChild(camera);
-
         // Compute initial orbit from Mode 1's actual geometry AABB
-        const auto initBbox = calcEntityAABB(modes[currentMode]);
+        const auto initBbox = example::entityBounds(modes[currentMode]);
         const float sceneRadius = std::max(initBbox.halfExtents().length(), 1.0f);
         const float initOrbitDist = std::max(sceneRadius * 2.5f, 30.0f);
+        const auto center = initBbox.center();
+
+        // Looking at the scene centre from a little above.
+        auto& orbit = app->addOrbitCamera(initBbox,
+            Vector3(center.getX(), center.getY() + sceneRadius * 0.3f, center.getZ() + initOrbitDist), 30.0f, 2.5f);
+        auto* camera = orbit.entity;
+        auto* cameraComp = orbit.camera;
 
         // Set far clip large enough to see the entire scene
         if (cameraComp && cameraComp->camera()) {
@@ -1393,13 +1279,7 @@ namespace vis
             cameraComp->camera()->setClearColor(Color(0.53f, 0.72f, 0.92f, 1.0f));
         }
 
-        // Position the camera looking at the scene center
-        const auto center = initBbox.center();
-        camera->setPosition(center.getX(), center.getY() + sceneRadius * 0.3f, center.getZ() + initOrbitDist);
-
-        auto* cameraControls = camera->script()->create<CameraControls>();
-        cameraControls->setFocusPoint(center);
-        cameraControls->setEnableFly(false);
+        auto* cameraControls = orbit.controls;
 
         // Scale movement speeds proportionally to scene size
         const float speedScale = std::max(sceneRadius / 10.0f, 1.0f);
@@ -1426,7 +1306,7 @@ namespace vis
 
             // Auto-focus camera on the new mode's geometry
             if (modes[currentMode] && cameraControls) {
-                const auto bbox = calcEntityAABB(modes[currentMode]);
+                const auto bbox = example::entityBounds(modes[currentMode]);
                 const float radius = std::max(bbox.halfExtents().length(), 1.0f);
                 const float orbitDist = std::max(radius * 2.5f, 10.0f);
                 cameraControls->focus(bbox.center(), orbitDist);
@@ -1502,9 +1382,7 @@ namespace vis
 
         // ── ImGui overlay ─────────────────────────────────────────────
 
-        auto* metalDevice = static_cast<MetalGraphicsDevice*>(graphicsDevice.get());
-        ImGuiOverlay imguiOverlay;
-        imguiOverlay.init(metalDevice, window);
+        auto& imguiOverlay = *app->overlay();
 
         bool showOverlay = true;
 
@@ -1516,23 +1394,11 @@ namespace vis
 
         // Register "postrender" callback to render ImGui after all 3D passes
         // but before the frame is presented.
-        engine->on("postrender", [&]() {
-            // Update window dimensions + view-projection for 3D label projection
-            int ww = 0, wh = 0;
-            SDL_GetWindowSize(window, &ww, &wh);
-            imguiOverlay.setWindowSize(ww, wh);
-
-            if (cameraComp && cameraComp->camera()) {
-                const Matrix4 view = camera->worldTransform().inverse();
-                const Matrix4& proj = cameraComp->camera()->projectionMatrix();
-                imguiOverlay.setViewProjection(proj * view);
-            }
-
-            imguiOverlay.beginFrame();
-
+        // The app sets the window size and the view-projection (for 3D labels) each frame.
+        app->onOverlay([&]() {
+            const int ww = static_cast<int>(app->windowSize().first);
+            const int wh = static_cast<int>(app->windowSize().second);
             if (!showOverlay) {
-                imguiOverlay.endFrame();
-                imguiOverlay.renderToGPU();
                 return;
             }
 
@@ -1630,54 +1496,37 @@ namespace vis
                     "1-5: Mode  C: TF  T: TAA  F: Focus  R: Reset");
                 ImGui::End();
             }
-
-            imguiOverlay.endFrame();
-            imguiOverlay.renderToGPU();
         });
 
         // ── Main loop ──────────────────────────────────────────────────
 
         bool running = true;
         uint64_t frameCounter = 0;
-        const uint64_t perfFreq = SDL_GetPerformanceFrequency();
-        uint64_t prevCounter = SDL_GetPerformanceCounter();
+        app->frameTime();
 
         while (running) {
             // Wait for the frame slot and the display BEFORE polling input, so the frame
             // shows input as fresh as it can be.
             engine->waitForNextFrame();
-            SDL_Event event;
-            while (SDL_PollEvent(&event)) {
-                // Forward events to ImGui first
-                imguiOverlay.processEvent(event);
-                // The engine's devices drive CameraControls (orbit, pan, wheel and touch zoom);
-                // a drag that starts on the panel must not also move the camera.
-                engine->handleInputEvent(event);
-                if (cameraControls) {
-                    cameraControls->setInputBlocked(imguiOverlay.wantCaptureMouse());
-                }
-
-                // Skip camera/mode events if ImGui is consuming input
+            // The app hands each event to the overlay and the camera first; Escape and the
+            // keys not taken here fall through to its standard ones.
+            running = app->pollEvents([&](const SDL_Event& event) -> bool {
+                // Nothing reaches the controls below while ImGui is using the input.
                 if (imguiOverlay.wantCaptureKeyboard() &&
                     (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)) {
-                    continue;
+                    return true;
                 }
                 if (imguiOverlay.wantCaptureMouse() &&
                     (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                      event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
                      event.type == SDL_EVENT_MOUSE_MOTION ||
                      event.type == SDL_EVENT_MOUSE_WHEEL)) {
-                    continue;
+                    return true;
                 }
-
-                if (event.type == SDL_EVENT_QUIT) {
-                    running = false;
-                } else if (event.type == SDL_EVENT_KEY_DOWN) {
+                if (event.type == SDL_EVENT_KEY_DOWN) {
                     const auto key = event.key.key;
 
-                    if (key == SDLK_ESCAPE) {
-                        running = false;
-                    } else if (key == SDLK_1) {
+                    if (key == SDLK_1) {
                         switchMode(0);
                     } else if (key == SDLK_2) {
                         switchMode(1);
@@ -1745,7 +1594,7 @@ namespace vis
                         spdlog::info("Normal debug: {}", enabled ? "ON" : "OFF");
                     } else if (key == SDLK_F && cameraControls) {
                         if (modes[currentMode]) {
-                            const auto bbox = calcEntityAABB(modes[currentMode]);
+                            const auto bbox = example::entityBounds(modes[currentMode]);
                             const float radius = std::max(bbox.halfExtents().length(), 1.0f);
                             const float orbitDist = std::max(radius * 2.5f, 8.0f);
                             cameraControls->focus(bbox.center(), orbitDist);
@@ -1755,13 +1604,18 @@ namespace vis
                         }
                     } else if (key == SDLK_R && cameraControls) {
                         cameraControls->reset();
+                    } else {
+                        return false;   // the app's standard keys
                     }
+                    return true;
                 }
+                return false;
+            });
+            if (!running) {
+                break;
             }
 
-            const uint64_t nowCounter = SDL_GetPerformanceCounter();
-            const double dtSeconds = static_cast<double>(nowCounter - prevCounter) / static_cast<double>(perfFreq);
-            prevCounter = nowCounter;
+            const double dtSeconds = app->frameTime();
 
             // ── Mode 5: temporal update ──────────────────────────────
             if (currentMode == 4) {
@@ -1840,32 +1694,22 @@ namespace vis
 
         // ── Cleanup ────────────────────────────────────────────────────
 
-        // Correct destruction order to avoid SIGSEGV on exit:
-        //  1. Engine — destroys entity tree, components, MeshInstances
-        //     (raw pointers to Mesh/Material, but shared_ptrs stay in static vecs)
-        //  2. Static resource vectors — release shared_ptr<VertexBuffer/IndexBuffer/
-        //     Mesh/Material>.  VertexBuffer dtor accesses _device, so device must
-        //     still be alive here.
-        //  3. GraphicsDevice — safe now that no buffers reference it.
-        // Shut down ImGui before engine destruction
-        imguiOverlay.shutdown();
-
-        // Shut down temporal cache thread before destroying engine
+        // The temporal cache's loader thread stops before the engine goes. The resources the
+        // modes' entities drew with are owned by the static vectors here; they go once the
+        // engine has destroyed the entities and before the device does (a vertex buffer's
+        // destructor reaches the device), which the app's teardown hook is for.
         if (temporalCache) {
             temporalCache->shutdown();
         }
-
-        engine.reset();
-        s_tubeResources.clear();
-        s_isoResources.clear();
-        s_glyphResources.clear();
-        s_mode5Resources.clear();
-        temporalCache.reset();
-        graphicsDevice.reset();
-
-        if (sdlRenderer) SDL_DestroyRenderer(sdlRenderer);
-        if (window) SDL_DestroyWindow(window);
-        SDL_Quit();
+        temporalCache.reset();   // CPU volumes only; its thread has stopped
+        // Only statics in here: the locals of this function are gone by the time it runs.
+        app->afterEngineDestroyed([]() {
+            s_tubeResources.clear();
+            s_isoResources.clear();
+            s_glyphResources.clear();
+            s_mode5Resources.clear();
+            s_groundMaterial.reset();
+        });
 
         spdlog::info("*** VisuTwin Inviwo Visual Demo Finished ***");
         return 0;
