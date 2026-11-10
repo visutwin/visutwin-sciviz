@@ -36,3 +36,9 @@ set(VISUTWIN_VIZ_INSTALL_INCLUDE_DIR "${CMAKE_INSTALL_INCLUDEDIR}/visutwin")
 
 # ── Viz sources and targets ────────────────────────────────────────────
 add_subdirectory(viz)
+
+# ── Tests (ctest; BUILD_TESTING, on by default) ────────────────────────
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

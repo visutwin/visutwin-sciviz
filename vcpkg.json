@@ -18,6 +18,7 @@
     { "name": "tinyobjloader" },
     { "name": "tinygltf" },
     { "name": "draco" },
+    { "name": "libwebp",        "default-features": false },
     { "name": "assimp" },
     { "name": "boost-core" },
     {

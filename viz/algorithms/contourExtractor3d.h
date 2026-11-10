@@ -191,7 +191,6 @@ namespace vis
             return result;
         }
 
-    private:
         // ── Marching Squares line segment ────────────────────────────
 
         struct Segment
@@ -300,6 +299,7 @@ namespace vis
             return segments;
         }
 
+    private:
         // ── Edge interpolation ───────────────────────────────────────
 
         [[nodiscard]] static Vec3f lerpEdge(
