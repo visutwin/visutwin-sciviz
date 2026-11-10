@@ -27,6 +27,8 @@ target_include_directories(visutwin-viz-insitu
 add_library(visutwin-viz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/networkEvaluator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rendering/volumeShaderComposer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/isosurface.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/vizTypes.cpp
 )
 add_library(visutwin::viz ALIAS visutwin-viz)
 set_target_properties(visutwin-viz PROPERTIES EXPORT_NAME viz)

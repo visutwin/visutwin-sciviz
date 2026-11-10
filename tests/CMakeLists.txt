@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2025-2026 Arnis Lektauers
 
-# visutwin_viz_add_unit_test(<target> <test name> <source> [LABELS <label>...])
+# visutwin_viz_add_unit_test(<target> <test name> <source> [ENGINE] [LABELS <label>...])
 #
-# One test executable, registered as one ctest test. These tests cover viz's CPU side
-# (types, algorithms, generators, the in-situ wire format), which is header-only and needs
-# nothing but the standard library: no canvas, no GPU, no window. So they build and run
-# anywhere the headers compile.
+# One test executable, registered as one ctest test. Most cover viz's CPU side (types,
+# algorithms, generators, the in-situ wire format), which is header-only and needs nothing
+# but the standard library: no canvas, no GPU, no window. ENGINE links the viz library and
+# canvas, for a test of viz's components on an engine (canvas's null graphics device, so
+# still no GPU or window).
 function(visutwin_viz_add_unit_test target testName source)
-    cmake_parse_arguments(PARSE_ARGV 3 ARG "" "" "LABELS")
+    cmake_parse_arguments(PARSE_ARGV 3 ARG "ENGINE" "" "LABELS")
     add_executable(${target} ${source})
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_include_directories(${target} PRIVATE
         ${VISUTWIN_VIZ_ROOT_DIR}            # "viz/..." includes
         ${CMAKE_CURRENT_SOURCE_DIR})        # "support/check.h"
+    if(ARG_ENGINE)
+        target_link_libraries(${target} PRIVATE visutwin-viz)
+    endif()
     add_test(NAME ${testName} COMMAND ${target})
     if(ARG_LABELS)
         set_tests_properties(${testName} PROPERTIES LABELS "${ARG_LABELS}")
@@ -25,3 +29,5 @@ visutwin_viz_add_unit_test(visutwin-viz-unstructured-grid-tests unstructured-gri
 visutwin_viz_add_unit_test(visutwin-viz-volume-version-tests volume-version volumeVersionTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-serialization
     snapshotSerializationTests.cpp LABELS insitu)
+visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component
+    isosurfaceComponentTests.cpp ENGINE LABELS engine)

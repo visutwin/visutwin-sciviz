@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 10.11.2026
+//
+#include "isosurface.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+#include "framework/components/componentSystem.h"
+#include "framework/components/render/renderComponent.h"
+#include "framework/engine.h"
+#include "framework/entity.h"
+#include "scene/materials/standardMaterial.h"
+#include "scene/mesh.h"
+#include "scene/meshInstance.h"
+#include "spdlog/spdlog.h"
+
+#include "../algorithms/flyingEdges3d.h"
+#include "../algorithms/marchingCubes.h"
+#include "../bridge/isosurfaceMeshBridge.h"
+
+namespace vis
+{
+    using namespace visutwin::canvas;
+
+    Isosurface::Isosurface()
+        : _material(std::make_shared<StandardMaterial>())
+    {
+        // The look createIsosurfaceMesh gives a surface by default.
+        const IsosurfaceMaterialParams defaults;
+        _material->setName("isosurface");
+        _material->setDiffuse(defaults.baseColor);
+        _material->setMetalness(defaults.metalness);
+        _material->setUseMetalness(true);
+        _material->setGloss(defaults.gloss);
+        _material->setTwoSidedLighting(defaults.twoSidedLighting);
+    }
+
+    Isosurface::~Isosurface() = default;
+
+    // ── What it extracts from ──────────────────────────────────────────
+
+    void Isosurface::setVolume(std::shared_ptr<const Volume3D> volume)
+    {
+        _volume = std::move(volume);
+        updateValueRange();
+    }
+
+    void Isosurface::setIsovalue(const float value)
+    {
+        _isovalue = value;
+    }
+
+    void Isosurface::setAlgorithm(const Algorithm value)
+    {
+        _algorithm = value;
+    }
+
+    void Isosurface::setFlipNormals(const bool value)
+    {
+        _flipNormals = value;
+    }
+
+    // ── How it looks ───────────────────────────────────────────────────
+
+    Color Isosurface::color() const { return _material->diffuse(); }
+    void Isosurface::setColor(const Color& value) { _material->setDiffuse(value); }
+
+    float Isosurface::opacity() const { return _material->opacity(); }
+
+    void Isosurface::setOpacity(const float value)
+    {
+        const float opacity = std::clamp(value, 0.0f, 1.0f);
+        const bool blend = opacity < 1.0f;
+        _material->setOpacity(opacity);
+        // Blending also stops depth writes, so overlapping translucent surfaces blend instead
+        // of hiding each other; only switch the mode when it changes (it selects a shader).
+        if (blend != (_material->alphaMode() == AlphaMode::BLEND)) {
+            _material->setAlphaMode(blend ? AlphaMode::BLEND : AlphaMode::OPAQUE);
+        }
+    }
+
+    float Isosurface::gloss() const { return _material->gloss(); }
+    void Isosurface::setGloss(const float value) { _material->setGloss(value); }
+
+    float Isosurface::metalness() const { return _material->metalness(); }
+    void Isosurface::setMetalness(const float value) { _material->setMetalness(value); }
+
+    bool Isosurface::twoSided() const { return _material->twoSidedLighting(); }
+    void Isosurface::setTwoSided(const bool value) { _material->setTwoSidedLighting(value); }
+
+    // ── Extraction ─────────────────────────────────────────────────────
+
+    void Isosurface::initialize()
+    {
+        refresh();
+    }
+
+    void Isosurface::update(float /*dt*/)
+    {
+        refresh();
+    }
+
+    void Isosurface::refresh()
+    {
+        if (!_volume || !_volume->valid()) {
+            if (_hasExtracted) {
+                clear();
+            }
+            return;
+        }
+        // A volume changed in place and touched since it was set.
+        if (_rangeVolume != _volume.get() || _rangeVersion != _volume->version) {
+            updateValueRange();
+        }
+        const Key key{_volume.get(), _volume->version, _isovalue, _algorithm, _flipNormals};
+        if (_hasExtracted && key == _extracted) {
+            return;
+        }
+        _extracted = key;
+        _hasExtracted = true;
+        extract();
+    }
+
+    void Isosurface::extract()
+    {
+        ++_extractionCount;
+
+        MarchingCubesParams params;
+        params.isovalue = _isovalue;
+        params.computeNormals = true;
+        params.flipNormals = _flipNormals;
+        const IsosurfaceMesh surface = _algorithm == Algorithm::MarchingCubes
+            ? MarchingCubes::extract(*_volume, params)
+            : FlyingEdges::extract(*_volume, params);
+
+        _vertexCount = static_cast<int>(surface.vertexCount());
+        _triangleCount = static_cast<int>(surface.triangleCount());
+        if (surface.empty()) {
+            show(nullptr);
+            return;
+        }
+
+        Engine* engine = entity() ? entity()->findEngine() : nullptr;
+        GraphicsDevice* device = engine ? engine->graphicsDevice().get() : nullptr;
+        if (!device) {
+            spdlog::warn("[isosurface] entity '{}' has no engine with a graphics device; nothing drawn",
+                entity() ? entity()->name() : std::string{});
+            show(nullptr);
+            return;
+        }
+        // The bridge also makes a material; this component keeps its own, so a change of look
+        // never costs an extraction.
+        show(createIsosurfaceMesh(device, surface).mesh);
+    }
+
+    void Isosurface::show(std::shared_ptr<Mesh> mesh)
+    {
+        Entity* e = entity();
+        if (!e) {
+            return;
+        }
+        auto* render = e->findComponent<RenderComponent>();
+        if (!mesh) {
+            if (render) {
+                render->clearMeshInstances();
+            }
+            return;
+        }
+        if (!render) {
+            render = static_cast<RenderComponent*>(e->addComponent<RenderComponent>());
+            if (!render) {
+                spdlog::warn("[isosurface] entity '{}' cannot have a render component (no render system); "
+                             "nothing drawn", e->name());
+                return;
+            }
+            _ownsRenderComponent = true;
+        }
+        // "asset": the render component builds no primitive of its own and draws what it is given.
+        render->setType("asset");
+        render->clearMeshInstances();
+        render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));
+    }
+
+    void Isosurface::clear()
+    {
+        _hasExtracted = false;
+        _vertexCount = 0;
+        _triangleCount = 0;
+        show(nullptr);
+    }
+
+    void Isosurface::updateValueRange()
+    {
+        _rangeVolume = _volume.get();
+        _rangeVersion = _volume ? _volume->version : 0;
+        _valueMin = 0.0f;
+        _valueMax = 0.0f;
+        if (!_volume) {
+            return;
+        }
+        float lo = std::numeric_limits<float>::infinity();
+        float hi = -std::numeric_limits<float>::infinity();
+        for (const float v : _volume->data) {
+            if (std::isfinite(v)) {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+        }
+        if (lo <= hi) {
+            _valueMin = lo;
+            _valueMax = hi;
+        }
+    }
+}

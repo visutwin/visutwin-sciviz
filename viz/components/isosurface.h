@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 10.11.2026
+//
+// The isosurface of a scalar volume, as a component of an entity: give it a Volume3D and an
+// isovalue, and the entity draws the surface where the volume crosses that value.
+//
+// It is a script on the entity's script component (as canvas's cameraControls is), and it
+// draws through the entity's render component, which it fills with the surface's mesh and
+// adds when the entity has none. Registered with canvas's property table under the type name
+// "isosurface" (vis::registerVizTypes), so its properties are reached like any engine
+// component's: "isosurface.isovalue" from C++ by name, from the C API, from Julia, in an
+// inspector.
+//
+// The surface is extracted on the CPU (marching cubes or flying edges), in the volume's own
+// coordinates, which the entity's transform then places. It is re-extracted in the script's
+// update, and only when something that shapes it changed: another volume, a new version of
+// the volume (Volume3D::touch), the isovalue, the algorithm or the normal orientation. The
+// material properties change the material alone.
+//
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+#include "core/math/color.h"
+#include "framework/script/script.h"
+
+#include "../volume.h"
+
+namespace visutwin::canvas
+{
+    class Mesh;
+    class StandardMaterial;
+}
+
+namespace vis
+{
+    class Isosurface : public visutwin::canvas::Script
+    {
+    public:
+        SCRIPT_NAME("isosurface")
+
+        enum class Algorithm
+        {
+            MarchingCubes = 0,
+            FlyingEdges = 1
+        };
+
+        Isosurface();
+        ~Isosurface() override;
+
+        // ── What it extracts from ──────────────────────────────────────
+
+        /// The volume the surface is extracted from; null draws nothing. Changing the volume's
+        /// data in place must be followed by Volume3D::touch() for the surface to follow.
+        void setVolume(std::shared_ptr<const Volume3D> volume);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
+
+        [[nodiscard]] float isovalue() const { return _isovalue; }
+        void setIsovalue(float value);
+
+        [[nodiscard]] Algorithm algorithm() const { return _algorithm; }
+        void setAlgorithm(Algorithm value);
+
+        /// Normals point toward lower values instead of higher ones.
+        [[nodiscard]] bool flipNormals() const { return _flipNormals; }
+        void setFlipNormals(bool value);
+
+        // ── How it looks ───────────────────────────────────────────────
+
+        /// The surface colour, authored sRGB like a standard material's diffuse.
+        [[nodiscard]] visutwin::canvas::Color color() const;
+        void setColor(const visutwin::canvas::Color& value);
+
+        /// Below 1 the surface blends over what is behind it.
+        [[nodiscard]] float opacity() const;
+        void setOpacity(float value);
+
+        [[nodiscard]] float gloss() const;
+        void setGloss(float value);
+
+        [[nodiscard]] float metalness() const;
+        void setMetalness(float value);
+
+        /// Light both faces (an isosurface is often seen from inside).
+        [[nodiscard]] bool twoSided() const;
+        void setTwoSided(bool value);
+
+        // ── What it extracted ──────────────────────────────────────────
+
+        [[nodiscard]] int vertexCount() const { return _vertexCount; }
+        [[nodiscard]] int triangleCount() const { return _triangleCount; }
+        /// The volume's smallest and largest value (0 and 0 without one): the range the
+        /// isovalue means something in.
+        [[nodiscard]] float valueMin() const { return _valueMin; }
+        [[nodiscard]] float valueMax() const { return _valueMax; }
+        /// How many times the surface was extracted, for tests and for telling whether a
+        /// change cost an extraction.
+        [[nodiscard]] uint64_t extractionCount() const { return _extractionCount; }
+
+        /// Whether this isosurface added the entity's render component (and so removes it
+        /// when it is removed itself).
+        [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+
+        /// Re-extracts now if anything that shapes the surface changed; update() calls it every
+        /// frame, so a caller needs it only to see the result before the next update.
+        void refresh();
+
+        void initialize() override;
+        void update(float dt) override;
+
+    private:
+        void extract();
+        void show(std::shared_ptr<visutwin::canvas::Mesh> mesh);
+        void clear();
+        void updateValueRange();
+
+        std::shared_ptr<const Volume3D> _volume;
+        float _isovalue = 0.5f;
+        Algorithm _algorithm = Algorithm::FlyingEdges;
+        bool _flipNormals = false;
+
+        std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
+
+        // What the surface on show was extracted from; a change to any of it re-extracts.
+        struct Key
+        {
+            const Volume3D* volume = nullptr;
+            uint64_t version = 0;
+            float isovalue = 0.0f;
+            Algorithm algorithm = Algorithm::FlyingEdges;
+            bool flipNormals = false;
+            bool operator==(const Key&) const = default;
+        };
+        Key _extracted;
+        bool _hasExtracted = false;
+
+        // The volume the value range was computed for.
+        const Volume3D* _rangeVolume = nullptr;
+        uint64_t _rangeVersion = 0;
+
+        int _vertexCount = 0;
+        int _triangleCount = 0;
+        float _valueMin = 0.0f;
+        float _valueMax = 0.0f;
+        uint64_t _extractionCount = 0;
+        bool _ownsRenderComponent = false;
+    };
+}
