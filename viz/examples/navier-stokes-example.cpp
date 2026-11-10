@@ -166,8 +166,9 @@ namespace
         // deeper down, which makes a log line claiming eight samples a lie.
         const int samples = std::min(level.samples, std::max(deviceMaxSamples, 1));
 
+        cameraComp->setToneMapping(TONEMAP_ACES);
+
         auto rendering = cameraComp->rendering();
-        rendering.toneMapping = TONEMAP_ACES;
         rendering.samples = samples;
         rendering.renderTargetScale = level.renderScale;
         cameraComp->setRendering(rendering);

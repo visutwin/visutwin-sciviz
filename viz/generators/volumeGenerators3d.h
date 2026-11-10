@@ -357,7 +357,7 @@ namespace vis::volumeGenerators3d
             }
         }
 
-        ++vol->version;
+        vol->touch();
         return vol;
     }
 

@@ -168,7 +168,7 @@ namespace vis
                 out->data[i] *= invN;
             }
 
-            ++out->version;
+            out->touch();
             return out;
         }
 
@@ -191,7 +191,7 @@ namespace vis
                 out->data[i] *= invN;
             }
 
-            ++out->version;
+            out->touch();
             return out;
         }
 
@@ -202,7 +202,7 @@ namespace vis
             for (auto& v : var->data) {
                 v = std::sqrt(v);
             }
-            ++var->version;
+            var->touch();
             return var;
         }
 
@@ -221,7 +221,7 @@ namespace vis
                 }
             }
 
-            ++out->version;
+            out->touch();
             return out;
         }
 
@@ -239,7 +239,7 @@ namespace vis
                 }
             }
 
-            ++out->version;
+            out->touch();
             return out;
         }
 
@@ -254,7 +254,7 @@ namespace vis
                 minVol->data[i] = maxVol->data[i] - minVol->data[i];
             }
 
-            ++minVol->version;
+            minVol->touch();
             return minVol;
         }
 
@@ -293,7 +293,7 @@ namespace vis
                 }
             }
 
-            ++out->version;
+            out->touch();
             return out;
         }
 
@@ -327,7 +327,7 @@ namespace vis
                 v = (v + 3.0f) / 6.0f;
             }
 
-            ++out->version;
+            out->touch();
             return out;
         }
 

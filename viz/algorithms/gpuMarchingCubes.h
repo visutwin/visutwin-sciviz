@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -98,6 +99,9 @@ namespace vis
 
             // ── Run GPU extraction ─────────────────────────────────────
             auto mcResult = mcPass_->extract(volumeTexture_->texture.get(), mcParams);
+            // The pass hands over its buffer at +1; the engine's vertex buffer retains its own
+            // reference, so ours is dropped on every path out of here.
+            const ReleaseBuffers owned{{mcResult.vertexBuffer}};
 
             auto t2 = std::chrono::high_resolution_clock::now();
 
@@ -161,6 +165,10 @@ namespace vis
             // ── Run batch GPU extraction ───────────────────────────────
             auto batchResult = mcPass_->extractBatch(
                 volumeTexture_->texture.get(), baseParams, isovalues, flipNormals);
+            ReleaseBuffers owned;
+            for (const auto& layer : batchResult.layers) {
+                owned.buffers.push_back(layer.vertexBuffer);
+            }
 
             auto t2 = std::chrono::high_resolution_clock::now();
 
@@ -206,9 +214,23 @@ namespace vis
         [[nodiscard]] bool isAvailable() const { return mcPass_ != nullptr; }
 
     private:
+        /// Drops the references the marching-cubes pass hands over with its output buffers.
+        struct ReleaseBuffers
+        {
+            std::vector<MTL::Buffer*> buffers;
+            ~ReleaseBuffers()
+            {
+                for (auto* buffer : buffers) {
+                    if (buffer) buffer->release();
+                }
+            }
+        };
+
         void ensureVolumeTexture(const Volume3D& volume)
         {
-            if (volumeTexture_ && cachedVersion_ == volume.version) return;
+            // Versions are process-unique (Volume3D::touch), so an equal one is this volume's
+            // contents; 0 is a volume nobody stamped, which is uploaded every time.
+            if (volumeTexture_ && volume.version != 0 && cachedVersion_ == volume.version) return;
 
             volumeTexture_ = VolumeTexture3D::createFrom(volume, device_);
             cachedVersion_ = volume.version;
@@ -237,9 +259,10 @@ namespace vis
             mcParams.domainMaxY = volume.domain.max[1];
             mcParams.domainMaxZ = volume.domain.max[2];
 
-            mcParams.texelSizeX = 1.0f / static_cast<float>(volume.dims[0] - 1);
-            mcParams.texelSizeY = 1.0f / static_cast<float>(volume.dims[1] - 1);
-            mcParams.texelSizeZ = 1.0f / static_cast<float>(volume.dims[2] - 1);
+            // A one-voxel-thick axis has no cells; keep the texel size finite.
+            mcParams.texelSizeX = 1.0f / static_cast<float>(std::max(volume.dims[0] - 1, 1));
+            mcParams.texelSizeY = 1.0f / static_cast<float>(std::max(volume.dims[1] - 1, 1));
+            mcParams.texelSizeZ = 1.0f / static_cast<float>(std::max(volume.dims[2] - 1, 1));
 
             // maxVertices is set by the Metal pass after Pass 1 counts exact vertices.
             mcParams.maxVertices = 0;
@@ -300,6 +323,11 @@ namespace vis
             material->setUseMetalness(true);
             material->setGloss(matParams.gloss);
             material->setTwoSidedLighting(matParams.twoSidedLighting);
+            // As the CPU path (createIsosurfaceMesh): translucent surfaces blend.
+            if (matParams.opacity < 1.0f) {
+                material->setOpacity(matParams.opacity);
+                material->setAlphaMode(AlphaMode::BLEND);
+            }
 
             // ── Assemble result ─────────────────────────────────────
             result.mesh = std::move(mesh);

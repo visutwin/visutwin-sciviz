@@ -270,7 +270,7 @@ namespace vis
             bridgeResult.mesh.get(),
             bridgeResult.material.get(),
             entity);
-        meshInstance->setCastShadow(true);
+        meshInstance->setCastShadows(true);
         renderComponentRaw->addMeshInstance(std::move(meshInstance));
         entity->addComponentInstance(std::move(renderComponent),
             componentTypeID<RenderComponent>());
@@ -369,7 +369,7 @@ namespace vis
                         envEntity);
                     // Translucent surfaces shouldn't cast shadows —
                     // would look like dark patches on the tubes.
-                    envInstance->setCastShadow(false);
+                    envInstance->setCastShadows(false);
                     envRenderRaw->addMeshInstance(std::move(envInstance));
                     envEntity->addComponentInstance(
                         std::move(envRender),

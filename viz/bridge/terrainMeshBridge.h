@@ -213,7 +213,7 @@ namespace vis
             bridgeResult.mesh.get(),
             bridgeResult.material.get(),
             node);
-        mi->setCastShadow(true);
+        mi->setCastShadows(true);
         return mi;
     }
 

@@ -25,6 +25,7 @@
 //
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -63,7 +64,10 @@ namespace vis
         std::shared_ptr<visutwin::canvas::StandardMaterial> material;
         std::shared_ptr<visutwin::canvas::VertexBuffer> vertexBuffer;
         // No index buffer — point primitives are non-indexed.
+        /// Particles drawn (the first particleCount vertices of the buffer).
         uint32_t particleCount = 0;
+        /// Vertices the buffer holds; updateParticleMesh refills it in place up to this many.
+        uint32_t capacity = 0;
     };
 
     /// Create an engine Mesh from alive particles for point-primitive rendering.
@@ -110,7 +114,8 @@ namespace vis
 
         // Index into full particle array for metadata
         uint32_t aliveIdx = 0;
-        for (uint32_t pi = 0; pi < maxParticles && aliveIdx < static_cast<uint32_t>(particleCount); ++pi) {
+        const auto scanCount = static_cast<uint32_t>(std::min<size_t>(maxParticles, particles.size()));
+        for (uint32_t pi = 0; pi < scanCount && aliveIdx < static_cast<uint32_t>(particleCount); ++pi) {
             if ((particles[pi].flags & 1u) == 0) continue;
 
             const auto& rp = renderData[aliveIdx];
@@ -164,6 +169,9 @@ namespace vis
 
         if (interleaved.empty()) return result;
 
+        // Fewer particles may be alive than renderData lists; the buffer holds what was packed.
+        const auto packedCount = static_cast<int>(aliveIdx);
+
         // ── Create vertex buffer ──────────────────────────────────────
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
@@ -173,7 +181,7 @@ namespace vis
 
         auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
         result.vertexBuffer = device->createVertexBuffer(
-            vertexFormat, particleCount, vbOptions);
+            vertexFormat, packedCount, vbOptions);
 
         if (!result.vertexBuffer) return result;
 
@@ -185,7 +193,7 @@ namespace vis
         primitive.type = PRIMITIVE_POINTS;
         primitive.base = 0;
         primitive.baseVertex = 0;
-        primitive.count = particleCount;
+        primitive.count = packedCount;
         primitive.indexed = false;
         result.mesh->setPrimitive(primitive, 0);
 
@@ -217,7 +225,8 @@ namespace vis
         // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
         result.material->setVertexColorGamma(true);
 
-        result.particleCount = static_cast<uint32_t>(particleCount);
+        result.particleCount = static_cast<uint32_t>(packedCount);
+        result.capacity = static_cast<uint32_t>(packedCount);
 
         return result;
     }
@@ -236,9 +245,9 @@ namespace vis
 
         const auto newCount = static_cast<int>(renderData.size());
 
-        // If particle count differs significantly, need full rebuild
-        if (newCount > static_cast<int>(result.particleCount) * 2 ||
-            newCount < static_cast<int>(result.particleCount) / 4) {
+        // The buffer cannot grow in place, and one much larger than needed is rebuilt smaller.
+        if (newCount > static_cast<int>(result.capacity) ||
+            newCount < static_cast<int>(result.capacity) / 4) {
             return false;
         }
 
@@ -256,7 +265,8 @@ namespace vis
         float bboxMaxZ = -std::numeric_limits<float>::max();
 
         uint32_t aliveIdx = 0;
-        for (uint32_t pi = 0; pi < maxParticles && aliveIdx < static_cast<uint32_t>(newCount); ++pi) {
+        const auto scanCount = static_cast<uint32_t>(std::min<size_t>(maxParticles, particles.size()));
+        for (uint32_t pi = 0; pi < scanCount && aliveIdx < static_cast<uint32_t>(newCount); ++pi) {
             if ((particles[pi].flags & 1u) == 0) continue;
 
             const auto& rp = renderData[aliveIdx];
@@ -302,10 +312,16 @@ namespace vis
             interleaved.push_back(rp.ca);
         }
 
-        // Upload new data to vertex buffer
+        // Fewer particles may be alive than renderData lists; draw what was packed.
+        const auto packedCount = static_cast<int>(aliveIdx);
+        if (packedCount == 0) return false;
+
+        // The engine only takes a whole buffer's worth, so the unused tail is zero-filled and
+        // left out of the draw.
+        interleaved.resize(static_cast<size_t>(result.capacity) * floatsPerVertex, 0.0f);
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
-        result.vertexBuffer->setData(vertexBytes);
+        if (!result.vertexBuffer->setData(vertexBytes)) return false;
 
         // Update primitive count
         if (result.mesh) {
@@ -313,7 +329,7 @@ namespace vis
             primitive.type = visutwin::canvas::PRIMITIVE_POINTS;
             primitive.base = 0;
             primitive.baseVertex = 0;
-            primitive.count = newCount;
+            primitive.count = packedCount;
             primitive.indexed = false;
             result.mesh->setPrimitive(primitive, 0);
 
@@ -330,7 +346,7 @@ namespace vis
             result.mesh->setAabb(bounds);
         }
 
-        result.particleCount = static_cast<uint32_t>(newCount);
+        result.particleCount = static_cast<uint32_t>(packedCount);
         return true;
     }
 
@@ -342,7 +358,7 @@ namespace vis
         if (!result.mesh || !result.material) return nullptr;
         auto* mi = new visutwin::canvas::MeshInstance(
             result.mesh.get(), result.material.get(), node);
-        mi->setCastShadow(false); // particles don't cast shadows
+        mi->setCastShadows(false); // particles don't cast shadows
         return mi;
     }
 

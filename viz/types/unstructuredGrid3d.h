@@ -726,17 +726,16 @@ namespace vis
             return b0 * values[i0] + b1 * values[i1] + b2 * values[i2] + b3 * values[i3];
         }
 
-        [[nodiscard]] float interpolateHex(
-            const uint32_t offset, const Vec3f& worldPos) const
+        /// The isoparametric coordinates (r, s, t in [-1, 1] inside) of a point in a hexahedron,
+        /// by Newton iteration from the centre. Shared by interpolation and the locator's
+        /// containment test so the two agree.
+        static void hexParametric(const Vec3f verts[8], const Vec3f& worldPos, float& r, float& s, float& t)
         {
             using namespace vecmath;
 
-            Vec3f verts[8];
-            for (int i = 0; i < 8; ++i) {
-                verts[i] = positions[connectivity[offset + i]];
-            }
-
-            float r = 0.0f, s = 0.0f, t = 0.0f;
+            r = 0.0f;
+            s = 0.0f;
+            t = 0.0f;
             constexpr int maxIter = 10;
             constexpr float tol = 1.0e-6f;
 
@@ -788,6 +787,18 @@ namespace vis
                 s -= delta[1];
                 t -= delta[2];
             }
+        }
+
+        [[nodiscard]] float interpolateHex(
+            const uint32_t offset, const Vec3f& worldPos) const
+        {
+            Vec3f verts[8];
+            for (int i = 0; i < 8; ++i) {
+                verts[i] = positions[connectivity[offset + i]];
+            }
+
+            float r, s, t;
+            hexParametric(verts, worldPos, r, s, t);
 
             r = std::clamp(r, -1.0f, 1.0f);
             s = std::clamp(s, -1.0f, 1.0f);
@@ -916,8 +927,32 @@ namespace vis
                     const float b0 = 1.0f - b1 - b2 - b3;
                     return b0 >= eps && b1 >= eps && b2 >= eps && b3 >= eps;
                 }
-                // Hex: simple bounding box check (precise containment tested during interpolation)
-                return true;
+                if (cell.type != CellType::Hexahedron) return false;
+
+                // Hexahedron: bounding box first, then the isoparametric coordinates must lie
+                // in [-1, 1] (with the same margin as UnstructuredVectorField3D's locator).
+                Vec3f verts[8];
+                for (int i = 0; i < 8; ++i) {
+                    verts[i] = grid.positions[grid.connectivity[cell.offset + i]];
+                }
+                Vec3f lo = verts[0], hi = verts[0];
+                for (int i = 1; i < 8; ++i) {
+                    for (int a = 0; a < 3; ++a) {
+                        lo[a] = std::min(lo[a], verts[i][a]);
+                        hi[a] = std::max(hi[a], verts[i][a]);
+                    }
+                }
+                constexpr float pad = 1.0e-6f;
+                for (int a = 0; a < 3; ++a) {
+                    if (worldPos[a] < lo[a] - pad || worldPos[a] > hi[a] + pad) return false;
+                }
+
+                float r, s, t;
+                UnstructuredScalarField3D::hexParametric(verts, worldPos, r, s, t);
+                constexpr float margin = 1.0f + 1.0e-4f;
+                return r >= -margin && r <= margin &&
+                       s >= -margin && s <= margin &&
+                       t >= -margin && t <= margin;
             }
         };
 

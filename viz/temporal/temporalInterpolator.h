@@ -144,7 +144,7 @@ namespace vis
                 result->data[i] = oneMinusAlpha * a.data[i] + alpha * b.data[i];
             }
 
-            ++result->version;
+            result->touch();
             return result;
         }
 
@@ -197,7 +197,7 @@ namespace vis
                                   w2 * d2.data[i] + w3 * d3.data[i];
             }
 
-            ++result->version;
+            result->touch();
             return result;
         }
 

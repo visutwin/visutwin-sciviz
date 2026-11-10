@@ -311,7 +311,7 @@ namespace vis
             }
         }
 
-        ++vol->version;
+        vol->touch();
 
         result.volume = std::move(vol);
         result.success = true;

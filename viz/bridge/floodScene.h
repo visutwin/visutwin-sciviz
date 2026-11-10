@@ -265,7 +265,7 @@ namespace vis
                 result.terrainBridge.mesh.get(),
                 result.terrainBridge.material.get(),
                 result.terrainEntity);
-            mi->setCastShadow(true);
+            mi->setCastShadows(true);
             rc->addMeshInstance(std::move(mi));
             result.terrainEntity->addComponentInstance(
                 std::move(renderComp), componentTypeID<RenderComponent>());
@@ -282,7 +282,7 @@ namespace vis
                 result.waterBridge.mesh.get(),
                 result.waterBridge.material.get(),
                 result.waterEntity);
-            mi->setCastShadow(false);
+            mi->setCastShadows(false);
             rc->addMeshInstance(std::move(mi));
             result.waterEntity->addComponentInstance(
                 std::move(renderComp), componentTypeID<RenderComponent>());
@@ -393,7 +393,7 @@ namespace vis
                 newWaterBridge.mesh.get(),
                 newWaterBridge.material.get(),
                 scene.waterEntity);
-            mi->setCastShadow(false);
+            mi->setCastShadows(false);
             rc->addMeshInstance(std::move(mi));
             scene.waterEntity->addComponentInstance(
                 std::move(renderComp), componentTypeID<RenderComponent>());

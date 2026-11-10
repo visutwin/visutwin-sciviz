@@ -132,12 +132,19 @@ namespace vis
             buf.insert(buf.end(), str.begin(), str.end());
         }
 
+        /// Whether `bytes` bytes starting at `offset` lie inside a buffer of `dataLen` bytes,
+        /// written so that no sum can wrap (offsets and lengths come off the wire).
+        inline bool fits(const uint64_t offset, const uint64_t bytes, const uint64_t dataLen)
+        {
+            return offset <= dataLen && bytes <= dataLen - offset;
+        }
+
         /// Read raw bytes into a trivially copyable value. Advances offset.
         template <typename T>
         inline bool readRaw(const uint8_t* data, size_t dataLen,
                             size_t& offset, T& out)
         {
-            if (offset + sizeof(T) > dataLen) return false;
+            if (!fits(offset, sizeof(T), dataLen)) return false;
             std::memcpy(&out, data + offset, sizeof(T));
             offset += sizeof(T);
             return true;
@@ -148,8 +155,8 @@ namespace vis
         inline bool readSpan(const uint8_t* data, size_t dataLen,
                              size_t& offset, T* out, size_t count)
         {
+            if (offset > dataLen || count > (dataLen - offset) / sizeof(T)) return false;
             const size_t bytes = count * sizeof(T);
-            if (offset + bytes > dataLen) return false;
             std::memcpy(out, data + offset, bytes);
             offset += bytes;
             return true;
@@ -161,7 +168,7 @@ namespace vis
         {
             uint32_t len = 0;
             if (!readRaw(data, dataLen, offset, len)) return false;
-            if (offset + len > dataLen) return false;
+            if (!fits(offset, len, dataLen)) return false;
             out.assign(reinterpret_cast<const char*>(data + offset), len);
             offset += len;
             return true;
@@ -536,7 +543,7 @@ namespace vis
         // Read chunk directory
         const size_t directoryStart = sizeof(SnapshotHeader);
         const size_t directorySize = header.chunkCount * sizeof(ChunkDescriptor);
-        if (directoryStart + directorySize > len) return std::nullopt;
+        if (!detail::fits(directoryStart, directorySize, len)) return std::nullopt;
 
         std::vector<ChunkDescriptor> descriptors(header.chunkCount);
         std::memcpy(descriptors.data(), data + directoryStart, directorySize);
@@ -547,7 +554,7 @@ namespace vis
         snap.step = header.step;
 
         for (const auto& desc : descriptors) {
-            if (desc.dataOffset + desc.dataLength > len) return std::nullopt;
+            if (!detail::fits(desc.dataOffset, desc.dataLength, len)) return std::nullopt;
 
             // Read channel name from chunk data
             size_t offset = desc.dataOffset;
@@ -558,7 +565,9 @@ namespace vis
                 case ChunkType::Volume: {
                     auto vol = detail::decodeVolumeChunk(data, len, offset, name);
                     if (!vol) return std::nullopt;
-                    vol->version = desc.version;
+                    // The sender's version comes from another process's counter and could
+                    // equal a stamp of a volume here, so the decoded volume gets its own.
+                    vol->touch();
                     snap.volumes[name] = std::move(vol);
                     break;
                 }

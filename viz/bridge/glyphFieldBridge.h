@@ -301,7 +301,7 @@ namespace vis
         if (!result.mesh || !result.material) return nullptr;
         auto* mi = new visutwin::canvas::MeshInstance(
             result.mesh.get(), result.material.get(), node);
-        mi->setCastShadow(false);
+        mi->setCastShadows(false);
         return mi;
     }
 

@@ -347,7 +347,7 @@ namespace vis
                 }
             }
 
-            ++vol->version;
+            vol->touch();
 
             // Compute value range
             float minVal = 1.0f, maxVal = 0.0f;

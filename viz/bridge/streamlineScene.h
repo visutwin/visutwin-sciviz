@@ -147,7 +147,7 @@ namespace vis
             bridgeResult.material.get(),
             entity
         );
-        meshInstance->setCastShadow(true);
+        meshInstance->setCastShadows(true);
         renderComponentRaw->addMeshInstance(std::move(meshInstance));
         entity->addComponentInstance(std::move(renderComponent), componentTypeID<RenderComponent>());
 

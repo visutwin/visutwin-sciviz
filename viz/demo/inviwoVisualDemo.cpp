@@ -187,7 +187,7 @@ namespace vis
         auto* renderComp = renderComponent.get();
 
         auto mi = std::make_unique<MeshInstance>(mesh, material, entity);
-        mi->setCastShadow(true);
+        mi->setCastShadows(true);
         renderComp->addMeshInstance(std::move(mi));
         entity->addComponentInstance(std::move(renderComponent), componentTypeID<RenderComponent>());
 

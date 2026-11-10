@@ -222,26 +222,37 @@ namespace vis
             const int ny = slice.height;
 
             // Lookup table: for each of 16 configs, list of edge pairs.
-            // Each pair (e0, e1) generates one line segment.
-            // -1 terminates the list.
-            // Saddle cases (5, 10) use the average to disambiguate.
+            // Each pair (e0, e1) generates one line segment; -1 terminates the list.
+            //
+            // Corner bits follow the classification below: bit 1 = v0 (ix, iy),
+            // bit 2 = v1 (ix+1, iy), bit 4 = v2 (ix, iy+1), bit 8 = v3 (ix+1, iy+1).
+            // Edges: 0 = bottom (v0-v1), 1 = right (v1-v3), 2 = top (v2-v3), 3 = left (v0-v2).
+            //
+            // The saddles (6, 9) list the segments that keep the two inside corners
+            // apart; when the cell-centre average is inside too, saddleJoined is used.
             static constexpr int8_t edgeTable[16][5] = {
                 {-1, -1, -1, -1, -1},   //  0: all outside
-                { 0,  3, -1, -1, -1},   //  1: corner 0 inside
-                { 0,  1, -1, -1, -1},   //  2: corner 1 inside
-                { 1,  3, -1, -1, -1},   //  3: corners 0,1 inside
-                { 1,  2, -1, -1, -1},   //  4: corner 3 inside
-                { 0,  1,  2,  3, -1},   //  5: saddle (0,3 inside, 1,2 outside)
-                { 0,  2, -1, -1, -1},   //  6: corners 1,3 inside
-                { 2,  3, -1, -1, -1},   //  7: corners 0,1,3 inside
-                { 2,  3, -1, -1, -1},   //  8: corner 2 inside
-                { 0,  2, -1, -1, -1},   //  9: corners 0,2 inside
-                { 0,  3,  1,  2, -1},   // 10: saddle (1,2 inside, 0,3 outside)
-                { 1,  2, -1, -1, -1},   // 11: corners 0,1,2 inside
-                { 1,  3, -1, -1, -1},   // 12: corners 2,3 inside
-                { 0,  1, -1, -1, -1},   // 13: corners 0,2,3 inside
-                { 0,  3, -1, -1, -1},   // 14: corners 1,2,3 inside
+                { 0,  3, -1, -1, -1},   //  1: v0 inside
+                { 0,  1, -1, -1, -1},   //  2: v1 inside
+                { 1,  3, -1, -1, -1},   //  3: v0,v1 inside
+                { 2,  3, -1, -1, -1},   //  4: v2 inside
+                { 0,  2, -1, -1, -1},   //  5: v0,v2 inside
+                { 0,  1,  2,  3, -1},   //  6: saddle (v1,v2 inside)
+                { 1,  2, -1, -1, -1},   //  7: v0,v1,v2 inside
+                { 1,  2, -1, -1, -1},   //  8: v3 inside
+                { 0,  3,  1,  2, -1},   //  9: saddle (v0,v3 inside)
+                { 0,  2, -1, -1, -1},   // 10: v1,v3 inside
+                { 2,  3, -1, -1, -1},   // 11: v0,v1,v3 inside
+                { 1,  3, -1, -1, -1},   // 12: v2,v3 inside
+                { 0,  1, -1, -1, -1},   // 13: v0,v2,v3 inside
+                { 0,  3, -1, -1, -1},   // 14: v1,v2,v3 inside
                 {-1, -1, -1, -1, -1},   // 15: all inside
+            };
+            // The saddles with their inside corners joined through the cell centre,
+            // which cuts off the two outside corners instead: [0] for 6, [1] for 9.
+            static constexpr int8_t saddleJoined[2][5] = {
+                { 0,  3,  1,  2, -1},   //  6: cut off v0 and v3
+                { 0,  1,  2,  3, -1},   //  9: cut off v1 and v2
             };
 
             for (int iy = 0; iy < ny - 1; ++iy) {
@@ -275,7 +286,10 @@ namespace vis
                     edgePts[3] = lerpEdge(p0, p2, v0, v2, iso);  // left
 
                     // Emit segments from lookup table
-                    const auto& entry = edgeTable[config];
+                    const int8_t* entry = edgeTable[config];
+                    if ((config == 6 || config == 9) && 0.25f * (v0 + v1 + v2 + v3) >= iso) {
+                        entry = saddleJoined[config == 6 ? 0 : 1];
+                    }
                     for (int k = 0; k < 5; k += 2) {
                         if (entry[k] < 0) break;
                         segments.push_back({edgePts[entry[k]], edgePts[entry[k + 1]]});

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -24,7 +25,21 @@ namespace vis
         Vec3f spacing{1.0f, 1.0f, 1.0f};
         Domain3D domain{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
         std::vector<float> data;
+        /// Identifies the contents for caches (a GPU texture, an extracted surface): no two
+        /// volumes of the process are ever given the same value, so a cache keyed on it cannot
+        /// mistake one volume for another. 0 means "never stamped" and matches nothing. Call
+        /// touch() after changing dims, domain or data; resize() does it.
         uint64_t version = 0;
+
+        /// A version no volume in the process has had yet.
+        [[nodiscard]] static uint64_t nextVersion()
+        {
+            static std::atomic<uint64_t> counter{0};
+            return counter.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+
+        /// Marks the contents as changed.
+        void touch() { version = nextVersion(); }
 
         [[nodiscard]] bool valid() const
         {
@@ -58,7 +73,7 @@ namespace vis
             const auto h = static_cast<size_t>(std::max(0, dims[1]));
             const auto d = static_cast<size_t>(std::max(0, dims[2]));
             data.assign(w * h * d, 0.0f);
-            ++version;
+            touch();
         }
 
         /// Trilinear interpolation at a world position.
@@ -134,7 +149,7 @@ namespace vis
             const auto y = static_cast<size_t>(dims_[1]);
             const auto z = static_cast<size_t>(dims_[2]);
             vol->data.resize(x * y * z, 0.0f);
-            vol->version = pv_;
+            vol->touch();
             return AnyData::make(vol);
         }
 

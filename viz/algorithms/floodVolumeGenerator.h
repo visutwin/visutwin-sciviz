@@ -133,7 +133,7 @@ namespace vis
             }
         }
 
-        volume->version = 1;
+        volume->touch();
 
         // Statistics
         size_t floodedCount = 0;

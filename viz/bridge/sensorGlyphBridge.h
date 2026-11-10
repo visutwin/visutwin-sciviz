@@ -893,7 +893,7 @@ namespace vis
         );
 
         meshInstance->setInstancing(glyphs.instanceBuffer, glyphs.instanceCount);
-        meshInstance->setCastShadow(false);  // Sensor glyphs: skip shadow pass for now.
+        meshInstance->setCastShadows(false);  // Sensor glyphs: skip shadow pass for now.
         return meshInstance;
     }
 
