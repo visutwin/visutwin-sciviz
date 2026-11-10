@@ -16,6 +16,8 @@
 #include "framework/script/scriptRegistry.h"
 
 #include "isosurface.h"
+#include "volumeRender.h"
+#include "../data/transferFunctionPresets.h"
 
 namespace vis
 {
@@ -23,10 +25,59 @@ namespace vis
 
     namespace
     {
-        Isosurface* isosurfaceOf(Entity& entity)
+        /// The viz script of type S on the entity, or null.
+        template <class S>
+        S* scriptOf(Entity& entity)
         {
             auto* scripts = entity.script();
-            return scripts ? dynamic_cast<Isosurface*>(scripts->get(Isosurface::scriptName())) : nullptr;
+            return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
+        }
+
+        Isosurface* isosurfaceOf(Entity& entity) { return scriptOf<Isosurface>(entity); }
+
+        /// Gives the entity the script S, as a component by name.
+        template <class S>
+        bool addScript(Entity& entity)
+        {
+            if (scriptOf<S>(entity)) {
+                return true;
+            }
+            // The script's factory goes into this engine's own registry, not canvas's
+            // process-wide ScriptFactories: that one is a static in an inline function, so an
+            // extension library that hides its inline symbols (as a C library over the shared
+            // engine does) would fill a copy the engine never reads.
+            Engine* engine = entity.findEngine();
+            if (!engine || !engine->scripts()) {
+                return false;
+            }
+            if (!engine->scripts()->has(S::scriptName())) {
+                engine->scripts()->registerType<S>();
+            }
+            if (!entity.script() && !entity.addComponent<ScriptComponent>()) {
+                return false;
+            }
+            return entity.script()->create<S>() != nullptr;
+        }
+
+        /// Removes the script S: its script component, and the render component when it added
+        /// it (otherwise just what it drew there).
+        template <class S>
+        bool removeScript(Entity& entity)
+        {
+            const S* script = scriptOf<S>(entity);
+            if (!script) {
+                return false;
+            }
+            const bool ownsRender = script->ownsRenderComponent();
+            if (!entity.removeComponent<ScriptComponent>()) {
+                return false;
+            }
+            if (ownsRender) {
+                entity.removeComponent<RenderComponent>();
+            } else if (auto* render = entity.findComponent<RenderComponent>()) {
+                render->clearMeshInstances();
+            }
+            return true;
         }
 
         void registerIsosurface(PropertyRegistry& registry)
@@ -38,45 +89,7 @@ namespace vis
                 "added it. The volume is set from C++ (Isosurface::setVolume) or uploaded through "
                 "the C API.",
                 [](Entity& entity) { return isosurfaceOf(entity); });
-            type.component(
-                [](Entity& entity) {
-                    if (isosurfaceOf(entity)) {
-                        return true;
-                    }
-                    // The script's factory goes into this engine's own registry, not canvas's
-                    // process-wide ScriptFactories: that one is a static in an inline function,
-                    // so an extension library that hides its inline symbols (as a C library
-                    // over the shared engine does) would fill a copy the engine never reads.
-                    Engine* engine = entity.findEngine();
-                    if (!engine || !engine->scripts()) {
-                        return false;
-                    }
-                    if (!engine->scripts()->has(Isosurface::scriptName())) {
-                        engine->scripts()->registerType<Isosurface>();
-                    }
-                    if (!entity.script() && !entity.addComponent<ScriptComponent>()) {
-                        return false;
-                    }
-                    return entity.script()->create<Isosurface>() != nullptr;
-                },
-                [](Entity& entity) {
-                    const Isosurface* isosurface = isosurfaceOf(entity);
-                    if (!isosurface) {
-                        return false;
-                    }
-                    const bool ownsRender = isosurface->ownsRenderComponent();
-                    if (!entity.removeComponent<ScriptComponent>()) {
-                        return false;
-                    }
-                    // Its surface goes with it: the whole render component when it added it,
-                    // otherwise just what it put there.
-                    if (ownsRender) {
-                        entity.removeComponent<RenderComponent>();
-                    } else if (auto* render = entity.findComponent<RenderComponent>()) {
-                        render->clearMeshInstances();
-                    }
-                    return true;
-                });
+            type.component(addScript<Isosurface>, removeScript<Isosurface>);
 
             type.property("enabled", [](const Isosurface& s) { return s.enabled(); },
                     [](Isosurface& s, const bool value) { s.setEnabled(value); })
@@ -112,6 +125,59 @@ namespace vis
         }
     }
 
+    namespace
+    {
+        /// A transfer-function preset by its index in presets::names().
+        enum class PresetIndex : int {};
+
+        void registerVolumeRender(PropertyRegistry& registry)
+        {
+            auto type = registry.registerType<VolumeRender>("volumeRender",
+                "Direct volume rendering of a scalar volume: every view ray marched through the volume's "
+                "box in the entity's space, its samples coloured by a transfer function and composited, "
+                "stopping at the scene's depth. Drawn by the entity's render component (added when it has "
+                "none); a script on its script component, removed as the isosurface is.",
+                [](Entity& entity) { return scriptOf<VolumeRender>(entity); });
+            type.component(addScript<VolumeRender>, removeScript<VolumeRender>);
+            std::vector<EnumOption> transfer;
+            const auto names = presets::names();
+            for (size_t i = 0; i < names.size(); ++i) {
+                transfer.push_back({static_cast<int>(i), names[i]});
+            }
+            type.property("enabled", [](const VolumeRender& s) { return s.enabled(); },
+                    [](VolumeRender& s, const bool value) { s.setEnabled(value); })
+                // Through an enum type: the table makes an Enum property (named options) of a getter
+                // returning one, an Int property of an int getter.
+                .property("transferFunction", [](const VolumeRender& r) { return PresetIndex(r.transferFunction()); },
+                    [](VolumeRender& r, const PresetIndex value) { r.setTransferFunction(static_cast<int>(value)); })
+                    .options(transfer)
+                    .describe("The colours values map to, over the value window.")
+                .property("density", &VolumeRender::density, &VolumeRender::setDensity)
+                    .range(0.0f, 50.0f, 0.1f)
+                    .describe("Opacity per unit of distance at the top of the window.")
+                .property("threshold", &VolumeRender::threshold, &VolumeRender::setThreshold)
+                    .range(0.0f, 0.99f, 0.01f)
+                    .describe("Values below this fraction of the window are transparent.")
+                .property("brightness", &VolumeRender::brightness, &VolumeRender::setBrightness)
+                    .range(0.0f, 8.0f, 0.05f)
+                .property("steps", &VolumeRender::steps, &VolumeRender::setSteps)
+                    .range(8.0f, 2048.0f, 8.0f)
+                    .describe("Samples along each ray through the box.")
+                .property("autoWindow", &VolumeRender::autoWindow, &VolumeRender::setAutoWindow)
+                    .describe("The value window is the volume's range; off, windowMin and windowMax hold.")
+                .property("windowMin", &VolumeRender::windowMin, &VolumeRender::setWindowMin)
+                    .describe("The value mapped to the transfer function's start (sets autoWindow off).")
+                .property("windowMax", &VolumeRender::windowMax, &VolumeRender::setWindowMax)
+                    .describe("The value mapped to its end (sets autoWindow off).")
+                .property("camera", &VolumeRender::camera, &VolumeRender::setCamera)
+                    .describe("The camera it renders for; none for the scene's first camera.")
+                .property("valueMin", &VolumeRender::valueMin)
+                    .describe("The volume's smallest value.")
+                .property("valueMax", &VolumeRender::valueMax)
+                    .describe("The volume's largest value.");
+        }
+    }
+
     void registerVizTypes()
     {
         static std::once_flag once;
@@ -119,6 +185,9 @@ namespace vis
             auto& registry = PropertyRegistry::instance();
             if (!registry.type("isosurface")) {
                 registerIsosurface(registry);
+            }
+            if (!registry.type("volumeRender")) {
+                registerVolumeRender(registry);
             }
         });
     }

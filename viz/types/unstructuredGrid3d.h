@@ -20,6 +20,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -193,9 +195,9 @@ namespace vis
             /// the version changed).
             void buildLocator() const
             {
-                locator_.build(*this);
-                locatorVersion_ = version;
-                locatorBuilt_ = true;
+                const std::lock_guard lock(cache_.mutex);
+                cache_.locator.build(*this);
+                cache_.ready.store(version + 1, std::memory_order_release);
             }
 
             /// The field at a world position; zero outside every cell.
@@ -204,11 +206,17 @@ namespace vis
                 if (!valid() || !domain.contains(worldPos)) {
                     return zeroValue<Value>();
                 }
-                // Built on first use (whatever the version, 0 included) and after a change.
-                if (!locatorBuilt_ || locatorVersion_ != version) {
-                    buildLocator();
+                // Built on first use (whatever the version, 0 included) and after a change, by
+                // whichever thread samples first; the rest wait for it, then read it unlocked.
+                const uint64_t wanted = version + 1;
+                if (cache_.ready.load(std::memory_order_acquire) != wanted) {
+                    const std::lock_guard lock(cache_.mutex);
+                    if (cache_.ready.load(std::memory_order_relaxed) != wanted) {
+                        cache_.locator.build(*this);
+                        cache_.ready.store(wanted, std::memory_order_release);
+                    }
                 }
-                const auto cellIdx = locator_.findCell(*this, worldPos);
+                const auto cellIdx = cache_.locator.findCell(*this, worldPos);
                 return cellIdx ? interpolateInCell(*cellIdx, worldPos) : zeroValue<Value>();
             }
 
@@ -363,11 +371,28 @@ namespace vis
                 }
             };
 
-            // The locator is a cache: built on demand from const sampling. Not thread-safe;
-            // call buildLocator() before sampling from several threads.
-            mutable CellLocator locator_;
-            mutable uint64_t locatorVersion_ = 0;
-            mutable bool locatorBuilt_ = false;
+            // The locator is a cache, built on demand from const sampling, safely from several
+            // threads at once (parallel FTLE, tracers). A copy of the grid copies the locator;
+            // the lock and the stamp are its own.
+            struct LocatorCache
+            {
+                CellLocator locator;
+                /// version + 1 of the geometry the locator was built for; 0 for none.
+                std::atomic<uint64_t> ready{0};
+                std::mutex mutex;
+
+                LocatorCache() = default;
+                LocatorCache(const LocatorCache& other) : locator(other.locator), ready(other.ready.load()) {}
+                LocatorCache& operator=(const LocatorCache& other)
+                {
+                    if (this != &other) {
+                        locator = other.locator;
+                        ready.store(other.ready.load());
+                    }
+                    return *this;
+                }
+            };
+            mutable LocatorCache cache_;
         };
     }
 

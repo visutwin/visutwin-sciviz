@@ -24,6 +24,7 @@
 #include <cmath>
 #include <vector>
 
+#include "gridHelpers3d.h"
 #include "vectorTypes.h"
 
 namespace vis
@@ -82,115 +83,12 @@ namespace tensor
     /// Returns eigenvalues sorted in descending order with orthonormal eigenvectors.
     inline TensorEigen eigendecompose(const Vec6f& t)
     {
+        // The shared robust solver: exact for repeated eigenvalues (isotropic and uniaxial
+        // tensors), where the closed form this used to have fell back to a mean and a fixed axis.
+        const auto e = vecmath::symmetricEigen(t[0], t[1], t[2], t[3], t[4], t[5]);
         TensorEigen result;
-
-        const float a00 = t[0], a11 = t[1], a22 = t[2];
-        const float a01 = t[3], a02 = t[4], a12 = t[5];
-
-        // Characteristic equation: λ³ - p·λ² + q·λ - r = 0
-        const float p = a00 + a11 + a22; // trace
-
-        const float q = a00*a11 + a00*a22 + a11*a22
-                      - a01*a01 - a02*a02 - a12*a12;
-
-        const float r = a00*a11*a22 + 2.0f*a01*a02*a12
-                      - a00*a12*a12 - a11*a02*a02 - a22*a01*a01; // determinant
-
-        // Shift: substitute λ = μ + p/3  →  μ³ + b·μ + c = 0
-        const float p3 = p / 3.0f;
-        const float b = q - p * p3;         // = q - p²/3
-        const float c = r - p3 * q + 2.0f * p3 * p3 * p3; // determinant after shift
-
-        constexpr float eps = 1.0e-12f;
-
-        if (std::abs(b) < eps && std::abs(c) < eps) {
-            // Triple eigenvalue
-            result.eigenvalues = {p3, p3, p3};
-        } else {
-            // Cardano trigonometric method for 3 real roots
-            const float b3 = b / 3.0f;
-            const float disc = -4.0f * b3 * b3 * b3 - c * c;
-
-            if (disc < 0.0f) {
-                // Numerical near-degenerate: use fallback
-                result.eigenvalues = {p3, p3, p3};
-            } else {
-                const float sqrtNegB3 = std::sqrt(std::max(-b3, 0.0f));
-                const float theta = std::atan2(std::sqrt(std::max(disc, 0.0f)), -c) / 3.0f;
-                constexpr float twoPiOver3 = 2.0f * 3.14159265358979f / 3.0f;
-
-                float e0 = 2.0f * sqrtNegB3 * std::cos(theta) + p3;
-                float e1 = 2.0f * sqrtNegB3 * std::cos(theta + twoPiOver3) + p3;
-                float e2 = 2.0f * sqrtNegB3 * std::cos(theta - twoPiOver3) + p3;
-
-                // Sort descending
-                if (e0 < e1) std::swap(e0, e1);
-                if (e0 < e2) std::swap(e0, e2);
-                if (e1 < e2) std::swap(e1, e2);
-
-                result.eigenvalues = {e0, e1, e2};
-            }
-        }
-
-        // ── Eigenvectors via (A - λI) null space ────────────────────
-        const auto computeEigenvector = [&](float lambda) -> Vec3f {
-            // Build (A - λI)
-            const float m00 = a00 - lambda, m11 = a11 - lambda, m22 = a22 - lambda;
-
-            // Cross-product of two rows → null space approximation
-            Vec3f r0{m00, a01, a02};
-            Vec3f r1{a01, m11, a12};
-            Vec3f r2{a02, a12, m22};
-
-            // Try cross product of row 0 × row 1
-            Vec3f v{
-                r0[1]*r1[2] - r0[2]*r1[1],
-                r0[2]*r1[0] - r0[0]*r1[2],
-                r0[0]*r1[1] - r0[1]*r1[0]
-            };
-            float len = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-
-            if (len < eps) {
-                // Try row 0 × row 2
-                v = {r0[1]*r2[2] - r0[2]*r2[1],
-                     r0[2]*r2[0] - r0[0]*r2[2],
-                     r0[0]*r2[1] - r0[1]*r2[0]};
-                len = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-            }
-            if (len < eps) {
-                // Try row 1 × row 2
-                v = {r1[1]*r2[2] - r1[2]*r2[1],
-                     r1[2]*r2[0] - r1[0]*r2[2],
-                     r1[0]*r2[1] - r1[1]*r2[0]};
-                len = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-            }
-            if (len > eps) {
-                return {v[0]/len, v[1]/len, v[2]/len};
-            }
-            // Fallback for degenerate cases
-            return {1.0f, 0.0f, 0.0f};
-        };
-
-        result.eigenvectors[0] = computeEigenvector(result.eigenvalues[0]);
-        result.eigenvectors[1] = computeEigenvector(result.eigenvalues[1]);
-
-        // Third eigenvector from cross product (guaranteed orthogonal for symmetric matrix)
-        const auto& v0 = result.eigenvectors[0];
-        const auto& v1 = result.eigenvectors[1];
-        result.eigenvectors[2] = {
-            v0[1]*v1[2] - v0[2]*v1[1],
-            v0[2]*v1[0] - v0[0]*v1[2],
-            v0[0]*v1[1] - v0[1]*v1[0]
-        };
-        float len2 = std::sqrt(result.eigenvectors[2][0]*result.eigenvectors[2][0] +
-                               result.eigenvectors[2][1]*result.eigenvectors[2][1] +
-                               result.eigenvectors[2][2]*result.eigenvectors[2][2]);
-        if (len2 > eps) {
-            result.eigenvectors[2][0] /= len2;
-            result.eigenvectors[2][1] /= len2;
-            result.eigenvectors[2][2] /= len2;
-        }
-
+        result.eigenvalues = e.values;
+        result.eigenvectors = e.vectors;
         return result;
     }
 

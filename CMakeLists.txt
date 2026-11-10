@@ -35,8 +35,7 @@ include(GNUInstallDirs)
 set(VISUTWIN_VIZ_INSTALL_INCLUDE_DIR "${CMAKE_INSTALL_INCLUDEDIR}/visutwin")
 
 # ── The C API (libvisutwin_viz_c), over canvas's ───────────────────────
-# Before viz/: it sets VISUTWIN_VIZ_HAS_C_API, which viz/'s package config reads. (It links
-# visutwin-viz by name, resolved once viz/ has defined it.)
+# Before viz/: it links visutwin-viz by name, resolved once viz/ has defined it.
 add_subdirectory(capi)
 
 # ── Viz sources and targets ────────────────────────────────────────────

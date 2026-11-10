@@ -178,9 +178,12 @@ namespace vis
                                   result, params);
 
                 // Emit triangles for voxel slab z.
+                // The missing-sample mask's two slices, when the volume has one.
+                const uint8_t* missingCur = volume.hasMissing() ? &volume.missing[static_cast<size_t>(z) * sliceSize] : nullptr;
+                const uint8_t* missingNext = volume.hasMissing() ? &volume.missing[static_cast<size_t>(z + 1) * sliceSize] : nullptr;
                 emitSlabTriangles(curSlice, nextSlice, nx, ny,
                                   xvPrev, xvNext, yvPrev, yvNext, zvSlab,
-                                  result, params);
+                                  result, params, missingCur, missingNext);
             }
 
             return result;
@@ -296,7 +299,9 @@ namespace vis
             const std::vector<uint32_t>& yvNext,
             const std::vector<uint32_t>& zvSlab,
             IsosurfaceMesh& result,
-            const MarchingCubesParams& params)
+            const MarchingCubesParams& params,
+            const uint8_t* missingCur = nullptr,
+            const uint8_t* missingNext = nullptr)
         {
             // Voxel-edge lookup tables for this slab.
             // For each of the 12 cube-edge slots, map the voxel origin
@@ -317,6 +322,12 @@ namespace vis
                 const size_t r1 = static_cast<size_t>(y + 1) * static_cast<size_t>(nx);
 
                 for (int x = 0; x + 1 < nx; ++x) {
+                    // A cell touching a missing sample has no surface in it.
+                    if (missingCur &&
+                        (missingCur[r0 + x] || missingCur[r0 + x + 1] || missingCur[r1 + x + 1] || missingCur[r1 + x] ||
+                         missingNext[r0 + x] || missingNext[r0 + x + 1] || missingNext[r1 + x + 1] || missingNext[r1 + x])) {
+                        continue;
+                    }
                     uint8_t idx = 0;
                     if (curSlice [r0 + x    ]) idx |= 1;
                     if (curSlice [r0 + x + 1]) idx |= 2;

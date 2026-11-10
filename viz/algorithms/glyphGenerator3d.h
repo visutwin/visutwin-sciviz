@@ -32,6 +32,7 @@
 #include "../types/tensorField3d.h"
 #include "../types/vectorField3d.h"
 #include "../types/vectorTypes.h"
+#include "parallel.h"
 
 namespace vis
 {
@@ -60,6 +61,49 @@ struct GlyphMesh
     [[nodiscard]] size_t vertexCount() const { return vertices.size(); }
     [[nodiscard]] size_t indexCount() const { return indices.size(); }
 };
+
+namespace detail
+{
+    /// body(mesh, iz) for each z plane iz = 0, stride, 2 stride ... below dimZ, in parallel, every
+    /// thread into its own mesh; the meshes are joined in plane order, so the result is the serial
+    /// one.
+    template <class Body>
+    GlyphMesh glyphPlanes(const int dimZ, const int stride, Body&& body)
+    {
+        const int step = std::max(stride, 1);
+        const auto planes = static_cast<size_t>((dimZ + step - 1) / step);
+        const unsigned chunks = parallelThreads(planes);
+        std::vector<GlyphMesh> parts(chunks);
+        parallelChunks(planes, chunks, [&](const unsigned chunk, const size_t begin, const size_t end) {
+            for (size_t plane = begin; plane < end; ++plane) {
+                body(parts[chunk], static_cast<int>(plane) * step);
+            }
+        });
+        // Joined in parallel too: glyph meshes are large (tens of bytes a vertex, dozens of
+        // vertices a glyph), and a serial copy would cost as much as building them.
+        std::vector<size_t> vertexAt(chunks + 1, 0), indexAt(chunks + 1, 0);
+        GlyphMesh result;
+        for (unsigned c = 0; c < chunks; ++c) {
+            vertexAt[c + 1] = vertexAt[c] + parts[c].vertices.size();
+            indexAt[c + 1] = indexAt[c] + parts[c].indices.size();
+            result.glyphCount += parts[c].glyphCount;
+        }
+        result.vertices.resize(vertexAt[chunks]);
+        result.indices.resize(indexAt[chunks]);
+        parallelChunks(chunks, chunks, [&](const unsigned, const size_t begin, const size_t end) {
+            for (size_t c = begin; c < end; ++c) {
+                std::copy(parts[c].vertices.begin(), parts[c].vertices.end(), result.vertices.begin() + static_cast<ptrdiff_t>(vertexAt[c]));
+                const auto offset = static_cast<uint32_t>(vertexAt[c]);
+                auto out = result.indices.begin() + static_cast<ptrdiff_t>(indexAt[c]);
+                for (const uint32_t index : parts[c].indices) {
+                    *out++ = index + offset;
+                }
+                std::vector<GlyphVertex>().swap(parts[c].vertices);   // free as we go
+            }
+        });
+        return result;
+    }
+}
 
 /// Line-based glyph mesh (for hedgehog plots — PRIMITIVE_LINES).
 struct GlyphLineMesh
@@ -364,20 +408,12 @@ inline GlyphMesh generateArrowGlyphs(
     const auto templateVertCount = static_cast<uint32_t>(templatePos.size());
     const auto templateIdxCount = templateIdx.size();
 
-    // Count sample points
-    int countX = (field.dims[0] + placement.stride[0] - 1) / placement.stride[0];
-    int countY = (field.dims[1] + placement.stride[1] - 1) / placement.stride[1];
-    int countZ = (field.dims[2] + placement.stride[2] - 1) / placement.stride[2];
-    const auto totalGlyphs = static_cast<size_t>(countX) * countY * countZ;
-
-    result.vertices.reserve(totalGlyphs * templateVertCount);
-    result.indices.reserve(totalGlyphs * templateIdxCount);
 
     const float speedRange = std::max(params.speedMax - params.speedMin, 1e-6f);
 
-    for (int iz = 0; iz < field.dims[2]; iz += placement.stride[2]) {
-        for (int iy = 0; iy < field.dims[1]; iy += placement.stride[1]) {
-            for (int ix = 0; ix < field.dims[0]; ix += placement.stride[0]) {
+    result = detail::glyphPlanes(field.dims[2], placement.stride[2], [&](GlyphMesh& result, const int iz) {
+        for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
+            for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
                 // Grid position
                 const float px = field.domain.min[0] + (static_cast<float>(ix) + 0.5f) /
                     field.dims[0] * field.domain.extentX();
@@ -426,7 +462,7 @@ inline GlyphMesh generateArrowGlyphs(
                 ++result.glyphCount;
             }
         }
-    }
+    });
 
     return result;
 }
@@ -457,20 +493,12 @@ inline GlyphMesh generateTensorGlyphs(
     const auto templateVertCount = static_cast<uint32_t>(templatePos.size());
     const auto templateIdxCount = templateIdx.size();
 
-    // Count sample points
-    int countX = (field.dims[0] + placement.stride[0] - 1) / placement.stride[0];
-    int countY = (field.dims[1] + placement.stride[1] - 1) / placement.stride[1];
-    int countZ = (field.dims[2] + placement.stride[2] - 1) / placement.stride[2];
-    const auto totalGlyphs = static_cast<size_t>(countX) * countY * countZ;
-
-    result.vertices.reserve(totalGlyphs * templateVertCount);
-    result.indices.reserve(totalGlyphs * templateIdxCount);
 
     const float eigenRange = std::max(params.eigenvalueMax, 1e-6f);
 
-    for (int iz = 0; iz < field.dims[2]; iz += placement.stride[2]) {
-        for (int iy = 0; iy < field.dims[1]; iy += placement.stride[1]) {
-            for (int ix = 0; ix < field.dims[0]; ix += placement.stride[0]) {
+    result = detail::glyphPlanes(field.dims[2], placement.stride[2], [&](GlyphMesh& result, const int iz) {
+        for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
+            for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
                 const float px = field.domain.min[0] + (static_cast<float>(ix) + 0.5f) /
                     field.dims[0] * field.domain.extentX();
                 const float py = field.domain.min[1] + (static_cast<float>(iy) + 0.5f) /
@@ -521,7 +549,7 @@ inline GlyphMesh generateTensorGlyphs(
                 ++result.glyphCount;
             }
         }
-    }
+    });
 
     return result;
 }
@@ -546,14 +574,14 @@ inline GlyphLineMesh generateHedgehogPlot(
     const float speedRange = std::max(params.speedMax - params.speedMin, 1e-6f);
 
     // Count sample points for reservation
-    int countX = (field.dims[0] + placement.stride[0] - 1) / placement.stride[0];
-    int countY = (field.dims[1] + placement.stride[1] - 1) / placement.stride[1];
-    int countZ = (field.dims[2] + placement.stride[2] - 1) / placement.stride[2];
+    int countX = (field.dims[0] + std::max(placement.stride[0], 1) - 1) / std::max(placement.stride[0], 1);
+    int countY = (field.dims[1] + std::max(placement.stride[1], 1) - 1) / std::max(placement.stride[1], 1);
+    int countZ = (field.dims[2] + std::max(placement.stride[2], 1) - 1) / std::max(placement.stride[2], 1);
     result.vertices.reserve(static_cast<size_t>(countX) * countY * countZ * 2);
 
-    for (int iz = 0; iz < field.dims[2]; iz += placement.stride[2]) {
-        for (int iy = 0; iy < field.dims[1]; iy += placement.stride[1]) {
-            for (int ix = 0; ix < field.dims[0]; ix += placement.stride[0]) {
+    for (int iz = 0; iz < field.dims[2]; iz += std::max(placement.stride[2], 1)) {
+        for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
+            for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
                 const float px = field.domain.min[0] + (static_cast<float>(ix) + 0.5f) /
                     field.dims[0] * field.domain.extentX();
                 const float py = field.domain.min[1] + (static_cast<float>(iy) + 0.5f) /

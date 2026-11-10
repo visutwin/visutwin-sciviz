@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <utility>
 
 #include "framework/components/componentSystem.h"
@@ -210,17 +211,7 @@ namespace vis
         if (!_volume) {
             return;
         }
-        float lo = std::numeric_limits<float>::infinity();
-        float hi = -std::numeric_limits<float>::infinity();
-        for (const float v : _volume->data) {
-            if (std::isfinite(v)) {
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
-            }
-        }
-        if (lo <= hi) {
-            _valueMin = lo;
-            _valueMax = hi;
-        }
+        // Present samples only (Volume3D::missing).
+        std::tie(_valueMin, _valueMax) = _volume->valueRange();
     }
 }

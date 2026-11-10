@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "../types/vectorTypes.h"
+#include "parallel.h"
 
 namespace vis
 {
@@ -248,7 +249,9 @@ namespace vis
             const int L = std::max(1, params.integrationSteps);
             const float dt = params.stepSize;
 
-            for (int py = 0; py < h; ++py) {
+            // Rows in parallel: every pixel reads the shared images and writes only itself.
+            parallelFor(static_cast<size_t>(h), [&](const size_t row) {
+                const int py = static_cast<int>(row);
                 for (int px = 0; px < w; ++px) {
                     const Vec2f& vel = velocity.at(px, py);
                     const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1]);
@@ -314,7 +317,7 @@ namespace vis
 
                     result.at(px, py) = (weightSum > 0.0f) ? (sum / weightSum) : 0.5f;
                 }
-            }
+            });
 
             // Contrast enhancement
             if (params.contrastEnhance) {

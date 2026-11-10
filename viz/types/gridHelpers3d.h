@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <type_traits>
 
@@ -148,6 +150,79 @@ namespace vis::vecmath
             rhs[0] * (J.m[3] * J.m[7] - J.m[4] * J.m[6]));
 
         return {x, y, z};
+    }
+
+    // ── Symmetric 3x3 eigendecomposition ────────────────────────────────
+
+    /// Eigenvalues (descending) and orthonormal eigenvectors of a symmetric 3x3 matrix.
+    struct SymmetricEigen
+    {
+        std::array<float, 3> values{0.0f, 0.0f, 0.0f};
+        std::array<Vec3f, 3> vectors{Vec3f{1, 0, 0}, Vec3f{0, 1, 0}, Vec3f{0, 0, 1}};
+    };
+
+    /// The eigendecomposition of [[a00 a01 a02] [a01 a11 a12] [a02 a12 a22]]. Eigenvalues by the
+    /// trigonometric method in double precision, exact for repeated ones (an isotropic or a
+    /// uniaxial tensor, the common cases). The eigenvector of the most separated eigenvalue comes
+    /// from the largest cross product of two rows of A - lambda I; the other two from the 2x2
+    /// problem in the plane orthogonal to it, which stays well defined when they are equal.
+    [[nodiscard]] inline SymmetricEigen symmetricEigen(const float a00, const float a11, const float a22,
+        const float a01, const float a02, const float a12)
+    {
+        SymmetricEigen out;
+        const double p1 = double(a01) * a01 + double(a02) * a02 + double(a12) * a12;
+        const double q = (double(a00) + a11 + a22) / 3.0;
+        const double p2 = (a00 - q) * (a00 - q) + (a11 - q) * (a11 - q) + (a22 - q) * (a22 - q) + 2.0 * p1;
+        const double scaleNorm = std::abs(a00) + std::abs(a11) + std::abs(a22) + std::sqrt(p1);
+        if (p2 <= 1e-24 * scaleNorm * scaleNorm + 1e-300) {
+            out.values = {float(q), float(q), float(q)};   // a multiple of the identity: any basis
+            return out;
+        }
+        const double p = std::sqrt(p2 / 6.0);
+        // B = (A - qI) / p; r = det(B) / 2 in [-1, 1].
+        const double b00 = (a00 - q) / p, b11 = (a11 - q) / p, b22 = (a22 - q) / p;
+        const double b01 = a01 / p, b02 = a02 / p, b12 = a12 / p;
+        const double det = b00 * (b11 * b22 - b12 * b12) - b01 * (b01 * b22 - b12 * b02) + b02 * (b01 * b12 - b11 * b02);
+        const double r = std::clamp(det / 2.0, -1.0, 1.0);
+        const double phi = std::acos(r) / 3.0;
+        constexpr double third = 2.0943951023931957;   // 2 pi / 3
+        const double l0 = q + 2.0 * p * std::cos(phi);              // largest
+        const double l2 = q + 2.0 * p * std::cos(phi + third);      // smallest
+        const double l1 = 3.0 * q - l0 - l2;
+        out.values = {float(l0), float(l1), float(l2)};
+
+        // The eigenvector of `lambda`: the largest cross product of two rows of A - lambda I.
+        auto eigenvector = [&](const double lambda) {
+            const Vec3f r0{float(a00 - lambda), a01, a02}, r1{a01, float(a11 - lambda), a12}, r2{a02, a12, float(a22 - lambda)};
+            Vec3f best = cross(r0, r1);
+            for (const Vec3f& c : {cross(r0, r2), cross(r1, r2)}) {
+                if (dot(c, c) > dot(best, best)) {
+                    best = c;
+                }
+            }
+            return normalize(best);
+        };
+        // Isolate the eigenvalue farthest from the other two, then solve the 2x2 rest.
+        const bool topIsolated = (l0 - l1) >= (l1 - l2);
+        const Vec3f v = eigenvector(topIsolated ? l0 : l2);
+        const Vec3f helper = std::abs(v[0]) < 0.9f ? Vec3f{1, 0, 0} : Vec3f{0, 1, 0};
+        const Vec3f u = normalize(cross(v, helper));
+        const Vec3f w = cross(v, u);
+        auto apply = [&](const Vec3f& x) {
+            return Vec3f{a00 * x[0] + a01 * x[1] + a02 * x[2], a01 * x[0] + a11 * x[1] + a12 * x[2],
+                a02 * x[0] + a12 * x[1] + a22 * x[2]};
+        };
+        const double m00 = dot(u, apply(u)), m11 = dot(w, apply(w)), m01 = dot(u, apply(w));
+        // The 2x2 [[m00 m01] [m01 m11]]: its larger eigenvector at angle theta in (u, w).
+        const double theta = 0.5 * std::atan2(2.0 * m01, m00 - m11);
+        const Vec3f e1 = add(scale(u, float(std::cos(theta))), scale(w, float(std::sin(theta))));
+        const Vec3f e2 = cross(v, e1);
+        if (topIsolated) {
+            out.vectors = {v, e1, e2};
+        } else {
+            out.vectors = {e1, e2, v};
+        }
+        return out;
     }
 
 }  // namespace vis::vecmath

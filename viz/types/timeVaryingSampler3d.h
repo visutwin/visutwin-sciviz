@@ -26,6 +26,7 @@
 #include <memory>
 #include <vector>
 
+#include "../volume.h"
 #include "vectorField3d.h"
 #include "vectorTypes.h"
 
@@ -223,4 +224,64 @@ namespace vis
         };
     }
 
+    // ── Scalars ─────────────────────────────────────────────────────────
+    //
+    // The same three ways for a scalar quantity (temperature, pressure, a density over time):
+    // interpolated trilinearly in space and linearly in time, pointwise, without blending whole
+    // volumes. Missing samples (Volume3D::missing) are left out as Volume3D::sampleTrilinear
+    // leaves them out.
+
+    /// Samples a scalar field at a position and a time.
+    using TimeVaryingScalarSampler3D = std::function<float(const Vec3f& pos, float time)>;
+
+    /// A steady field: the same volume at every time.
+    [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(
+        std::shared_ptr<const Volume3D> volume)
+    {
+        assert(volume);
+        return [volume](const Vec3f& pos, float) { return volume->sampleTrilinear(pos); };
+    }
+
+    /// Two snapshots at times tA and tB, linear between them and held beyond them.
+    [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(
+        std::shared_ptr<const Volume3D> volumeA, const float tA,
+        std::shared_ptr<const Volume3D> volumeB, const float tB)
+    {
+        assert(volumeA && volumeB);
+        assert(std::abs(tB - tA) > 1.0e-12f);
+        return [volumeA, volumeB, tA, tB](const Vec3f& pos, const float time) {
+            const float alpha = std::clamp((time - tA) / (tB - tA), 0.0f, 1.0f);
+            const float a = volumeA->sampleTrilinear(pos);
+            const float b = volumeB->sampleTrilinear(pos);
+            return a + (b - a) * alpha;
+        };
+    }
+
+    /// Backed by a TimestepCache<Volume3D>: timestep i at time i * timestepDuration, linear
+    /// between the two around the requested time. A timestep not loaded yet falls back to its
+    /// neighbour; with neither loaded the sample is 0.
+    template <typename CacheT>
+    [[nodiscard]] TimeVaryingScalarSampler3D makeTimeVaryingScalarSamplerFromCache(
+        CacheT* cache, const int totalTimesteps, const float timestepDuration = 1.0f)
+    {
+        assert(cache);
+        assert(totalTimesteps > 0);
+        assert(timestepDuration > 0.0f);
+        return [cache, totalTimesteps, timestepDuration](const Vec3f& pos, const float time) -> float {
+            const float t = std::clamp(time / timestepDuration, 0.0f, static_cast<float>(totalTimesteps - 1));
+            const int i0 = std::clamp(static_cast<int>(std::floor(t)), 0, totalTimesteps - 1);
+            const int i1 = std::min(i0 + 1, totalTimesteps - 1);
+            const float alpha = t - static_cast<float>(i0);
+            auto snap0 = cache->getTimestep(i0);
+            auto snap1 = i1 != i0 ? cache->getTimestep(i1) : snap0;
+            if (!snap0 && !snap1) {
+                return 0.0f;
+            }
+            if (!snap0) snap0 = snap1;
+            if (!snap1) snap1 = snap0;
+            const float a = snap0->sampleTrilinear(pos);
+            const float b = snap1->sampleTrilinear(pos);
+            return a + (b - a) * alpha;
+        };
+    }
 } // namespace vis

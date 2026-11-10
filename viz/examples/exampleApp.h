@@ -50,7 +50,7 @@
 #include "framework/components/script/scriptComponentSystem.h"
 #include "framework/engine.h"
 #include "framework/entity.h"
-#include "overlay/imguiOverlay.h"
+#include "viz/overlay/imguiOverlay.h"
 #include "platform/graphics/graphicsDeviceCreate.h"
 #include "platform/input/keyboard.h"
 #include "platform/input/mouse.h"

@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <utility>
 #include <vector>
 
 #include "dataFlow.h"
@@ -25,6 +27,11 @@ namespace vis
         Vec3f spacing{1.0f, 1.0f, 1.0f};
         Domain3D domain{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
         std::vector<float> data;
+        /// Samples that hold no value (land in an atmosphere model, outside a scan): 1 where
+        /// missing, one entry per sample; empty when every sample is present. Sampling leaves
+        /// them out, and the isosurface extractors skip the cells that touch them, so a surface
+        /// ends at a gap instead of bending toward a made-up value. See markMissing().
+        std::vector<uint8_t> missing;
         /// Identifies the contents for caches (a GPU texture, an extracted surface): no two
         /// volumes of the process are ever given the same value, so a cache keyed on it cannot
         /// mistake one volume for another. 0 means "never stamped" and matches nothing. Call
@@ -73,7 +80,53 @@ namespace vis
             const auto h = static_cast<size_t>(std::max(0, dims[1]));
             const auto d = static_cast<size_t>(std::max(0, dims[2]));
             data.assign(w * h * d, 0.0f);
+            missing.clear();
             touch();
+        }
+
+        // ── Missing values ───────────────────────────────────────────────
+
+        [[nodiscard]] bool hasMissing() const { return !missing.empty(); }
+        [[nodiscard]] bool isMissing(const size_t i) const { return !missing.empty() && missing[i] != 0; }
+
+        /// Marks every sample `isMissing(value)` says holds nothing (a sentinel, a NaN), and
+        /// returns how many. Their data is left as it is; the mask is dropped when none is.
+        template <class Predicate>
+        size_t markMissing(Predicate&& isMissingValue)
+        {
+            missing.assign(data.size(), 0);
+            size_t count = 0;
+            for (size_t i = 0; i < data.size(); ++i) {
+                if (isMissingValue(data[i])) {
+                    missing[i] = 1;
+                    ++count;
+                }
+            }
+            if (count == 0) {
+                missing.clear();
+            }
+            touch();
+            return count;
+        }
+
+        /// Marks the samples equal to `sentinel`, and the non-finite ones.
+        size_t markMissing(const float sentinel)
+        {
+            return markMissing([sentinel](const float v) { return v == sentinel || !std::isfinite(v); });
+        }
+
+        /// The smallest and largest present value; {0, 0} when there is none.
+        [[nodiscard]] std::pair<float, float> valueRange() const
+        {
+            float lo = std::numeric_limits<float>::infinity();
+            float hi = -std::numeric_limits<float>::infinity();
+            for (size_t i = 0; i < data.size(); ++i) {
+                if (!isMissing(i) && std::isfinite(data[i])) {
+                    lo = std::min(lo, data[i]);
+                    hi = std::max(hi, data[i]);
+                }
+            }
+            return lo <= hi ? std::pair{lo, hi} : std::pair{0.0f, 0.0f};
         }
 
         /// Trilinear interpolation at a world position.
@@ -106,6 +159,23 @@ namespace vis
             const float tx = fx - static_cast<float>(x0);
             const float ty = fy - static_cast<float>(y0);
             const float tz = fz - static_cast<float>(z0);
+
+            if (hasMissing()) {
+                // The present corners only, their trilinear weights renormalised: a sample next
+                // to a gap takes its neighbours' values, and one with no present corner is 0.
+                float sum = 0.0f, weightSum = 0.0f;
+                for (int c = 0; c < 8; ++c) {
+                    const int x = c & 1 ? x1 : x0, y = c & 2 ? y1 : y0, z = c & 4 ? z1 : z0;
+                    const size_t i = index(x, y, z);
+                    if (missing[i]) {
+                        continue;
+                    }
+                    const float w = (c & 1 ? tx : 1 - tx) * (c & 2 ? ty : 1 - ty) * (c & 4 ? tz : 1 - tz);
+                    sum += w * data[i];
+                    weightSum += w;
+                }
+                return weightSum > 1.0e-12f ? sum / weightSum : 0.0f;
+            }
 
             auto lerp = [](const float a, const float b, const float t) { return a + (b - a) * t; };
 

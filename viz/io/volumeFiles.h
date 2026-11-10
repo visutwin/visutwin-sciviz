@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 10.11.2026
+//
+// Scalar volumes (Volume3D) to and from files:
+//
+//   NRRD   (teem's nearly raw raster data, .nrrd / .nhdr): read 3D volumes of any integer or
+//          float sample type, raw or text encoded, either byte order, attached or in a detached
+//          data file, with spacings or axis-aligned space directions and a space origin. Written
+//          as float32, raw, little-endian, attached. Missing samples are written as NaN, and
+//          non-finite samples read back as missing.
+//   raw    a bare array whose layout the caller describes (dims, sample type, byte order, a
+//          header to skip): the commonest way scientific volumes are shared.
+//
+// gzip-encoded NRRD needs zlib and is refused with a message saying so.
+//
+#pragma once
+
+#include <charconv>
+#include <cmath>
+#include <filesystem>
+#include <sstream>
+#include <string>
+
+#include "ioCommon.h"
+#include "../types/gridHelpers3d.h"
+#include "../volume.h"
+
+namespace vis::io
+{
+    /// How a raw file is laid out: samples x fastest, then y, then z.
+    struct RawVolumeLayout
+    {
+        Vec3i dims{0, 0, 0};
+        SampleType type = SampleType::Float32;
+        bool bigEndian = false;
+        size_t headerBytes = 0;   ///< Bytes before the first sample.
+        Domain3D domain{{0, 0, 0}, {1, 1, 1}};
+    };
+
+    namespace detail_volumeFiles
+    {
+        // The largest volume a reader allocates: 2^31 samples (8 GiB of float).
+        constexpr size_t kMaxSamples = size_t{1} << 31;
+
+        inline void setGeometry(Volume3D& v, const Vec3i& dims, const Domain3D& domain)
+        {
+            v.dims = dims;
+            v.domain = domain;
+            for (int a = 0; a < 3; ++a) {
+                v.spacing[a] = (domain.max[a] - domain.min[a]) / float(std::max(dims[a] - 1, 1));
+            }
+        }
+
+        inline std::optional<SampleType> nrrdType(std::string t)
+        {
+            for (auto& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (t == "float") return SampleType::Float32;
+            if (t == "double") return SampleType::Float64;
+            if (t == "uchar" || t == "unsigned char" || t == "uint8" || t == "uint8_t") return SampleType::UInt8;
+            if (t == "signed char" || t == "int8" || t == "int8_t") return SampleType::Int8;
+            if (t == "short" || t == "short int" || t == "signed short" || t == "signed short int" || t == "int16" || t == "int16_t")
+                return SampleType::Int16;
+            if (t == "ushort" || t == "unsigned short" || t == "unsigned short int" || t == "uint16" || t == "uint16_t")
+                return SampleType::UInt16;
+            if (t == "int" || t == "signed int" || t == "int32" || t == "int32_t") return SampleType::Int32;
+            if (t == "uint" || t == "unsigned int" || t == "uint32" || t == "uint32_t") return SampleType::UInt32;
+            return std::nullopt;
+        }
+
+        /// "(1,0,0)" or "(1, 0, 0)" as three floats.
+        inline std::optional<Vec3f> vector(std::string_view s)
+        {
+            s = trim(s);
+            if (s.size() < 2 || s.front() != '(' || s.back() != ')') return std::nullopt;
+            std::string inner(s.substr(1, s.size() - 2));
+            for (auto& c : inner) if (c == ',') c = ' ';
+            std::istringstream in(inner);
+            Vec3f v;
+            if (!(in >> v[0] >> v[1] >> v[2])) return std::nullopt;
+            return v;
+        }
+
+        /// The samples in `bytes` from `offset` into the volume (raw or text).
+        inline std::string fill(Volume3D& v, const std::vector<uint8_t>& bytes, const size_t offset, const SampleType type,
+            const bool bigEndian, const bool text)
+        {
+            const size_t count = v.data.size();
+            if (text) {
+                std::istringstream in(std::string(bytes.begin() + std::ptrdiff_t(std::min(offset, bytes.size())), bytes.end()));
+                for (size_t i = 0; i < count; ++i) {
+                    double x;
+                    if (!(in >> x)) return "the text data holds fewer than " + std::to_string(count) + " samples";
+                    v.data[i] = float(x);
+                }
+                return {};
+            }
+            const size_t need = count * sampleSize(type);
+            if (offset > bytes.size() || bytes.size() - offset < need) {
+                return "the data needs " + std::to_string(need) + " bytes; the file has " +
+                       std::to_string(offset > bytes.size() ? 0 : bytes.size() - offset);
+            }
+            for (size_t i = 0; i < count; ++i) {
+                v.data[i] = readSample(bytes.data() + offset, i, type, bigEndian);
+            }
+            return {};
+        }
+
+        inline void finish(Volume3D& v)
+        {
+            v.markMissing([](const float x) { return !std::isfinite(x); });
+            v.touch();
+        }
+    }
+
+    // ── raw ─────────────────────────────────────────────────────────────
+
+    [[nodiscard]] inline Result<Volume3D> readRawVolume(const std::string& path, const RawVolumeLayout& layout)
+    {
+        using namespace detail_volumeFiles;
+        const auto count = product(layout.dims[0], layout.dims[1], layout.dims[2], kMaxSamples);
+        if (!count) return Result<Volume3D>::fail("raw volume dims must be positive (and under 2^31 samples)");
+        const auto bytes = readFile(path);
+        if (!bytes) return Result<Volume3D>::fail("cannot read " + path);
+        // Checked before allocating anything the size of the volume.
+        if (bytes->size() < layout.headerBytes || bytes->size() - layout.headerBytes < *count * sampleSize(layout.type)) {
+            return Result<Volume3D>::fail(path + " is shorter than the layout's " + std::to_string(*count * sampleSize(layout.type)) +
+                                          " bytes of samples");
+        }
+        auto v = std::make_shared<Volume3D>();
+        setGeometry(*v, layout.dims, layout.domain);
+        v->data.resize(*count);
+        if (auto why = fill(*v, *bytes, layout.headerBytes, layout.type, layout.bigEndian, false); !why.empty()) {
+            return Result<Volume3D>::fail(why);
+        }
+        finish(*v);
+        return {v, {}};
+    }
+
+    // ── NRRD ────────────────────────────────────────────────────────────
+
+    [[nodiscard]] inline Result<Volume3D> readNrrd(const std::string& path)
+    {
+        using namespace detail_volumeFiles;
+        using R = Result<Volume3D>;
+        const auto file = readFile(path);
+        if (!file) return R::fail("cannot read " + path);
+        const std::vector<uint8_t>& bytes = *file;
+
+        // The header: lines up to the first empty one (or the end, for a detached .nhdr).
+        size_t pos = 0;
+        auto nextLine = [&](std::string& line) {
+            if (pos >= bytes.size()) return false;
+            const size_t end = std::min(bytes.size(), size_t(std::find(bytes.begin() + std::ptrdiff_t(pos), bytes.end(), '\n') - bytes.begin()));
+            line.assign(bytes.begin() + std::ptrdiff_t(pos), bytes.begin() + std::ptrdiff_t(end));
+            pos = std::min(bytes.size(), end + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            return true;
+        };
+        std::string line;
+        if (!nextLine(line) || line.rfind("NRRD000", 0) != 0) return R::fail(path + " is not a NRRD file");
+
+        std::optional<SampleType> type;
+        int dimension = 0;
+        long long sizes[3] = {0, 0, 0};
+        std::string encoding = "raw", dataFile;
+        bool bigEndian = false, haveEndian = false;
+        Vec3f spacing{1, 1, 1}, origin{0, 0, 0};
+        size_t byteSkip = 0;
+        while (nextLine(line)) {
+            if (line.empty()) break;              // the data follows
+            if (line[0] == '#') continue;
+            const size_t colon = line.find(':');
+            if (colon == std::string::npos) return R::fail("malformed NRRD header line: " + line);
+            if (colon + 1 < line.size() && line[colon + 1] == '=') continue;   // key/value pair
+            std::string field(trim(std::string_view(line).substr(0, colon)));
+            for (auto& c : field) c = char(std::tolower(static_cast<unsigned char>(c)));
+            const std::string value(trim(std::string_view(line).substr(colon + 1)));
+            std::istringstream in(value);
+            if (field == "type") {
+                type = nrrdType(value);
+                if (!type) return R::fail("unsupported NRRD type: " + value);
+            } else if (field == "dimension") {
+                in >> dimension;
+            } else if (field == "sizes") {
+                in >> sizes[0] >> sizes[1] >> sizes[2];
+            } else if (field == "encoding") {
+                encoding = value;
+            } else if (field == "endian") {
+                bigEndian = value == "big";
+                haveEndian = true;
+            } else if (field == "spacings") {
+                in >> spacing[0] >> spacing[1] >> spacing[2];
+            } else if (field == "space directions") {
+                std::string a, b, c;
+                in >> a >> b >> c;
+                const auto da = vector(a), db = vector(b), dc = vector(c);
+                if (!da || !db || !dc) return R::fail("unreadable NRRD space directions: " + value);
+                spacing = {vecmath::length(*da), vecmath::length(*db), vecmath::length(*dc)};
+                // A rotated or sheared grid cannot be a Volume3D, whose axes are the world's.
+                const bool aligned = std::abs((*da)[1]) + std::abs((*da)[2]) <= 1e-6f * spacing[0] &&
+                                     std::abs((*db)[0]) + std::abs((*db)[2]) <= 1e-6f * spacing[1] &&
+                                     std::abs((*dc)[0]) + std::abs((*dc)[1]) <= 1e-6f * spacing[2];
+                if (!aligned) return R::fail("NRRD space directions are not axis-aligned; a Volume3D's axes are the world's");
+            } else if (field == "space origin") {
+                const auto o = vector(value);
+                if (!o) return R::fail("unreadable NRRD space origin: " + value);
+                origin = *o;
+            } else if (field == "data file" || field == "datafile") {
+                dataFile = value;
+            } else if (field == "byte skip" || field == "byteskip") {
+                long long skip = 0;
+                in >> skip;
+                if (skip < 0) return R::fail("NRRD byte skip -1 (from the end) is not supported");
+                byteSkip = size_t(skip);
+            }
+        }
+        if (!type) return R::fail("the NRRD header has no type");
+        if (dimension != 3) return R::fail("only 3D NRRD volumes are read (dimension " + std::to_string(dimension) + ")");
+        const auto count = product(sizes[0], sizes[1], sizes[2], kMaxSamples);
+        if (!count) return R::fail("NRRD sizes must be positive (and under 2^31 samples)");
+        std::string enc = encoding;
+        for (auto& c : enc) c = char(std::tolower(static_cast<unsigned char>(c)));
+        const bool text = enc == "txt" || enc == "text" || enc == "ascii";
+        if (enc == "gzip" || enc == "gz" || enc == "bzip2" || enc == "bz2") {
+            return R::fail("NRRD " + encoding + " encoding is not supported (needs zlib); save it raw");
+        }
+        if (!text && enc != "raw") return R::fail("unsupported NRRD encoding: " + encoding);
+        if (!text && sampleSize(*type) > 1 && !haveEndian) return R::fail("the NRRD header has no endian for multi-byte samples");
+
+        std::vector<uint8_t> detached;
+        const std::vector<uint8_t>* data = &bytes;
+        size_t offset = pos;
+        if (!dataFile.empty()) {
+            const auto dataPath = (std::filesystem::path(path).parent_path() / dataFile).string();
+            auto d = readFile(dataPath);
+            if (!d) return R::fail("cannot read the NRRD data file " + dataPath);
+            detached = std::move(*d);
+            data = &detached;
+            offset = 0;
+        }
+        offset += byteSkip;
+        if (!text && (offset > data->size() || data->size() - offset < *count * sampleSize(*type))) {
+            return R::fail("the NRRD data is shorter than its " + std::to_string(*count * sampleSize(*type)) + " bytes");
+        }
+
+        auto v = std::make_shared<Volume3D>();
+        const Vec3i dims{int(sizes[0]), int(sizes[1]), int(sizes[2])};
+        Domain3D domain{origin, origin};
+        for (int a = 0; a < 3; ++a) {
+            domain.max[a] = origin[a] + spacing[a] * float(dims[a] - 1);
+            if (dims[a] == 1) domain.max[a] = origin[a] + spacing[a];   // a single sample still spans its spacing
+        }
+        setGeometry(*v, dims, domain);
+        v->data.resize(*count);
+        if (auto why = fill(*v, *data, offset, *type, bigEndian, text); !why.empty()) return R::fail(why);
+        finish(*v);
+        return {v, {}};
+    }
+
+    /// Writes float32, raw, little-endian, attached; missing samples as NaN.
+    inline bool writeNrrd(const std::string& path, const Volume3D& v, std::string* error = nullptr)
+    {
+        if (!v.valid()) {
+            if (error) *error = "the volume is not valid";
+            return false;
+        }
+        std::ostringstream head;
+        head.precision(9);
+        Vec3f spacing;
+        for (int a = 0; a < 3; ++a) {
+            spacing[a] = (v.domain.max[a] - v.domain.min[a]) / float(std::max(v.dims[a] - 1, 1));
+        }
+        head << "NRRD0004\n# written by visutwin-viz\ntype: float\ndimension: 3\nspace dimension: 3\n"
+             << "sizes: " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << '\n'
+             << "space directions: (" << spacing[0] << ",0,0) (0," << spacing[1] << ",0) (0,0," << spacing[2] << ")\n"
+             << "space origin: (" << v.domain.min[0] << ',' << v.domain.min[1] << ',' << v.domain.min[2] << ")\n"
+             << "encoding: raw\nendian: little\n\n";
+        std::vector<uint8_t> body;
+        body.reserve(v.data.size() * 4);
+        for (size_t i = 0; i < v.data.size(); ++i) {
+            appendFloat(body, v.isMissing(i) ? std::numeric_limits<float>::quiet_NaN() : v.data[i], false);
+        }
+        return writeFile(path, head.str(), body, error);
+    }
+}

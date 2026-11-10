@@ -43,6 +43,7 @@
 #include "../types/timeVaryingSampler3d.h"
 #include "../types/vectorTypes.h"
 #include "odeIntegrator3d.h"
+#include "parallel.h"
 
 namespace vis
 {
@@ -153,7 +154,9 @@ namespace vis
             const RK4Integrator3D rk4;
             const OdeStepParams3D stepParams{}; // unused for fixed-step RK4
 
-            for (int iz = 0; iz < nz; ++iz) {
+            // Each z-slice on its own thread; every voxel writes only its own entry.
+            parallelFor(static_cast<size_t>(nz), [&](const size_t slice) {
+                const int iz = static_cast<int>(slice);
                 const float wz = domain.min[2] + static_cast<float>(iz) * dz;
 
                 for (int iy = 0; iy < ny; ++iy) {
@@ -191,7 +194,7 @@ namespace vis
                         flowMap[idx] = pos;
                     }
                 }
-            }
+            });
 
             // ── Stage 3 & 4: GRADIENT + FTLE ────────────────────────────
             // For each interior grid point, compute the spatial gradient ∇φ
@@ -206,7 +209,9 @@ namespace vis
 
             const float invT = (absT > 1.0e-10f) ? 1.0f / (2.0f * absT) : 0.0f;
 
-            for (int iz = 0; iz < nz; ++iz) {
+            // Each z-slice on its own thread; every voxel writes only its own entry.
+            parallelFor(static_cast<size_t>(nz), [&](const size_t slice) {
+                const int iz = static_cast<int>(slice);
                 for (int iy = 0; iy < ny; ++iy) {
                     for (int ix = 0; ix < nx; ++ix) {
                         const auto idx = static_cast<size_t>(iz) * (ny * nx)
@@ -286,7 +291,7 @@ namespace vis
                         vol.data[idx] = ftle;
                     }
                 }
-            }
+            });
 
             // ── Compute statistics ──────────────────────────────────────
             FTLEResult result;

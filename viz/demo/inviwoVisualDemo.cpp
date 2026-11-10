@@ -110,7 +110,7 @@
 #include "../temporal/timelineState.h"
 #include "../types/vectorTypes.h"
 #include "../volume.h"
-#include "overlay/imguiOverlay.h"
+#include "viz/overlay/imguiOverlay.h"
 #include "../examples/exampleApp.h"
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>

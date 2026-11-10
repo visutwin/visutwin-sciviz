@@ -8,6 +8,9 @@
 # but the standard library: no canvas, no GPU, no window. ENGINE links the viz library and
 # canvas, for a test of viz's components on an engine (canvas's null graphics device, so
 # still no GPU or window).
+# The parallel algorithms (viz/algorithms/parallel.h) use std::thread.
+find_package(Threads REQUIRED)
+
 function(visutwin_viz_add_unit_test target testName source)
     cmake_parse_arguments(PARSE_ARGV 3 ARG "ENGINE" "" "LABELS")
     add_executable(${target} ${source})
@@ -15,6 +18,7 @@ function(visutwin_viz_add_unit_test target testName source)
     target_include_directories(${target} PRIVATE
         ${VISUTWIN_VIZ_ROOT_DIR}            # "viz/..." includes
         ${CMAKE_CURRENT_SOURCE_DIR})        # "support/check.h"
+    target_link_libraries(${target} PRIVATE Threads::Threads)
     if(ARG_ENGINE)
         target_link_libraries(${target} PRIVATE visutwin-viz)
     endif()
@@ -30,6 +34,11 @@ visutwin_viz_add_unit_test(visutwin-viz-structured-grid-tests structured-grid st
 visutwin_viz_add_unit_test(visutwin-viz-volume-version-tests volume-version volumeVersionTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-isosurface-facing-tests isosurface-facing isosurfaceFacingTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-shared-helpers-tests shared-helpers sharedHelpersTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-parallel-tests parallel parallelTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-data-model-tests data-model dataModelTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-unstructured-contour-tests unstructured-contour unstructuredContourTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-flow-features-tests flow-features flowFeaturesTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-file-formats-tests file-formats fileFormatsTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-serialization
     snapshotSerializationTests.cpp LABELS insitu)
 visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component

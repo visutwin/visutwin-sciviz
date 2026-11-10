@@ -10,7 +10,8 @@
 // addTo or vt_component_add), and its properties are read and written by name
 // ("isosurface.isovalue"), listed by describeEntityProperties and the C API's schema calls.
 //
-//   isosurface   vis::Isosurface: the surface where a scalar volume crosses a value
+//   isosurface     vis::Isosurface: the surface where a scalar volume crosses a value
+//   volumeRender   vis::VolumeRender: direct volume rendering through a transfer function
 //
 #pragma once
 

@@ -49,12 +49,13 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 1
+#define VTV_API_VERSION_MINOR 2
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
 
-/** Registers viz's component types with the shared property table: "isosurface". Call it once
+/** Registers viz's component types with the shared property table: "isosurface" and
+ *  "volumeRender" (direct volume rendering). Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -89,6 +90,10 @@ VTV_API vt_status vtv_volume_release(vt_engine* engine, vtv_volume volume);
 /** The volume an entity's isosurface (vt_component_add(..., "isosurface")) extracts from; 0 for
  *  none, which draws nothing. VT_ERROR_NO_TARGET when the entity has no isosurface. */
 VTV_API vt_status vtv_isosurface_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
+
+/** (0.2) The volume every viz component of the entity that draws one extracts or renders from:
+ *  its isosurface, its volumeRender, or both; 0 for none. VT_ERROR_NO_TARGET when it has neither. */
+VTV_API vt_status vtv_entity_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
 
 #ifdef __cplusplus
 }

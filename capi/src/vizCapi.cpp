@@ -28,6 +28,7 @@
 #include "framework/entityId.h"
 
 #include "viz/components/isosurface.h"
+#include "viz/components/volumeRender.h"
 #include "viz/components/vizTypes.h"
 #include "viz/volume.h"
 
@@ -269,6 +270,40 @@ vt_status vtv_isosurface_set_volume(vt_engine* engine, const vt_entity entity, c
             source = it->second;
         }
         isosurface->setVolume(std::move(source));
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const vtv_volume volume)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Engine* native = nullptr;
+        nativeEngine(engine, native);
+        Entity* e = native->entityById(EntityId{entity});
+        if (!e) {
+            return fail(VT_ERROR_NOT_FOUND, "no entity " + std::to_string(entity) + " in this engine");
+        }
+        auto* scripts = e->script();
+        auto* isosurface = scripts ? dynamic_cast<vis::Isosurface*>(scripts->get(vis::Isosurface::scriptName())) : nullptr;
+        auto* render = scripts ? dynamic_cast<vis::VolumeRender*>(scripts->get(vis::VolumeRender::scriptName())) : nullptr;
+        if (!isosurface && !render) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface or volumeRender");
+        }
+        std::shared_ptr<vis::Volume3D> source;
+        if (volume != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->volumes.find(volume);
+            if (it == volumes->volumes.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
+            }
+            source = it->second;
+        }
+        if (isosurface) isosurface->setVolume(source);
+        if (render) render->setVolume(source);
         return VT_OK;
     });
 }

@@ -22,6 +22,7 @@
 #include "../volume.h"
 #include "../types/vectorTypes.h"
 #include "marchingCubesTables.h"
+#include "parallel.h"
 
 namespace vis
 {
@@ -85,15 +86,14 @@ namespace vis
             const float sy = volume.domain.extentY() / static_cast<float>(ny - 1);
             const float sz = volume.domain.extentZ() / static_cast<float>(nz - 1);
 
-            // Reserve a rough estimate (typically ~1-5% of cells produce triangles)
-            const size_t cellCount = static_cast<size_t>(nx - 1) *
-                                     static_cast<size_t>(ny - 1) *
-                                     static_cast<size_t>(nz - 1);
-            result.vertices.reserve(cellCount / 20 * 3);
-            result.indices.reserve(cellCount / 20 * 3);
-
-            // Process each cell
-            for (int z = 0; z < nz - 1; ++z) {
+            // Slabs of cell layers in parallel, each into its own mesh; joined in z order below,
+            // so the result is the serial one.
+            const auto layers = static_cast<size_t>(nz - 1);
+            const unsigned chunks = parallelThreads(layers, 2);
+            std::vector<IsosurfaceMesh> parts(chunks);
+            parallelChunks(layers, chunks, [&](const unsigned chunk, const size_t zBegin, const size_t zEnd) {
+            IsosurfaceMesh& result = parts[chunk];
+            for (int z = static_cast<int>(zBegin); z < static_cast<int>(zEnd); ++z) {
                 for (int y = 0; y < ny - 1; ++y) {
                     for (int x = 0; x < nx - 1; ++x) {
                         // Read 8 corner values
@@ -126,6 +126,15 @@ namespace vis
                         const float v7 = volume.at(x,     y + 1, z + 1);
 
                         // Build cube index
+                        // A cell touching a missing sample has no surface in it.
+                        if (volume.hasMissing() &&
+                            (volume.missing[volume.index(x, y, z)] || volume.missing[volume.index(x + 1, y, z)] ||
+                             volume.missing[volume.index(x + 1, y + 1, z)] || volume.missing[volume.index(x, y + 1, z)] ||
+                             volume.missing[volume.index(x, y, z + 1)] || volume.missing[volume.index(x + 1, y, z + 1)] ||
+                             volume.missing[volume.index(x + 1, y + 1, z + 1)] || volume.missing[volume.index(x, y + 1, z + 1)])) {
+                            continue;
+                        }
+
                         uint8_t cubeIndex = 0;
                         if (v0 >= iso) cubeIndex |= 1;
                         if (v1 >= iso) cubeIndex |= 2;
@@ -200,6 +209,16 @@ namespace vis
                             result.indices.push_back(params.flipNormals ? baseIdx + 2 : baseIdx + 1);
                         }
                     }
+                }
+            }
+            });
+
+            for (auto& part : parts) {
+                const auto offset = static_cast<uint32_t>(result.vertices.size());
+                result.vertices.insert(result.vertices.end(), part.vertices.begin(), part.vertices.end());
+                result.indices.reserve(result.indices.size() + part.indices.size());
+                for (const uint32_t index : part.indices) {
+                    result.indices.push_back(index + offset);
                 }
             }
 

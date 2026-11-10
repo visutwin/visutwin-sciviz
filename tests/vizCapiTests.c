@@ -196,9 +196,35 @@ int main(void)
         vt_component_has(engine, iso, "render", &flag) == VT_OK && flag == 0,
         "vt_component_remove removes it, and the render component it added");
 
+    printf("\ndirect volume rendering\n");
+    vt_entity_create(engine, 0, "Plain", &plain);
+    {
+        vt_entity cloud = 0;
+        vtv_volume field = 0;
+        float maxValue = 0.0f;
+        int32_t preset = -1;
+        distance(data, 1.0f);
+        vdesc = volumeDesc(data);
+        check(vt_type_find("volumeRender", &type) == VT_OK, "canvas's schema lists volumeRender");
+        check(vtv_volume_create(engine, &vdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK &&
+            vt_component_add(engine, cloud, "volumeRender") == VT_OK && vt_component_add(engine, cloud, "isosurface") == VT_OK,
+            "an entity with a volumeRender and an isosurface");
+        check(vtv_entity_set_volume(engine, cloud, field) == VT_OK, "vtv_entity_set_volume gives both the volume");
+        check(vt_set_text(engine, cloud, property("volumeRender.transferFunction"), "plasma") == VT_OK &&
+            vt_get_int(engine, cloud, property("volumeRender.transferFunction"), &preset) == VT_OK && preset >= 0,
+            "its transfer function is set by preset name");
+        check(vt_get_float(engine, cloud, property("volumeRender.valueMax"), &maxValue) == VT_OK &&
+            fabsf(maxValue - sqrtf(3.0f)) < 1e-4f, "and reads the volume's range");
+        check(vt_set_float(engine, cloud, property("isosurface.isovalue"), 0.5f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            triangles(engine, cloud) > 100, "the isosurface on the same entity still extracts");
+        check(vtv_entity_set_volume(engine, plain, field) == VT_ERROR_NO_TARGET,
+            "an entity with neither is told so");
+        check(vt_component_remove(engine, cloud, "volumeRender") == VT_OK &&
+            vt_component_has(engine, cloud, "volumeRender", &flag) == VT_OK && flag == 0, "volumeRender is removed by name");
+    }
+
     printf("\nengines\n");
-    check(vt_entity_create(engine, 0, "Plain", &plain) == VT_OK &&
-        vtv_isosurface_set_volume(engine, plain, 0) == VT_ERROR_NO_TARGET, "an entity without one is told so");
+    check(vtv_isosurface_set_volume(engine, plain, 0) == VT_ERROR_NO_TARGET, "an entity without one is told so");
     check(vt_component_add(engine, plain, "isosurface") == VT_OK &&
         vt_component_add(engine, iso, "isosurface") == VT_OK,
         "two more entities of the same engine are given isosurfaces (its script type registered once)");

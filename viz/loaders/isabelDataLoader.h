@@ -261,6 +261,7 @@ namespace vis
 
         const size_t outCount = static_cast<size_t>(outW) * static_cast<size_t>(outH) * static_cast<size_t>(outD);
         vol->data.resize(outCount);
+        vol->missing.assign(outCount, 0);
 
         float minVal = std::numeric_limits<float>::max();
         float maxVal = std::numeric_limits<float>::lowest();
@@ -280,27 +281,26 @@ namespace vis
                             static_cast<size_t>(fullY) +
                             static_cast<size_t>(IsabelConfig::fullHeight) * static_cast<size_t>(fullZ));
 
-                    float val = 0.0f;
-                    if (srcIdx < rawData.size()) {
-                        val = rawData[srcIdx];
-                        // Replace missing data sentinel
-                        if (std::abs(val) > IsabelConfig::missingThreshold ||
-                            std::isnan(val) || std::isinf(val)) {
-                            val = 0.0f;
-                            ++missing;
-                        }
-                    }
-
                     // Remap: vol(sx, sz, sy) — altitude→Y, latitude→Z
                     const size_t dstIdx = vol->index(sx, sz, sy);
-                    vol->data[dstIdx] = val;
-
-                    if (val != 0.0f || missing == 0) {
+                    float val = srcIdx < rawData.size() ? rawData[srcIdx] : NAN;
+                    // The sentinel (land, below ground) holds no value: it is marked missing,
+                    // not set to 0, which would be a real value inside the data's range.
+                    if (std::abs(val) > IsabelConfig::missingThreshold || !std::isfinite(val)) {
+                        vol->missing[dstIdx] = 1;
+                        val = 0.0f;
+                        ++missing;
+                    } else {
                         minVal = std::min(minVal, val);
                         maxVal = std::max(maxVal, val);
                     }
+                    vol->data[dstIdx] = val;
                 }
             }
+        }
+
+        if (missing == 0) {
+            vol->missing.clear();
         }
 
         // Normalize to [0, 1]
