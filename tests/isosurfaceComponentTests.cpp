@@ -14,6 +14,7 @@
 // a change of colour or a frame with nothing changed costs no extraction.
 
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -30,7 +31,9 @@
 #include "framework/properties/propertyTable.h"
 #include "platform/graphics/null/nullGraphicsDevice.h"
 #include "scene/mesh.h"
+#include "scene/materials/standardMaterial.h"
 #include "scene/meshInstance.h"
+#include "platform/graphics/vertexBuffer.h"
 
 #include "support/check.h"
 #include "viz/components/isosurface.h"
@@ -107,6 +110,64 @@ namespace
                near(h.getX(), r, 0.02f) && near(h.getY(), r, 0.02f) && near(h.getZ(), r, 0.02f);
     }
 
+    /// The share of the drawn surface's vertices whose normal points away from the origin (the
+    /// mesh's CPU copy: 14 floats a vertex, the position first, then the normal).
+    float outwardShare(Entity& e)
+    {
+        const Mesh* mesh = drawnMesh(e);
+        const auto vb = mesh ? mesh->getVertexBuffer() : nullptr;
+        if (!vb || vb->storage().empty()) {
+            return -1.0f;
+        }
+        const auto& bytes = vb->storage();
+        const size_t count = bytes.size() / (14 * sizeof(float));
+        size_t outward = 0;
+        for (size_t i = 0; i < count; ++i) {
+            float v[6];
+            std::memcpy(v, bytes.data() + i * 14 * sizeof(float), sizeof(v));
+            outward += v[0] * v[3] + v[1] * v[4] + v[2] * v[5] > 0.0f ? 1 : 0;
+        }
+        return count ? static_cast<float>(outward) / static_cast<float>(count) : -1.0f;
+    }
+
+    /// Whether every drawn triangle faces the way its normals point: its counter-clockwise front
+    /// on the side of its first vertex's normal (the index buffer's CPU copy, 32-bit indices).
+    /// Triangles of no area are left out.
+    bool facesAgree(Entity& e)
+    {
+        const Mesh* mesh = drawnMesh(e);
+        const auto vb = mesh ? mesh->getVertexBuffer() : nullptr;
+        const auto ib = mesh ? mesh->getIndexBuffer() : nullptr;
+        if (!vb || !ib || vb->storage().empty() || ib->storage().empty()) {
+            return false;
+        }
+        auto vertex = [&](const uint32_t i, float out[6]) {
+            std::memcpy(out, vb->storage().data() + static_cast<size_t>(i) * 14 * sizeof(float), 6 * sizeof(float));
+        };
+        const auto& bytes = ib->storage();
+        const size_t triangles = bytes.size() / (3 * sizeof(uint32_t));
+        for (size_t t = 0; t < triangles; ++t) {
+            uint32_t idx[3];
+            std::memcpy(idx, bytes.data() + t * 3 * sizeof(uint32_t), sizeof(idx));
+            float a[6], b[6], c[6];
+            vertex(idx[0], a);
+            vertex(idx[1], b);
+            vertex(idx[2], c);
+            const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            const float f[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+            // Marching cubes leaves zero-area slivers where the surface passes through a sample;
+            // they have no front to agree with.
+            if (f[0] * f[0] + f[1] * f[1] + f[2] * f[2] < 1e-14f) {
+                continue;
+            }
+            if (f[0] * a[3] + f[1] * a[4] + f[2] * a[5] <= 0.0f) {
+                return false;
+            }
+        }
+        return triangles > 0;
+    }
+
     template <class T>
     T read(Entity& e, const std::string& name)
     {
@@ -161,6 +222,14 @@ int main()
     check(e->findComponent<RenderComponent>() != nullptr && iso->ownsRenderComponent(),
         "the first update gives the entity a render component");
     check(isSphere(*e, 0.5f), "which draws the sphere of radius 0.5");
+    // The distance grows outward, so its low side is the inside.
+    check(outwardShare(*e) == 0.0f, "it faces toward lower values by default: into this sphere");
+    check(facesAgree(*e), "its triangles facing the way its normals point");
+    check(write(*e, "isosurface.flipNormals", true), "flipNormals is set by name");
+    engine->update(frame);
+    check(outwardShare(*e) == 1.0f && facesAgree(*e), "and turns faces and normals together, out of it");
+    write(*e, "isosurface.flipNormals", false);
+    engine->update(frame);
     check(read<int>(*e, "isosurface.triangleCount") > 100 && read<int>(*e, "isosurface.vertexCount") > 50,
         "and the counts are read by name");
     check(near(read<float>(*e, "isosurface.valueMin"), 0.0f, 1e-6f) &&
@@ -187,6 +256,13 @@ int main()
         const Material* material = render && !render->meshInstances().empty()
             ? render->meshInstances()[0]->material() : nullptr;
         check(material && material->alphaMode() == AlphaMode::BLEND, "opacity below 1 blends");
+        const auto* standard = dynamic_cast<const StandardMaterial*>(material);
+        check(standard && standard->cullMode() == CullMode::CULLFACE_NONE && standard->twoSidedLighting(),
+            "both faces are drawn and lit by default");
+        write(*e, "isosurface.twoSided", false);
+        check(standard && standard->cullMode() == CullMode::CULLFACE_BACK && !standard->twoSidedLighting(),
+            "twoSided off culls the back faces");
+        write(*e, "isosurface.twoSided", true);
     }
 
     check(write(*e, "isosurface.isovalue", 0.75f), "a new isovalue");
@@ -205,6 +281,7 @@ int main()
         "the algorithm is set by its option name");
     engine->update(frame);
     check(iso->extractionCount() == first + 2 && isSphere(*e, 0.75f), "marching cubes extracts the same sphere");
+    check(outwardShare(*e) == 0.0f && facesAgree(*e), "facing the same way");
 
     for (int i = 0; i < 33 * 33 * 33; ++i) {
         volume->data[static_cast<size_t>(i)] *= 2.0f;   // the sphere at 0.75 now has radius 0.375

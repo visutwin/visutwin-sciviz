@@ -64,7 +64,10 @@ namespace vis
         [[nodiscard]] Algorithm algorithm() const { return _algorithm; }
         void setAlgorithm(Algorithm value);
 
-        /// Normals point toward lower values instead of higher ones.
+        /// The surface faces toward higher values instead of lower ones: its normals and its
+        /// triangles' front, together. By default it faces out of where the field is high, as a
+        /// density's surface faces out of the dense region; a field that grows away from the
+        /// surface's inside (a distance) wants it flipped.
         [[nodiscard]] bool flipNormals() const { return _flipNormals; }
         void setFlipNormals(bool value);
 
@@ -84,7 +87,8 @@ namespace vis
         [[nodiscard]] float metalness() const;
         void setMetalness(float value);
 
-        /// Light both faces (an isosurface is often seen from inside).
+        /// Draw and light both faces (an isosurface is often seen from inside); off, the back
+        /// faces are culled.
         [[nodiscard]] bool twoSided() const;
         void setTwoSided(bool value);
 

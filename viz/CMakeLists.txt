@@ -31,6 +31,8 @@ add_library(visutwin-viz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/components/vizTypes.cpp
 )
 add_library(visutwin::viz ALIAS visutwin-viz)
+# Linked into the shared C library (capi/) as well as into executables.
+set_target_properties(visutwin-viz PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set_target_properties(visutwin-viz PROPERTIES EXPORT_NAME viz)
 
 target_include_directories(visutwin-viz

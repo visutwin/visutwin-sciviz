@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(visutwin-viz LANGUAGES CXX)
+project(visutwin-viz LANGUAGES C CXX)
 enable_language(OBJCXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -33,6 +33,11 @@ set(VISUTWIN_VIZ_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 include(GNUInstallDirs)
 set(VISUTWIN_VIZ_INSTALL_INCLUDE_DIR "${CMAKE_INSTALL_INCLUDEDIR}/visutwin")
+
+# ── The C API (libvisutwin_viz_c), over canvas's ───────────────────────
+# Before viz/: it sets VISUTWIN_VIZ_HAS_C_API, which viz/'s package config reads. (It links
+# visutwin-viz by name, resolved once viz/ has defined it.)
+add_subdirectory(capi)
 
 # ── Viz sources and targets ────────────────────────────────────────────
 add_subdirectory(viz)

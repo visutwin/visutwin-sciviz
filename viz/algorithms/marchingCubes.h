@@ -49,7 +49,12 @@ namespace vis
     {
         float isovalue = 0.5f;
         bool computeNormals = true;    // central-difference gradient normals
-        bool flipNormals = false;       // flip for inside-out convention
+        /// Which way the surface faces: its normals and its triangles' counter-clockwise front,
+        /// always together. By default toward lower values, out of where the field is high (a
+        /// density's surface faces out of the dense region); flipped, toward higher values (a
+        /// distance's surface faces out of the near region). The lookup table winds triangles
+        /// toward higher values, so the extractors reverse them unless flipped.
+        bool flipNormals = false;
     };
 
     // ── Marching Cubes implementation ───────────────────────────────────
@@ -188,9 +193,11 @@ namespace vis
                             result.vertices.push_back(vert1);
                             result.vertices.push_back(vert2);
 
+                            // The table winds toward higher values: reversed to face lower ones,
+                            // as the normals do, unless flipped (MarchingCubesParams::flipNormals).
                             result.indices.push_back(baseIdx);
-                            result.indices.push_back(baseIdx + 1);
-                            result.indices.push_back(baseIdx + 2);
+                            result.indices.push_back(params.flipNormals ? baseIdx + 1 : baseIdx + 2);
+                            result.indices.push_back(params.flipNormals ? baseIdx + 2 : baseIdx + 1);
                         }
                     }
                 }

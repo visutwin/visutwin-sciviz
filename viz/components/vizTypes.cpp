@@ -10,6 +10,7 @@
 #include "framework/components/componentSystem.h"
 #include "framework/components/render/renderComponent.h"
 #include "framework/components/script/scriptComponent.h"
+#include "framework/engine.h"
 #include "framework/entity.h"
 #include "framework/properties/propertyTable.h"
 #include "framework/script/scriptRegistry.h"
@@ -30,9 +31,6 @@ namespace vis
 
         void registerIsosurface(PropertyRegistry& registry)
         {
-            ScriptFactories::instance().registerFactory(Isosurface::scriptName(),
-                [] { return Script::make<Isosurface>(); });
-
             auto type = registry.registerType<Isosurface>("isosurface",
                 "The surface where a scalar volume crosses the isovalue, drawn by the entity's render "
                 "component (added when the entity has none). A script on the entity's script "
@@ -44,6 +42,17 @@ namespace vis
                 [](Entity& entity) {
                     if (isosurfaceOf(entity)) {
                         return true;
+                    }
+                    // The script's factory goes into this engine's own registry, not canvas's
+                    // process-wide ScriptFactories: that one is a static in an inline function,
+                    // so an extension library that hides its inline symbols (as a C library
+                    // over the shared engine does) would fill a copy the engine never reads.
+                    Engine* engine = entity.findEngine();
+                    if (!engine || !engine->scripts()) {
+                        return false;
+                    }
+                    if (!engine->scripts()->has(Isosurface::scriptName())) {
+                        engine->scripts()->registerType<Isosurface>();
                     }
                     if (!entity.script() && !entity.addComponent<ScriptComponent>()) {
                         return false;
@@ -79,7 +88,8 @@ namespace vis
                         {static_cast<int>(Isosurface::Algorithm::FlyingEdges), "flyingEdges"}})
                     .describe("How the surface is extracted; flying edges is faster on large volumes.")
                 .property("flipNormals", &Isosurface::flipNormals, &Isosurface::setFlipNormals)
-                    .describe("Normals point toward lower values instead of higher ones.")
+                    .describe("The surface faces toward higher values instead of lower ones (by "
+                              "default it faces out of where the field is high, as for a density).")
                 .property("color", &Isosurface::color, &Isosurface::setColor)
                     .describe("The surface colour (sRGB).")
                 .property("opacity", &Isosurface::opacity, &Isosurface::setOpacity)
@@ -90,7 +100,7 @@ namespace vis
                 .property("metalness", &Isosurface::metalness, &Isosurface::setMetalness)
                     .range(0.0f, 1.0f, 0.01f)
                 .property("twoSided", &Isosurface::twoSided, &Isosurface::setTwoSided)
-                    .describe("Light both faces of the surface.")
+                    .describe("Draw and light both faces; off, back faces are culled.")
                 .property("valueMin", &Isosurface::valueMin)
                     .describe("The volume's smallest value.")
                 .property("valueMax", &Isosurface::valueMax)

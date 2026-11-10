@@ -180,7 +180,7 @@ namespace vis
                 // Emit triangles for voxel slab z.
                 emitSlabTriangles(curSlice, nextSlice, nx, ny,
                                   xvPrev, xvNext, yvPrev, yvNext, zvSlab,
-                                  result);
+                                  result, params);
             }
 
             return result;
@@ -295,7 +295,8 @@ namespace vis
             const std::vector<uint32_t>& yvCur,
             const std::vector<uint32_t>& yvNext,
             const std::vector<uint32_t>& zvSlab,
-            IsosurfaceMesh& result)
+            IsosurfaceMesh& result,
+            const MarchingCubesParams& params)
         {
             // Voxel-edge lookup tables for this slab.
             // For each of the 12 cube-edge slots, map the voxel origin
@@ -351,11 +352,15 @@ namespace vis
                         zvSlab[idxAt(x,     y + 1)],  // edge 11: z-edge at (x,   y+1, z  )
                     };
 
+                    // The table winds toward higher values: reversed to face lower ones, as the
+                    // normals do, unless flipped (MarchingCubesParams::flipNormals).
                     const auto& tri = mcTables::kTriTable[idx];
+                    const int second = params.flipNormals ? 1 : 2;
+                    const int third = params.flipNormals ? 2 : 1;
                     for (int t = 0; t < numTris; ++t) {
                         result.indices.push_back(e[tri[t * 3 + 0]]);
-                        result.indices.push_back(e[tri[t * 3 + 1]]);
-                        result.indices.push_back(e[tri[t * 3 + 2]]);
+                        result.indices.push_back(e[tri[t * 3 + second]]);
+                        result.indices.push_back(e[tri[t * 3 + third]]);
                     }
                 }
             }

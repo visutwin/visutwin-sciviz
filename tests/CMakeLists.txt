@@ -27,7 +27,24 @@ endfunction()
 visutwin_viz_add_unit_test(visutwin-viz-contour-tests contour contourTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-unstructured-grid-tests unstructured-grid unstructuredGridTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-version-tests volume-version volumeVersionTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-isosurface-facing-tests isosurface-facing isosurfaceFacingTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-serialization
     snapshotSerializationTests.cpp LABELS insitu)
 visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component
     isosurfaceComponentTests.cpp ENGINE LABELS engine)
+
+# The C API, from C99 on the null backend, with canvas's C API beside it.
+if(TARGET visutwin-viz-c)
+    add_executable(visutwin-viz-capi-tests vizCapiTests.c)
+    set_target_properties(visutwin-viz-capi-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_link_libraries(visutwin-viz-capi-tests PRIVATE visutwin-viz-c)
+    add_test(NAME viz-capi COMMAND visutwin-viz-capi-tests)
+    set_tests_properties(viz-capi PROPERTIES LABELS engine)
+endif()
+
+# The Metal marching cubes on this machine's GPU, in a hidden window (label gpu: needs a device
+# and a window system; `ctest -LE gpu` leaves it out).
+if(APPLE)
+    visutwin_viz_add_unit_test(visutwin-viz-gpu-marching-cubes-tests gpu-marching-cubes
+        gpuMarchingCubesTests.cpp ENGINE LABELS gpu)
+endif()

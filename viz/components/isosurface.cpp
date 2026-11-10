@@ -37,7 +37,7 @@ namespace vis
         _material->setMetalness(defaults.metalness);
         _material->setUseMetalness(true);
         _material->setGloss(defaults.gloss);
-        _material->setTwoSidedLighting(defaults.twoSidedLighting);
+        setTwoSided(defaults.twoSidedLighting);
     }
 
     Isosurface::~Isosurface() = default;
@@ -91,7 +91,12 @@ namespace vis
     void Isosurface::setMetalness(const float value) { _material->setMetalness(value); }
 
     bool Isosurface::twoSided() const { return _material->twoSidedLighting(); }
-    void Isosurface::setTwoSided(const bool value) { _material->setTwoSidedLighting(value); }
+    void Isosurface::setTwoSided(const bool value)
+    {
+        // Both faces drawn and lit, or the front one alone.
+        _material->setTwoSidedLighting(value);
+        _material->setCullMode(value ? CullMode::CULLFACE_NONE : CullMode::CULLFACE_BACK);
+    }
 
     // ── Extraction ─────────────────────────────────────────────────────
 
@@ -133,6 +138,8 @@ namespace vis
         MarchingCubesParams params;
         params.isovalue = _isovalue;
         params.computeNormals = true;
+        // The extractors turn normals and triangle fronts together: toward lower values, toward
+        // higher ones when flipped.
         params.flipNormals = _flipNormals;
         const IsosurfaceMesh surface = _algorithm == Algorithm::MarchingCubes
             ? MarchingCubes::extract(*_volume, params)
