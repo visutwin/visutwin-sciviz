@@ -40,6 +40,7 @@
 #include <spdlog/spdlog.h>
 
 #include "../volume.h"
+#include "dataPaths.h"
 #include "../types/vectorTypes.h"
 #include "../types/vectorField3d.h"
 
@@ -434,28 +435,19 @@ namespace vis
         return result;
     }
 
-    /// Search common directories for Isabel data.
+    /// The directory holding the Isabel files (CLOUDf01.bin, ...) among the data search paths
+    /// (dataPaths.h: VISUTWIN_DATA_PATH and its "isabel" subfolders, then data/isabel), with a
+    /// trailing separator; empty when none has them.
     [[nodiscard]] inline std::string findIsabelDataDir()
     {
-        static const std::string searchPaths[] = {
-            "/Users/arnis/data/isabel/",
-            "/opt/datasets/isabel/",
-            "./data/isabel/",
-            "../data/isabel/",
-        };
-
-        for (const auto& dir : searchPaths) {
-            // Test if the first timestep of a common variable exists
-            const std::string testFile = dir + "CLOUDf01.bin";
-            std::ifstream test(testFile);
-            if (test.good()) {
-                spdlog::info("[Isabel] Found data directory: {}", dir);
-                return dir;
-            }
+        const std::string found = findDataFile("isabel", "CLOUDf01.bin");
+        if (found.empty()) {
+            spdlog::warn("[Isabel] Data not found; set VISUTWIN_DATA_PATH to a directory holding CLOUDf01.bin (or its isabel/)");
+            return {};
         }
-
-        spdlog::warn("[Isabel] Data directory not found in any search path");
-        return {};
+        const std::string dir = (std::filesystem::path(found).parent_path() / "").string();
+        spdlog::info("[Isabel] Found data directory: {}", dir);
+        return dir;
     }
 
 } // namespace vis

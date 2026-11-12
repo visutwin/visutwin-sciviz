@@ -33,6 +33,7 @@
 #include "core/log.h"
 #include "exampleApp.h"
 #include "../bridge/floodScene.h"
+#include "../loaders/dataPaths.h"
 
 #define IMGUI_IMPL_METAL_CPP
 #include <imgui.h>
@@ -41,10 +42,12 @@ namespace
 {
     using namespace visutwin::canvas;
 
-    static const std::string demPath  = "/Users/arnis/dev/rtu/noah/noahfloods/ogres_upes_limenis_2m.asc";
+    // The Ogre River DEM: the first argument, or found under dem/ in the data search paths
+    // (loaders/dataPaths.h: VISUTWIN_DATA_PATH).
+    constexpr const char* kDemFile = "ogres_upes_limenis_2m.asc";
 } // anonymous namespace
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace visutwin::canvas;
 
@@ -52,6 +55,12 @@ int main()
     log::set_level_debug();
 
     spdlog::info("*** VisuTwin City Flood Response Twin Demo Started ***");
+
+    const std::string demPath = argc > 1 ? std::string(argv[1]) : vis::findDataFile("dem", kDemFile);
+    if (demPath.empty()) {
+        spdlog::error("No DEM: pass its path, or put {} in dem/ under a VISUTWIN_DATA_PATH directory", kDemFile);
+        return 1;
+    }
 
     auto app = vis::example::ExampleApp::create(
         {.title = "VisuTwin — City Flood Response Twin (Ogre River, Latvia)", .width = 1280, .height = 900, .overlay = true});

@@ -14,7 +14,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cctype>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -30,6 +32,9 @@
 #include "viz/components/isosurface.h"
 #include "viz/components/volumeRender.h"
 #include "viz/components/vizTypes.h"
+#include "viz/io/volumeFiles.h"
+#include "viz/io/vtkLegacy.h"
+#include "viz/loaders/pvmLoader.h"
 #include "viz/volume.h"
 
 using namespace visutwin::canvas;
@@ -304,6 +309,84 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
         }
         if (isosurface) isosurface->setVolume(source);
         if (render) render->setVolume(source);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!path || !out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no path or no output");
+        }
+        const std::string file = path;
+        if (!std::filesystem::is_regular_file(file)) {
+            return fail(VT_ERROR_NOT_FOUND, "no file " + file);
+        }
+        std::string extension = std::filesystem::path(file).extension().string();
+        for (auto& c : extension) c = char(std::tolower(static_cast<unsigned char>(c)));
+
+        std::shared_ptr<vis::Volume3D> volume;
+        if (extension == ".nrrd" || extension == ".nhdr") {
+            auto r = vis::io::readNrrd(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            volume = r.value;
+        } else if (extension == ".vtk") {
+            auto r = vis::io::readVtk(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            if (!r.value->volume) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no structured-points scalars (it is " + r.value->dataset + ")");
+            }
+            volume = r.value->volume;
+        } else if (extension == ".pvm") {
+            auto r = vis::loadPvm(file);
+            if (!r.success || !r.volume) return fail(VT_ERROR_INVALID_ARGUMENT, r.error.empty() ? file + " is not a PVM volume" : r.error);
+            volume = r.volume;
+            volume->touch();
+        } else {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .vtk, .pvm)");
+        }
+        const vtv_volume id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->volumes.emplace(id, std::move(volume));
+        *out = id;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_volume_get_info(vt_engine* engine, const vtv_volume volume, vtv_volume_info* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out || out->size < sizeof(vtv_volume_info)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output, or vtv_volume_info.size too small");
+        }
+        std::shared_ptr<vis::Volume3D> v;
+        {
+            const std::lock_guard lock(enginesMutex);
+            if (const auto it = volumes->volumes.find(volume); it != volumes->volumes.end()) v = it->second;
+        }
+        if (!v) {
+            return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
+        }
+        const auto [lo, hi] = v->valueRange();
+        uint64_t missing = 0;
+        for (const uint8_t m : v->missing) missing += m ? 1 : 0;
+        out->dims[0] = v->dims[0];
+        out->dims[1] = v->dims[1];
+        out->dims[2] = v->dims[2];
+        out->domain_min = {v->domain.min[0], v->domain.min[1], v->domain.min[2]};
+        out->domain_max = {v->domain.max[0], v->domain.max[1], v->domain.max[2]};
+        out->value_min = lo;
+        out->value_max = hi;
+        out->missing_count = missing;
         return VT_OK;
     });
 }

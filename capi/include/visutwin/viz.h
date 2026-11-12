@@ -49,7 +49,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 2
+#define VTV_API_VERSION_MINOR 3
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -81,6 +81,26 @@ VTV_API vt_status vtv_volume_create(vt_engine* engine, const vtv_volume_desc* de
 /** Replaces a volume's samples, and its dims and box if they changed: every isosurface
  *  extracting from it shows the new data from its next update. */
 VTV_API vt_status vtv_volume_update(vt_engine* engine, vtv_volume volume, const vtv_volume_desc* desc);
+
+/** (0.3) A volume read from a file, by its extension: NRRD (.nrrd, .nhdr), legacy VTK structured
+ *  points with point scalars (.vtk), or PVM (.pvm, DDS-compressed or not). Non-finite samples
+ *  (and PVM files' none) are marked missing. VT_ERROR_NOT_FOUND for a file that cannot be read,
+ *  VT_ERROR_INVALID_ARGUMENT for one it cannot make sense of; vt_last_error says why. */
+VTV_API vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out);
+
+typedef struct vtv_volume_info
+{
+    uint32_t size;          /* sizeof(vtv_volume_info) */
+    int32_t dims[3];
+    vt_vec3 domain_min;     /* the box from the first sample to the last */
+    vt_vec3 domain_max;
+    float value_min;        /* the present samples' range (0, 0 when none is) */
+    float value_max;
+    uint64_t missing_count; /* samples holding no value */
+} vtv_volume_info;
+
+/** (0.3) A volume's dims, box and value range. */
+VTV_API vt_status vtv_volume_get_info(vt_engine* engine, vtv_volume volume, vtv_volume_info* out);
 
 /** Gives up the caller's reference; an isosurface still extracting from it keeps it alive. */
 VTV_API vt_status vtv_volume_release(vt_engine* engine, vtv_volume volume);

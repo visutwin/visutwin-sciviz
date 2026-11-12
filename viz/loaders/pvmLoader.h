@@ -36,6 +36,7 @@
 #include <spdlog/spdlog.h>
 
 #include "../volume.h"
+#include "dataPaths.h"
 #include "../types/vectorTypes.h"
 #include "ddsDecompressor.h"
 
@@ -417,30 +418,17 @@ namespace vis
             fileData.data(), fileData.size(), /*wasCompressed=*/false);
     }
 
-    /// Search common Inviwo data directories for PVM files.
-    /// Returns the full path if found, empty string otherwise.
+    /// The PVM file `filename` in the data search paths (dataPaths.h: VISUTWIN_DATA_PATH and
+    /// its "volumes" subfolders, then data/volumes); empty when it is in none.
     [[nodiscard]] inline std::string findPvmFile(const std::string& filename)
     {
-        // Common Inviwo PVM data locations
-        static const std::string searchPaths[] = {
-            "/Users/arnis/sources/visualization/inviwo/data/volumes/",
-            "/Users/arnis/sources/visualization/inviwo/modules/base/data/volumes/",
-            "/opt/inviwo/data/volumes/",
-            "./data/volumes/",
-            "../data/volumes/",
-        };
-
-        for (const auto& dir : searchPaths) {
-            const std::string fullPath = dir + filename;
-            std::ifstream test(fullPath);
-            if (test.good()) {
-                spdlog::info("[PVM] Found: {}", fullPath);
-                return fullPath;
-            }
+        const std::string found = findDataFile("volumes", filename);
+        if (found.empty()) {
+            spdlog::warn("[PVM] {} not found; set VISUTWIN_DATA_PATH to a directory holding it (or its volumes/)", filename);
+        } else {
+            spdlog::info("[PVM] Found: {}", found);
         }
-
-        spdlog::warn("[PVM] File not found in any search path: {}", filename);
-        return {};
+        return found;
     }
 
 } // namespace vis

@@ -373,6 +373,23 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
             d.boxMin[a] = box.min[a];
             d.boxMax[a] = box.max[a];
         }
+        // The quad covers the screen, so its own bounds say nothing: it reports the volume's box
+        // (in the entity's space, carried to the world every frame as the entity moves), which is
+        // what framing and the C API's bounds should see.
+        if (auto* render = entity()->findComponent<RenderComponent>()) {
+            BoundingBox local;
+            local.setCenter(Vector3((box.min[0] + box.max[0]) * 0.5f, (box.min[1] + box.max[1]) * 0.5f,
+                (box.min[2] + box.max[2]) * 0.5f));
+            local.setHalfExtents((box.max[0] - box.min[0]) * 0.5f, (box.max[1] - box.min[1]) * 0.5f,
+                (box.max[2] - box.min[2]) * 0.5f);
+            BoundingBox worldBox;
+            worldBox.setFromTransformedAabb(local, entity()->worldTransform());
+            for (MeshInstance* instance : render->meshInstances()) {
+                if (instance && instance->material() == _material.get()) {
+                    instance->setCustomAabb(worldBox);
+                }
+            }
+        }
         d.boxMin[3] = _volume && _volume->valid() ? _density : 0.0f;   // no volume: nothing visible
         d.boxMax[3] = _brightness;
         cameraEntity->position().store(d.viewPosition);

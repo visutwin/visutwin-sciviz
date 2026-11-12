@@ -18,7 +18,8 @@ endif()
 # An interactive program: a macOS bundle that finds canvas's assets.
 function(visutwin_viz_interactive target_name bundle_id)
     visutwin_set_macos_bundle(${target_name} ${bundle_id})
-    target_compile_definitions(${target_name} PRIVATE VISUTWIN_CANVAS_ASSETS_DIR="${VISUTWIN_CANVAS_ASSETS_DIR}")
+    target_compile_definitions(${target_name} PRIVATE VISUTWIN_CANVAS_ASSETS_DIR="${VISUTWIN_CANVAS_ASSETS_DIR}"
+        VISUTWIN_VIZ_SOURCE_DIR="${VISUTWIN_VIZ_ROOT_DIR}")
 endfunction()
 
 # ── In-situ coupling API (header-only, no renderer dependency) ─────────
@@ -103,6 +104,7 @@ add_executable(visutwin-visualization-demo
     ${CMAKE_CURRENT_SOURCE_DIR}/demo/visualizationDemo.h
 )
 target_link_libraries(visutwin-visualization-demo PRIVATE visutwin-viz)
+target_compile_definitions(visutwin-visualization-demo PRIVATE VISUTWIN_VIZ_SOURCE_DIR="${VISUTWIN_VIZ_ROOT_DIR}")
 
 # ── 3. visutwin-inviwo-demo ───────────────────────────────────────────
 add_executable(visutwin-inviwo-demo

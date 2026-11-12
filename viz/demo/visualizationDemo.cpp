@@ -17,6 +17,11 @@
 #include "../types/types.h"
 #include "core/log.h"
 
+// This checkout's root (CMake), for the data under data/.
+#ifndef VISUTWIN_VIZ_SOURCE_DIR
+#define VISUTWIN_VIZ_SOURCE_DIR "."
+#endif
+
 namespace vis
 {
     class VectorFieldGenerator2DNode final : public DataflowNode
@@ -252,10 +257,10 @@ namespace vis
             const std::string candidates[] = {
                 "data/flywire/whole_brain_256.vf3",
                 "../data/flywire/whole_brain_256.vf3",
-                "/Users/arnis/dev/visutwin/visutwin-viz/data/flywire/whole_brain_256.vf3",
+                VISUTWIN_VIZ_SOURCE_DIR "/data/flywire/whole_brain_256.vf3",
                 "data/flywire/cx_field_128.vf3",
                 "../data/flywire/cx_field_128.vf3",
-                "/Users/arnis/dev/visutwin/visutwin-viz/data/flywire/cx_field_128.vf3",
+                VISUTWIN_VIZ_SOURCE_DIR "/data/flywire/cx_field_128.vf3",
             };
             std::string fieldPath{};
             for (const auto& p : candidates) {

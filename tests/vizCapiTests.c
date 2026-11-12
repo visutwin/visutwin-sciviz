@@ -223,6 +223,67 @@ int main(void)
             vt_component_has(engine, cloud, "volumeRender", &flag) == VT_OK && flag == 0, "volumeRender is removed by name");
     }
 
+    printf("\nfiles\n");
+    {
+        /* A 4 x 3 x 2 NRRD written here: samples 0..23 (x fastest), the last one NaN, spacings
+         * (0.5, 1, 2) from the origin (1, 2, 3); raw little-endian floats after the blank line. */
+        const char* path = "viz-capi-test.nrrd";
+        vtv_volume loaded = 0, missing = 0;
+        vtv_volume_info vinfo;
+        float samples[24];
+        uint16_t probe = 1;
+        int i;
+        FILE* f = fopen(path, "wb");
+        for (i = 0; i < 24; ++i) {
+            samples[i] = (float)i;
+        }
+        samples[23] = NAN;
+        check(f != NULL, "a NRRD file is written");
+        if (f) {
+            fprintf(f, "NRRD0004\ntype: float\ndimension: 3\nsizes: 4 3 2\nspacings: 0.5 1 2\n"
+                       "space origin: (1,2,3)\nencoding: raw\nendian: %s\n\n",
+                *(const uint8_t*)&probe ? "little" : "big");
+            fwrite(samples, sizeof(float), 24, f);
+            fclose(f);
+        }
+        check(vtv_volume_load(engine, path, &loaded) == VT_OK && loaded != 0, "vtv_volume_load reads it");
+        memset(&vinfo, 0, sizeof(vinfo));
+        vinfo.size = sizeof(vinfo);
+        check(vtv_volume_get_info(engine, loaded, &vinfo) == VT_OK, "vtv_volume_get_info");
+        check(vinfo.dims[0] == 4 && vinfo.dims[1] == 3 && vinfo.dims[2] == 2, "its dims are the file's");
+        check(fabsf(vinfo.domain_min.x - 1.0f) < 1e-6f && fabsf(vinfo.domain_min.y - 2.0f) < 1e-6f &&
+            fabsf(vinfo.domain_min.z - 3.0f) < 1e-6f && fabsf(vinfo.domain_max.x - 2.5f) < 1e-6f &&
+            fabsf(vinfo.domain_max.y - 4.0f) < 1e-6f && fabsf(vinfo.domain_max.z - 5.0f) < 1e-6f,
+            "its box is the origin plus spacing times (dims - 1)");
+        check(vinfo.value_min == 0.0f && vinfo.value_max == 22.0f && vinfo.missing_count == 1,
+            "the NaN is missing and left out of the range");
+        check(vt_component_add(engine, plain, "isosurface") == VT_OK &&
+            vtv_isosurface_set_volume(engine, plain, loaded) == VT_OK && vtv_volume_release(engine, loaded) == VT_OK,
+            "a loaded volume is attached and released like an uploaded one");
+        check(vt_component_remove(engine, plain, "isosurface") == VT_OK, "(and detached again)");
+        check(vtv_volume_load(engine, "no-such-volume.nrrd", &missing) == VT_ERROR_NOT_FOUND,
+            "a file that is not there is VT_ERROR_NOT_FOUND");
+        check(vtv_volume_load(engine, path, NULL) == VT_ERROR_INVALID_ARGUMENT, "no output is refused");
+        f = fopen("viz-capi-test.xyz", "wb");
+        if (f) {
+            fputs("not a volume\n", f);
+            fclose(f);
+        }
+        check(vtv_volume_load(engine, "viz-capi-test.xyz", &missing) == VT_ERROR_INVALID_ARGUMENT,
+            "an unknown extension is VT_ERROR_INVALID_ARGUMENT");
+        f = fopen("viz-capi-bad.nrrd", "wb");
+        if (f) {
+            fputs("NRRD0004\ntype: float\ndimension: 3\nsizes: 100 100 100\nencoding: raw\nendian: little\n\n", f);
+            fclose(f);
+        }
+        check(vtv_volume_load(engine, "viz-capi-bad.nrrd", &missing) == VT_ERROR_INVALID_ARGUMENT &&
+            strstr(vt_last_error(), "shorter") != NULL, "a truncated NRRD is refused, and vt_last_error says why");
+        check(vtv_volume_get_info(engine, 999999, &vinfo) == VT_ERROR_NOT_FOUND, "no info for an unknown volume");
+        remove(path);
+        remove("viz-capi-test.xyz");
+        remove("viz-capi-bad.nrrd");
+    }
+
     printf("\nengines\n");
     check(vtv_isosurface_set_volume(engine, plain, 0) == VT_ERROR_NO_TARGET, "an entity without one is told so");
     check(vt_component_add(engine, plain, "isosurface") == VT_OK &&

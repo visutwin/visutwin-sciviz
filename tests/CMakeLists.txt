@@ -58,4 +58,12 @@ endif()
 if(APPLE)
     visutwin_viz_add_unit_test(visutwin-viz-gpu-marching-cubes-tests gpu-marching-cubes
         gpuMarchingCubesTests.cpp ENGINE LABELS gpu)
+    # Volume rendering captured offscreen: the scene depth comes from the camera's own target.
+    if(TARGET visutwin-viz-c)
+        add_executable(visutwin-viz-capi-gpu-tests vizCapiGpuTests.c)
+        set_target_properties(visutwin-viz-capi-gpu-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        target_link_libraries(visutwin-viz-capi-gpu-tests PRIVATE visutwin-viz-c)
+        add_test(NAME viz-capi-gpu COMMAND visutwin-viz-capi-gpu-tests)
+        set_tests_properties(viz-capi-gpu PROPERTIES LABELS gpu)
+    endif()
 endif()
