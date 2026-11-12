@@ -16,6 +16,7 @@
 #include "framework/script/scriptRegistry.h"
 
 #include "isosurface.h"
+#include "streamlines.h"
 #include "volumeRender.h"
 #include "../data/transferFunctionPresets.h"
 
@@ -178,6 +179,76 @@ namespace vis
         }
     }
 
+    namespace
+    {
+        void registerStreamlines(PropertyRegistry& registry)
+        {
+            auto type = registry.registerType<Streamlines>("streamlines",
+                "Streamlines of a vector field: from seeds spread through a box (or given), the lines a "
+                "massless particle follows, drawn as tubes coloured by the field's speed. Drawn by the "
+                "entity's render component (added when it has none); a script on its script component, "
+                "removed as the isosurface is. The field is set from C++ (Streamlines::setField) or "
+                "uploaded through the C API.",
+                [](Entity& entity) { return scriptOf<Streamlines>(entity); });
+            type.component(addScript<Streamlines>, removeScript<Streamlines>);
+            std::vector<EnumOption> transfer;
+            const auto names = presets::names();
+            for (size_t i = 0; i < names.size(); ++i) {
+                transfer.push_back({static_cast<int>(i), names[i]});
+            }
+            type.property("enabled", [](const Streamlines& s) { return s.enabled(); },
+                    [](Streamlines& s, const bool value) { s.setEnabled(value); })
+                .property("seedCount", &Streamlines::seedCount, &Streamlines::setSeedCount)
+                    .range(1.0f, 4096.0f, 1.0f)
+                    .describe("Seeds spread evenly through the seed box (ignored while seeds are given).")
+                .property("seedMin", &Streamlines::seedMin, &Streamlines::setSeedMin)
+                    .describe("The seed box's low corner, as fractions (0 to 1) of the field's box.")
+                .property("seedMax", &Streamlines::seedMax, &Streamlines::setSeedMax)
+                    .describe("Its high corner; equal to seedMin on an axis, the seeds lie in a plane.")
+                .property("direction", &Streamlines::direction, &Streamlines::setDirection)
+                    .options({{static_cast<int>(Streamlines::Direction::Forward), "forward"},
+                        {static_cast<int>(Streamlines::Direction::Backward), "backward"},
+                        {static_cast<int>(Streamlines::Direction::Both), "both"}})
+                    .describe("Traced along the flow, against it, or both ways from each seed.")
+                .property("stepSize", &Streamlines::stepSize, &Streamlines::setStepSize)
+                    .range(0.0005f, 0.05f, 0.0005f)
+                    .describe("One step's length, as a fraction of the field's longest side.")
+                .property("maxSteps", &Streamlines::maxSteps, &Streamlines::setMaxSteps)
+                    .range(10.0f, 10000.0f, 10.0f)
+                    .describe("Steps each way, at most; a line also ends where it leaves the box or "
+                              "the field vanishes.")
+                .property("radius", &Streamlines::radius, &Streamlines::setRadius)
+                    .range(0.0f, 0.05f, 0.0005f)
+                    .describe("The tubes' radius, as a fraction of the field's longest side.")
+                .property("colorBy", &Streamlines::colorBy, &Streamlines::setColorBy)
+                    .options({{static_cast<int>(Streamlines::ColorBy::Speed), "speed"},
+                        {static_cast<int>(Streamlines::ColorBy::Solid), "solid"}})
+                    .describe("Speed through the transfer function, or one colour.")
+                .property("transferFunction", [](const Streamlines& s) { return PresetIndex(s.transferFunction()); },
+                    [](Streamlines& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transfer)
+                    .describe("The colours speeds map to, over the speed window.")
+                .property("color", &Streamlines::color, &Streamlines::setColor)
+                    .describe("Every line's colour when colorBy is solid (sRGB).")
+                .property("autoRange", &Streamlines::autoRange, &Streamlines::setAutoRange)
+                    .describe("The speed window is the traced lines' range; off, speedMin and speedMax hold.")
+                .property("speedMin", &Streamlines::speedMin, &Streamlines::setSpeedMin)
+                    .describe("The speed mapped to the transfer function's start (sets autoRange off).")
+                .property("speedMax", &Streamlines::speedMax, &Streamlines::setSpeedMax)
+                    .describe("The speed mapped to its end (sets autoRange off).")
+                .property("gloss", &Streamlines::gloss, &Streamlines::setGloss)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("lineCount", &Streamlines::lineCount)
+                    .describe("Lines traced (seeds outside the box, or where the field vanishes, give none).")
+                .property("vertexCount", &Streamlines::vertexCount)
+                    .describe("Points along all the lines.")
+                .property("lineSpeedMin", &Streamlines::lineSpeedMin)
+                    .describe("The lowest speed along the lines.")
+                .property("lineSpeedMax", &Streamlines::lineSpeedMax)
+                    .describe("The highest speed along the lines.");
+        }
+    }
+
     void registerVizTypes()
     {
         static std::once_flag once;
@@ -188,6 +259,9 @@ namespace vis
             }
             if (!registry.type("volumeRender")) {
                 registerVolumeRender(registry);
+            }
+            if (!registry.type("streamlines")) {
+                registerStreamlines(registry);
             }
         });
     }

@@ -30,6 +30,7 @@
 #include "framework/entityId.h"
 
 #include "viz/components/isosurface.h"
+#include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
 #include "viz/components/vizTypes.h"
 #include "viz/io/volumeFiles.h"
@@ -45,6 +46,7 @@ namespace
     struct EngineVolumes
     {
         std::unordered_map<vtv_volume, std::shared_ptr<vis::Volume3D>> volumes;
+        std::unordered_map<vtv_vector_field, std::shared_ptr<vis::VectorField3D>> fields;
     };
 
     // Per engine handle; an entry goes when its engine is destroyed (onEngineDestroyed). Only
@@ -52,7 +54,7 @@ namespace
     // entries, but the map itself is shared, so it is guarded.
     std::mutex enginesMutex;
     std::unordered_map<vt_engine*, EngineVolumes> engines;
-    // Volume ids, unique in the process and never reused.
+    // Volume and vector field ids, unique in the process (across both kinds) and never reused.
     std::atomic<vtv_volume> nextVolume{1};
 
     vt_status fail(const vt_status status, const std::string& message)
@@ -109,6 +111,24 @@ namespace
         return VT_OK;
     }
 
+    // A box from a desc's corners: the unit box when both are zero, a status when it is empty.
+    vt_status domainFrom(const vt_vec3& lo, const vt_vec3& hi, vis::Domain3D& out, const char* what)
+    {
+        vis::Domain3D domain{{lo.x, lo.y, lo.z}, {hi.x, hi.y, hi.z}};
+        if (domain.min == vis::Vec3f{0.0f, 0.0f, 0.0f} && domain.max == vis::Vec3f{0.0f, 0.0f, 0.0f}) {
+            domain = {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!std::isfinite(domain.min[axis]) || !std::isfinite(domain.max[axis]) ||
+                !(domain.max[axis] > domain.min[axis])) {
+                return fail(VT_ERROR_INVALID_ARGUMENT,
+                    std::string("the ") + what + "'s domain_max must be above domain_min on every axis");
+            }
+        }
+        out = domain;
+        return VT_OK;
+    }
+
     // A volume from a desc, or a status (with the reason in vt_last_error).
     vt_status volumeFrom(const vtv_volume_desc* desc, vis::Volume3D& out)
     {
@@ -137,17 +157,9 @@ namespace
                 " samples, the dims need " + std::to_string(count));
         }
 
-        vis::Domain3D domain{{desc->domain_min.x, desc->domain_min.y, desc->domain_min.z},
-            {desc->domain_max.x, desc->domain_max.y, desc->domain_max.z}};
-        const bool unset = domain.min == vis::Vec3f{0.0f, 0.0f, 0.0f} && domain.max == vis::Vec3f{0.0f, 0.0f, 0.0f};
-        if (unset) {
-            domain = {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
-        }
-        for (int axis = 0; axis < 3; ++axis) {
-            if (!std::isfinite(domain.min[axis]) || !std::isfinite(domain.max[axis]) ||
-                !(domain.max[axis] > domain.min[axis])) {
-                return fail(VT_ERROR_INVALID_ARGUMENT, "the volume's domain_max must be above domain_min on every axis");
-            }
+        vis::Domain3D domain;
+        if (const vt_status status = domainFrom(desc->domain_min, desc->domain_max, domain, "volume"); status != VT_OK) {
+            return status;
         }
 
         out.dims = {desc->dims[0], desc->dims[1], desc->dims[2]};
@@ -159,6 +171,68 @@ namespace
         out.data.assign(desc->data, desc->data + count);
         out.touch();
         return VT_OK;
+    }
+
+    // A vector field from a desc, or a status (with the reason in vt_last_error).
+    vt_status fieldFrom(const vtv_vector_field_desc* desc, vis::VectorField3D& out)
+    {
+        if (!desc) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no vector field desc");
+        }
+        if (desc->size < sizeof(vtv_vector_field_desc)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_vector_field_desc.size is " + std::to_string(desc->size) +
+                ", less than this library's " + std::to_string(sizeof(vtv_vector_field_desc)));
+        }
+        uint64_t count = 1;
+        for (int axis = 0; axis < 3; ++axis) {
+            if (desc->dims[axis] < 1) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "vector field dims must each be at least 1");
+            }
+            count *= static_cast<uint64_t>(desc->dims[axis]);
+            if (count > std::numeric_limits<size_t>::max() / (3 * sizeof(float))) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "vector field dims too large");
+            }
+        }
+        if (!desc->data) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no vector field data");
+        }
+        if (desc->count != 3 * count) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vector field data holds " + std::to_string(desc->count) +
+                " floats, the dims need " + std::to_string(3 * count) + " (three per sample)");
+        }
+        vis::Domain3D domain;
+        if (const vt_status status = domainFrom(desc->domain_min, desc->domain_max, domain, "vector field");
+            status != VT_OK) {
+            return status;
+        }
+        out.dims = {desc->dims[0], desc->dims[1], desc->dims[2]};
+        out.domain = domain;
+        out.values.resize(static_cast<size_t>(count));
+        for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
+            out.values[i] = {desc->data[3 * i], desc->data[3 * i + 1], desc->data[3 * i + 2]};
+        }
+        out.touch();
+        return VT_OK;
+    }
+
+    // The entity of an engine by id, or a status.
+    vt_status entityOf(vt_engine* engine, const vt_entity entity, Entity*& out)
+    {
+        Engine* native = nullptr;
+        if (const vt_status status = nativeEngine(engine, native); status != VT_OK) {
+            return status;
+        }
+        out = native->entityById(EntityId{entity});
+        if (!out) {
+            return fail(VT_ERROR_NOT_FOUND, "no entity " + std::to_string(entity) + " in this engine");
+        }
+        return VT_OK;
+    }
+
+    vis::Streamlines* streamlinesOf(Entity& entity)
+    {
+        auto* scripts = entity.script();
+        return scripts ? dynamic_cast<vis::Streamlines*>(scripts->get(vis::Streamlines::scriptName())) : nullptr;
     }
 
     vis::Isosurface* isosurfaceOf(Entity& entity)
@@ -387,6 +461,130 @@ vt_status vtv_volume_get_info(vt_engine* engine, const vtv_volume volume, vtv_vo
         out->value_min = lo;
         out->value_max = hi;
         out->missing_count = missing;
+        return VT_OK;
+    });
+}
+
+// ---- Vector fields and streamlines ------------------------------------------------------------
+
+vt_status vtv_vector_field_create(vt_engine* engine, const vtv_vector_field_desc* desc, vtv_vector_field* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        auto field = std::make_shared<vis::VectorField3D>();
+        if (const vt_status status = fieldFrom(desc, *field); status != VT_OK) {
+            return status;
+        }
+        const vtv_vector_field id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->fields.emplace(id, std::move(field));
+        *out = id;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field field, const vtv_vector_field_desc* desc)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        std::shared_ptr<vis::VectorField3D> target;
+        {
+            const std::lock_guard lock(enginesMutex);
+            if (const auto it = volumes->fields.find(field); it != volumes->fields.end()) {
+                target = it->second;
+            }
+        }
+        if (!target) {
+            return fail(VT_ERROR_NOT_FOUND, "no vector field " + std::to_string(field) + " in this engine");
+        }
+        // Decoded aside first, so a refused desc leaves the field as it was; then in place, with a
+        // new version, so the streamlines holding it retrace.
+        vis::VectorField3D replacement;
+        if (const vt_status status = fieldFrom(desc, replacement); status != VT_OK) {
+            return status;
+        }
+        *target = std::move(replacement);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_vector_field_release(vt_engine* engine, const vtv_vector_field field)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->fields.erase(field) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no vector field " + std::to_string(field) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_streamlines_set_field(vt_engine* engine, const vt_entity entity, const vtv_vector_field field)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        vis::Streamlines* lines = streamlinesOf(*e);
+        if (!lines) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) +
+                " has no streamlines (vt_component_add(engine, entity, \"streamlines\"))");
+        }
+        std::shared_ptr<vis::VectorField3D> source;
+        if (field != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->fields.find(field);
+            if (it == volumes->fields.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no vector field " + std::to_string(field) + " in this engine");
+            }
+            source = it->second;
+        }
+        lines->setField(std::move(source));
+        return VT_OK;
+    });
+}
+
+vt_status vtv_streamlines_set_seeds(vt_engine* engine, const vt_entity entity, const vt_vec3* seeds, const size_t count)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        vis::Streamlines* lines = streamlinesOf(*e);
+        if (!lines) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines");
+        }
+        if (count > 0 && !seeds) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no seeds");
+        }
+        std::vector<vis::Vec3f> points;
+        points.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(seeds[i].x) || !std::isfinite(seeds[i].y) || !std::isfinite(seeds[i].z)) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "seed " + std::to_string(i) + " is not a finite point");
+            }
+            points.push_back({seeds[i].x, seeds[i].y, seeds[i].z});
+        }
+        lines->setSeeds(std::move(points));
         return VT_OK;
     });
 }

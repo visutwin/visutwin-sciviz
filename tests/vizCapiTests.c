@@ -87,6 +87,52 @@ static int isSphere(vt_engine* engine, const vt_entity e, const float r)
            fabsf(h.y - r) < 0.02f && fabsf(h.z - r) < 0.02f;
 }
 
+/* The rotation (-y, x, 0) * scale on an N^3 grid over [-1, 1]^3, three floats per sample, x
+ * fastest; its streamlines are circles about the z axis, the speed scale times their radius.
+ * Samples with x above `nanBeyond` hold NaN (no data). */
+static void rotation(float* data, const float scale, const float nanBeyond)
+{
+    int x, y, z;
+    for (z = 0; z < N; ++z) {
+        for (y = 0; y < N; ++y) {
+            for (x = 0; x < N; ++x) {
+                const float px = -1.0f + 2.0f * x / (N - 1), py = -1.0f + 2.0f * y / (N - 1);
+                float* v = data + 3 * ((size_t)(z * N + y) * N + x);
+                v[0] = px > nanBeyond ? NAN : -scale * py;
+                v[1] = px > nanBeyond ? NAN : scale * px;
+                v[2] = 0.0f;
+            }
+        }
+    }
+}
+
+static vtv_vector_field_desc fieldDesc(const float* data)
+{
+    vtv_vector_field_desc desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.dims[0] = desc.dims[1] = desc.dims[2] = N;
+    desc.data = data;
+    desc.count = (size_t)3 * N * N * N;
+    desc.domain_min.x = desc.domain_min.y = desc.domain_min.z = -1.0f;
+    desc.domain_max.x = desc.domain_max.y = desc.domain_max.z = 1.0f;
+    return desc;
+}
+
+static int intProperty(vt_engine* engine, const vt_entity e, const char* name)
+{
+    int32_t value = -1;
+    vt_get_int(engine, e, property(name), &value);
+    return value;
+}
+
+static float floatProperty(vt_engine* engine, const vt_entity e, const char* name)
+{
+    float value = -1.0f;
+    vt_get_float(engine, e, property(name), &value);
+    return value;
+}
+
 static int triangles(vt_engine* engine, const vt_entity e)
 {
     int32_t count = -1;
@@ -282,6 +328,81 @@ int main(void)
         remove(path);
         remove("viz-capi-test.xyz");
         remove("viz-capi-bad.nrrd");
+    }
+
+    printf("\nvector fields and streamlines\n");
+    {
+        float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);
+        vt_entity lines = 0;
+        vtv_vector_field swirl = 0, gappy = 0, unused = 0;
+        vtv_vector_field_desc fdesc;
+        const vt_vec3 seed = {0.5f, 0.0f, 0.0f};
+        vt_vec3 c, h;
+        int all = 0;
+
+        rotation(vectors, 1.0f, 2.0f);
+        fdesc = fieldDesc(vectors);
+        check(vt_type_find("streamlines", &type) == VT_OK, "canvas's schema lists streamlines");
+        check(vtv_vector_field_create(engine, &fdesc, &swirl) == VT_OK && swirl != 0, "a rotation field is uploaded");
+        check(vt_entity_create(engine, 0, "Lines", &lines) == VT_OK &&
+            vt_component_add(engine, lines, "streamlines") == VT_OK &&
+            vtv_streamlines_set_field(engine, lines, swirl) == VT_OK, "an entity's streamlines trace through it");
+        check(vtv_streamlines_set_seeds(engine, lines, &seed, 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, lines, "streamlines.lineCount") == 1 &&
+            intProperty(engine, lines, "streamlines.vertexCount") > 300, "one given seed traces one line");
+        check(vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(c.x) < 0.02f && fabsf(c.y) < 0.02f &&
+            fabsf(h.x - 0.5f) < 0.02f && fabsf(h.y - 0.5f) < 0.02f && h.z < 0.02f,
+            "it is the circle of radius 0.5 about the z axis, drawn as a thin tube");
+        check(fabsf(floatProperty(engine, lines, "streamlines.lineSpeedMin") - 0.5f) < 0.01f &&
+            fabsf(floatProperty(engine, lines, "streamlines.lineSpeedMax") - 0.5f) < 0.01f,
+            "along it the speed is the radius");
+
+        rotation(vectors, 2.0f, 2.0f);
+        check(vtv_vector_field_update(engine, swirl, &fdesc) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            fabsf(floatProperty(engine, lines, "streamlines.lineSpeedMax") - 1.0f) < 0.02f,
+            "vtv_vector_field_update retraces: twice the speed");
+        check(vt_set_float(engine, lines, property("streamlines.radius"), 0.02f) == VT_OK &&
+            vt_set_text(engine, lines, property("streamlines.colorBy"), "solid") == VT_OK &&
+            vt_set_text(engine, lines, property("streamlines.transferFunction"), "plasma") == VT_OK &&
+            vt_update(engine, dt) == VT_OK && vt_entity_bounds(engine, lines, &c, &h) == VT_OK &&
+            fabsf(h.z - 0.04f) < 0.01f, "the look is set by property: the radius widens the tube");
+
+        check(vtv_streamlines_set_seeds(engine, lines, NULL, 0) == VT_OK &&
+            vt_set_int(engine, lines, property("streamlines.seedCount"), 50) == VT_OK && vt_update(engine, dt) == VT_OK,
+            "with no seeds given, seedCount seeds the box");
+        all = intProperty(engine, lines, "streamlines.lineCount");
+        check(all >= 45 && all <= 50, "one line per seed, but for seeds where the field vanishes");
+        check(vt_set_vec3(engine, lines, property("streamlines.seedMin"), (vt_vec3){0.5f, 0.5f, 0.5f}) == VT_OK &&
+            vt_set_vec3(engine, lines, property("streamlines.seedMax"), (vt_vec3){1.0f, 1.0f, 0.5f}) == VT_OK &&
+            vt_update(engine, dt) == VT_OK && vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(c.z) < 0.03f &&
+            h.z < 0.05f, "a seed box flat in z seeds the plane z = 0, and the lines stay in it");
+
+        rotation(vectors, 1.0f, 0.0f);
+        check(vtv_vector_field_create(engine, &fdesc, &gappy) == VT_OK && vtv_streamlines_set_field(engine, lines, gappy) == VT_OK &&
+            vtv_streamlines_set_seeds(engine, lines, &seed, 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, lines, "streamlines.lineCount") == 0, "a seed where the field holds no number traces nothing");
+        {
+            const vt_vec3 west = {-0.5f, 0.0f, 0.0f};
+            check(vtv_streamlines_set_seeds(engine, lines, &west, 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, lines, "streamlines.lineCount") == 1 && vt_entity_bounds(engine, lines, &c, &h) == VT_OK &&
+                c.x + h.x < 0.1f, "a line stops where the data does: it never crosses into x > 0");
+        }
+
+        check(vtv_vector_field_release(engine, gappy) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, lines, "streamlines.lineCount") == 1, "a released field still traces while in use");
+        fdesc.count -= 1;
+        check(vtv_vector_field_create(engine, &fdesc, &unused) == VT_ERROR_INVALID_ARGUMENT,
+            "a desc whose count is not three per sample is refused");
+        fdesc.count += 1;
+        check(vtv_vector_field_update(engine, gappy, &fdesc) == VT_ERROR_NOT_FOUND, "a released field is gone");
+        check(vtv_streamlines_set_field(engine, plain, swirl) == VT_ERROR_NO_TARGET &&
+            vtv_streamlines_set_seeds(engine, plain, &seed, 1) == VT_ERROR_NO_TARGET, "an entity without streamlines is told so");
+        check(vtv_streamlines_set_seeds(engine, lines, NULL, 3) == VT_ERROR_INVALID_ARGUMENT, "seeds without points are refused");
+        check(vtv_streamlines_set_field(engine, lines, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, lines, "streamlines.lineCount") == 0, "no field draws nothing");
+        check(vt_component_remove(engine, lines, "streamlines") == VT_OK, "streamlines are removed by name");
+        check(vtv_vector_field_release(engine, swirl) == VT_OK, "and the field released");
+        free(vectors);
     }
 
     printf("\nengines\n");

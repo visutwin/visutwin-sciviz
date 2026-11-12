@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -31,7 +32,20 @@ namespace vis
         Vec3i dims{0, 0, 0};
         Domain3D domain{};
         std::vector<Vec3f> values{};
+        /// Identifies the contents for caches (traced lines, a GPU texture). touch() stamps a value
+        /// no field in the process has had, so a cache keyed on it never mistakes one field for
+        /// another; 0 means "never stamped". Call touch() after changing dims, domain or values.
         uint64_t version = 0;
+
+        /// A version no vector field in the process has had yet.
+        [[nodiscard]] static uint64_t nextVersion()
+        {
+            static std::atomic<uint64_t> counter{0};
+            return counter.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+
+        /// Marks the contents as changed.
+        void touch() { version = nextVersion(); }
 
         // ── validation ──────────────────────────────────────────────────
 
@@ -54,7 +68,7 @@ namespace vis
             const auto h = static_cast<size_t>(std::max(0, dims[1]));
             const auto d = static_cast<size_t>(std::max(0, dims[2]));
             values.assign(w * h * d, Vec3f{0.0f, 0.0f, 0.0f});
-            ++version;
+            touch();
         }
 
         // ── bounds / indexing ───────────────────────────────────────────

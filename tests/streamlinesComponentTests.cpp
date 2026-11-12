@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 12.11.2026
+//
+// The streamlines component on a real engine with canvas's null graphics device, reached by name
+// through the property table as the C API and Julia reach it. What it must and must not redo:
+// a change to the field, the seeds or the tracing retraces; the radius and colouring rebuild the
+// tubes from the lines already traced; gloss and a frame with nothing changed cost neither.
+//
+// The field is the rotation (-y, x, 0) over [-1, 1]^3: every streamline is a circle about the z
+// axis, at speed equal to its radius, and the tubes' vertex colours show the speed's mapping.
+
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <variant>
+
+#include "framework/appOptions.h"
+#include "framework/components/componentSystem.h"
+#include "framework/components/render/renderComponent.h"
+#include "framework/components/render/renderComponentSystem.h"
+#include "framework/components/script/scriptComponent.h"
+#include "framework/components/script/scriptComponentSystem.h"
+#include "framework/engine.h"
+#include "framework/entity.h"
+#include "framework/properties/propertyTable.h"
+#include "platform/graphics/null/nullGraphicsDevice.h"
+#include "scene/mesh.h"
+#include "scene/meshInstance.h"
+
+#include "support/check.h"
+#include "viz/components/streamlines.h"
+#include "viz/components/vizTypes.h"
+
+using namespace visutwin::canvas;
+using namespace vis;
+using namespace vis::test;
+
+namespace
+{
+    constexpr float frame = 1.0f / 60.0f;
+
+    std::shared_ptr<Engine> makeEngine()
+    {
+        auto engine = std::make_shared<Engine>(nullptr);
+        AppOptions options;
+        options.graphicsDevice = std::make_shared<NullGraphicsDevice>(64, 64);
+        options.registerComponentSystem<RenderComponentSystem>();
+        options.registerComponentSystem<ScriptComponentSystem>();
+        engine->init(options);
+        return engine;
+    }
+
+    Entity* addEntity(Engine& engine, const std::string& name)
+    {
+        auto* e = new Entity();
+        e->setEngine(&engine);
+        e->setName(name);
+        engine.root()->addChild(std::unique_ptr<GraphNode>(e));
+        return e;
+    }
+
+    std::shared_ptr<VectorField3D> rotationField(const float scale = 1.0f)
+    {
+        auto f = std::make_shared<VectorField3D>();
+        f->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        f->resize({21, 21, 21});
+        for (int z = 0; z < 21; ++z) {
+            for (int y = 0; y < 21; ++y) {
+                for (int x = 0; x < 21; ++x) {
+                    const float px = -1.0f + x / 10.0f, py = -1.0f + y / 10.0f;
+                    f->at(x, y, z) = {-scale * py, scale * px, 0.0f};
+                }
+            }
+        }
+        f->touch();
+        return f;
+    }
+
+    bool write(Entity& e, const std::string& name, const PropertyValue& value)
+    {
+        return PropertyRegistry::instance().set(e, name, value) == PropertyStatus::Ok;
+    }
+
+    const Mesh* drawnMesh(Entity& e)
+    {
+        auto* render = e.findComponent<RenderComponent>();
+        return render && render->meshInstances().size() == 1 ? render->meshInstances()[0]->mesh() : nullptr;
+    }
+}
+
+int main()
+{
+    std::cout << std::unitbuf;
+    auto& registry = PropertyRegistry::instance();
+
+    std::cout << "the type\n";
+    registerVizTypes();
+    const TypeDesc* type = registry.type("streamlines");
+    if (!check(type != nullptr && type->isComponent(), "registerVizTypes adds the \"streamlines\" component type")) {
+        return finish("streamlines-component");
+    }
+    check(type->property("seedCount") && type->property("radius") && type->property("transferFunction") &&
+              type->property("lineCount") && type->property("lineCount")->readOnly(),
+        "with its properties, the counts read-only");
+
+    auto engine = makeEngine();
+    engine->start();
+
+    std::cout << "\ntracing\n";
+    Entity* e = addEntity(*engine, "Lines");
+    check(type->addTo(*e), "the table's addTo gives the entity streamlines");
+    auto* lines = dynamic_cast<Streamlines*>(e->script() ? e->script()->get("streamlines") : nullptr);
+    if (!check(lines != nullptr, "a script on its script component")) {
+        engine->destroy();
+        return finish("streamlines-component");
+    }
+    engine->update(frame);
+    check(lines->lineCount() == 0 && lines->traceCount() == 0, "with no field it traces nothing");
+
+    auto field = rotationField();
+    lines->setField(field);
+    lines->setSeeds({{0.25f, 0.0f, 0.0f}, {0.75f, 0.0f, 0.3f}});
+    engine->update(frame);
+    check(lines->lineCount() == 2 && lines->traceCount() == 1, "two seeds, two lines, one trace");
+    bool circles = true;
+    for (const auto& line : lines->lines().lines) {
+        const float r = line.seedIndex == 0 ? 0.25f : 0.75f;
+        for (const auto& v : line.vertices) {
+            const float radius = std::sqrt(v.position[0] * v.position[0] + v.position[1] * v.position[1]);
+            circles = circles && near(radius, r, 0.01f) && near(v.speed, r, 0.01f);
+        }
+    }
+    check(circles, "each a circle about the z axis, at the seed's radius, its speed the radius");
+    check(near(lines->lineSpeedMin(), 0.25f, 0.01f) && near(lines->lineSpeedMax(), 0.75f, 0.01f),
+        "the speed range spans both");
+    check(drawnMesh(*e) != nullptr && lines->ownsRenderComponent(), "drawn as tubes through a render component it added");
+
+    std::cout << "\nwhat costs what\n";
+    engine->update(frame);
+    check(lines->traceCount() == 1 && lines->buildCount() == 1, "a frame with nothing changed costs nothing");
+    check(write(*e, "streamlines.gloss", 0.9f), "gloss is set by name");
+    engine->update(frame);
+    check(lines->traceCount() == 1 && lines->buildCount() == 1, "and changes the material alone");
+    check(write(*e, "streamlines.radius", 0.01f) && write(*e, "streamlines.colorBy", static_cast<int>(Streamlines::ColorBy::Solid)),
+        "radius and colorBy are set by name (an enum by its value)");
+    engine->update(frame);
+    check(lines->traceCount() == 1 && lines->buildCount() == 2, "and rebuild the tubes without retracing");
+    check(write(*e, "streamlines.stepSize", 0.002f), "stepSize is set by name");
+    engine->update(frame);
+    check(lines->traceCount() == 2, "and retraces");
+    field->touch();
+    engine->update(frame);
+    check(lines->traceCount() == 3, "as does a field touched in place");
+
+    std::cout << "\nthe speed window\n";
+    check(lines->autoRange() && near(lines->speedMax(), 0.75f, 0.01f), "by default it follows the lines");
+    check(write(*e, "streamlines.speedMax", 2.0f) && !lines->autoRange() && near(lines->speedMin(), 0.25f, 0.01f),
+        "setting one end turns that off, keeping the other where it was");
+
+    std::cout << "\nseeding\n";
+    lines->setSeeds({});
+    check(write(*e, "streamlines.seedCount", 30), "seedCount is set by name");
+    engine->update(frame);
+    check(lines->lineCount() >= 28 && lines->lineCount() <= 30, "with no seeds given it seeds the box");
+    check(write(*e, "streamlines.direction", static_cast<int>(Streamlines::Direction::Forward)) &&
+              write(*e, "streamlines.maxSteps", 20),
+        "direction and maxSteps are set by name");
+    engine->update(frame);
+    bool short_ = true;
+    for (const auto& line : lines->lines().lines) {
+        short_ = short_ && line.vertices.size() <= 21;
+    }
+    check(short_, "forward only, at most maxSteps + 1 points a line");
+
+    std::cout << "\nremoved\n";
+    check(type->removeFrom(*e) && !e->script() && !e->findComponent<RenderComponent>(),
+        "removing it removes its script component and the render component it added");
+
+    engine->destroy();
+    return finish("streamlines-component");
+}

@@ -49,13 +49,13 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 3
+#define VTV_API_VERSION_MINOR 4
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
 
-/** Registers viz's component types with the shared property table: "isosurface" and
- *  "volumeRender" (direct volume rendering). Call it once
+/** Registers viz's component types with the shared property table: "isosurface",
+ *  "volumeRender" (direct volume rendering) and (0.4) "streamlines". Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -114,6 +114,48 @@ VTV_API vt_status vtv_isosurface_set_volume(vt_engine* engine, vt_entity entity,
 /** (0.2) The volume every viz component of the entity that draws one extracts or renders from:
  *  its isosurface, its volumeRender, or both; 0 for none. VT_ERROR_NO_TARGET when it has neither. */
 VTV_API vt_status vtv_entity_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
+
+/* ---- Vector fields and streamlines (0.4) -------------------------------------------------- */
+
+/* A vector field is a 3D grid of (x, y, z) vectors, named by an id unique in the process among
+ * volumes and fields alike; it lives as a volume does: until vtv_vector_field_release and, after
+ * that, for as long as a streamlines component still traces through it. */
+typedef uint64_t vtv_vector_field;
+
+typedef struct vtv_vector_field_desc
+{
+    uint32_t size;          /* sizeof(vtv_vector_field_desc) */
+    int32_t dims[3];        /* samples along x, y and z; each at least 1 */
+    const float* data;      /* 3 * dims[0] * dims[1] * dims[2] floats: each sample's x, y and z
+                               together, the samples x fastest, then y, then z: a Julia array of
+                               size (3, nx, ny, nz) as it is, a C array indexed [z][y][x][3].
+                               A component that is not a finite number stops a line there. */
+    size_t count;           /* how many floats `data` holds: 3 times the product of dims */
+    vt_vec3 domain_min;     /* the world box from the first sample to the last, as for a volume */
+    vt_vec3 domain_max;
+} vtv_vector_field_desc;
+
+/** A vector field from an array (copied during the call). */
+VTV_API vt_status vtv_vector_field_create(vt_engine* engine, const vtv_vector_field_desc* desc,
+    vtv_vector_field* out);
+
+/** Replaces a field's vectors, and its dims and box if they changed: every streamlines
+ *  component tracing through it retraces at its next update. */
+VTV_API vt_status vtv_vector_field_update(vt_engine* engine, vtv_vector_field field,
+    const vtv_vector_field_desc* desc);
+
+/** Gives up the caller's reference; streamlines still tracing through it keep it alive. */
+VTV_API vt_status vtv_vector_field_release(vt_engine* engine, vtv_vector_field field);
+
+/** The field an entity's streamlines (vt_component_add(..., "streamlines")) trace through; 0 for
+ *  none, which draws nothing. VT_ERROR_NO_TARGET when the entity has no streamlines. Seeding,
+ *  tracing and look are its properties ("streamlines.seedCount", "streamlines.radius", ...). */
+VTV_API vt_status vtv_streamlines_set_field(vt_engine* engine, vt_entity entity, vtv_vector_field field);
+
+/** Seeds for an entity's streamlines, in the field's own coordinates (copied), used instead of the
+ *  seed box; a count of 0 goes back to the box. */
+VTV_API vt_status vtv_streamlines_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds,
+    size_t count);
 
 #ifdef __cplusplus
 }
