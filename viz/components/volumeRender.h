@@ -17,9 +17,25 @@
 //   value -> s = (value - windowMin) / (windowMax - windowMin), clamped to [0, 1]
 //   colour  = transferFunction(s) * brightness
 //   opacity = density * max(0, s - threshold) / (1 - threshold), per unit of distance
+//             (opacityFrom ramp), or density * transferFunction(s).alpha (opacityFrom
+//             transferFunction)
 //
-// The window is the volume's value range unless autoWindow is off. Missing samples
-// (Volume3D::missing) are uploaded as their stored value, usually 0.
+// The window is the volume's value range unless autoWindow is off. The transfer function is a
+// preset, or stops given by hand (setTransferStops): across the window, or at data values, in
+// which case the window is the stops' own span and the colours stay on their values whatever
+// volume is shown.
+//
+// What a ray does with its samples is the mode: composite (the above, front to back) or maximum
+// (the largest value it meets, through the transfer function). Composited samples can be lit by
+// the field's gradient (lighting: a headlight, from where the eye is), and an isosurface can be
+// drawn inside the march (isosurface, isovalue, isoColor), so a surface and the haze around it
+// come from one pass and hide each other correctly. The shader is put together for what is asked
+// for (rendering/volumeShaderComposer.h), and made over when that changes.
+//
+// Missing samples (Volume3D::missing) are transparent: a ray skips every sample that touches
+// one, so the volume ends half a voxel short of a gap, as an isosurface does. They are uploaded
+// as a value far below any real one (kMissingValue) for the shader to tell; data really below
+// -1e30 would be taken for missing.
 //
 #pragma once
 
@@ -27,12 +43,15 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "core/math/color.h"
 #include "core/math/vector3.h"
 
 #include "framework/entityId.h"
 #include "framework/script/script.h"
 
+#include "../data/transferFunction.h"
 #include "../volume.h"
 
 namespace visutwin::canvas
@@ -44,12 +63,37 @@ namespace visutwin::canvas
 namespace vis
 {
     struct VolumeTexture3D;
+    struct ComposedVolumeShader;
     class VolumeRenderMaterial;
+    class VolumeShaderComponent;
+    class VolumeShadingComponent;
+    class VolumeIsosurfaceComponent;
 
     class VolumeRender : public visutwin::canvas::Script
     {
     public:
         SCRIPT_NAME("volumeRender")
+
+        /// What a missing sample is uploaded as.
+        static constexpr float kMissingValue = -3.0e38f;
+
+        enum class Mode
+        {
+            Composite = 0,  ///< Samples composited front to back (direct volume rendering).
+            Maximum = 1     ///< The largest value along the ray (maximum intensity projection).
+        };
+
+        enum class OpacityFrom
+        {
+            Ramp = 0,               ///< A ramp over the window above `threshold`.
+            TransferFunction = 1    ///< The transfer function's own alpha.
+        };
+
+        enum class StopSpace
+        {
+            Window = 0,     ///< Positions are fractions (0 to 1) of the value window.
+            Values = 1      ///< Positions are data values; the window is the stops' span.
+        };
 
         VolumeRender();
         ~VolumeRender() override;
@@ -61,11 +105,52 @@ namespace vis
         [[nodiscard]] int transferFunction() const { return _transferFunction; }
         void setTransferFunction(int index);
 
+        /// A transfer function given by hand, used in place of the preset: colour (and alpha, for
+        /// opacityFrom TransferFunction) at each position, linear between them, the first and
+        /// last held beyond. Positions that are not finite are dropped; no stops, or choosing a
+        /// preset (setTransferFunction), goes back to the preset.
+        void setTransferStops(std::vector<TFStop> stops, StopSpace space = StopSpace::Window);
+        [[nodiscard]] const std::vector<TFStop>& transferStops() const { return _stops; }
+        [[nodiscard]] StopSpace transferStopSpace() const { return _stopSpace; }
+
+        /// Where a sample's opacity comes from.
+        [[nodiscard]] OpacityFrom opacityFrom() const { return _opacityFrom; }
+        void setOpacityFrom(OpacityFrom value) { _opacityFrom = value; }
+
+        /// What a ray does with its samples. Maximum draws neither lighting nor the isosurface.
+        [[nodiscard]] Mode mode() const;
+        void setMode(Mode value);
+
+        /// Composited samples shaded by the field's gradient, lit from where the eye is.
+        [[nodiscard]] bool lighting() const { return _lighting; }
+        void setLighting(bool value) { _lighting = value; }
+        /// The light's numbers, for lit samples and the isosurface alike: the part of a colour
+        /// that shows whatever a surface faces, the highlight's strength, and how tight it is.
+        [[nodiscard]] float ambient() const { return _ambient; }
+        void setAmbient(float value);
+        [[nodiscard]] float specular() const { return _specular; }
+        void setSpecular(float value);
+        [[nodiscard]] float shininess() const { return _shininess; }
+        void setShininess(float value);
+
+        /// An isosurface drawn inside the march, where the volume crosses `isovalue` (a data
+        /// value), in isoColor (its alpha the surface's opacity), shaded as lit samples are.
+        [[nodiscard]] bool isosurface() const { return _isosurface; }
+        void setIsosurface(bool value) { _isosurface = value; }
+        [[nodiscard]] float isovalue() const { return _isovalue; }
+        void setIsovalue(float value) { _isovalue = value; }
+        [[nodiscard]] visutwin::canvas::Color isoColor() const;
+        void setIsoColor(const visutwin::canvas::Color& value);
+
+        /// The components the shader in use is composed of ("isosurface+composite+shading");
+        /// empty before the first draw.
+        [[nodiscard]] const std::string& shaderVariant() const { return _shaderKey; }
+
         /// Opacity per unit of distance at the top of the value window.
         [[nodiscard]] float density() const { return _density; }
         void setDensity(float value) { _density = std::max(value, 0.0f); }
 
-        /// Normalised values below this are transparent.
+        /// Normalised values below this are transparent (opacityFrom Ramp).
         [[nodiscard]] float threshold() const { return _threshold; }
         void setThreshold(float value) { _threshold = std::clamp(value, 0.0f, 0.999f); }
 
@@ -83,6 +168,10 @@ namespace vis
         void setWindowMin(float value) { _windowMin = value; _autoWindow = false; }
         [[nodiscard]] float windowMax() const { return _windowMax; }
         void setWindowMax(float value) { _windowMax = value; _autoWindow = false; }
+        /// The window in use: the stops' span for stops at data values, else the volume's range
+        /// (autoWindow) or windowMin / windowMax.
+        [[nodiscard]] float effectiveWindowMin() const;
+        [[nodiscard]] float effectiveWindowMax() const;
 
         /// The part of the box drawn, as fractions (0 to 1) of it on each axis: rays march only
         /// between clipMin and clipMax. Cuts a volume open, or trims slices that hold artefacts
@@ -107,11 +196,27 @@ namespace vis
     private:
         void syncTextures();
         void ensureDrawn();
+        [[nodiscard]] std::string wantedVariant() const;
         void releaseDepthRequest();
         visutwin::canvas::Entity* findCamera() const;
 
         std::shared_ptr<const Volume3D> _volume;
         int _transferFunction = 0;
+        std::vector<TFStop> _stops;             // sorted by position; empty: the preset
+        StopSpace _stopSpace = StopSpace::Window;
+        OpacityFrom _opacityFrom = OpacityFrom::Ramp;
+        uint64_t _transferVersion = 1;          // moves when the preset or the stops change
+        Mode _mode = Mode::Composite;
+        bool _lighting = false;
+        float _ambient = 0.3f, _specular = 0.3f, _shininess = 32.0f;
+        bool _isosurface = false;
+        float _isovalue = 0.0f;
+        float _isoColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        std::string _shaderKey;                                 // the variant the material was made for
+        std::shared_ptr<ComposedVolumeShader> _composed;
+        std::vector<std::shared_ptr<VolumeShaderComponent>> _components;
+        std::shared_ptr<VolumeShadingComponent> _shadingComponent;
+        std::shared_ptr<VolumeIsosurfaceComponent> _isoComponent;
         float _density = 4.0f;
         float _threshold = 0.1f;
         float _brightness = 1.0f;
@@ -129,7 +234,7 @@ namespace vis
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
         uint64_t _uploadedVersion = 0;
-        int _uploadedTransfer = -1;
+        uint64_t _uploadedTransfer = 0;
         visutwin::canvas::EntityId _depthCamera{};   // the camera holding our depth-map request
         bool _drawn = false;
         bool _ownsRenderComponent = false;

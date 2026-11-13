@@ -39,6 +39,8 @@ visutwin_viz_add_unit_test(visutwin-viz-data-model-tests data-model dataModelTes
 visutwin_viz_add_unit_test(visutwin-viz-unstructured-contour-tests unstructured-contour unstructuredContourTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-flow-features-tests flow-features flowFeaturesTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-integral-line-tests integral-lines integralLineTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-volume-shader-composer-tests volume-shader-composer
+    volumeShaderComposerTests.cpp)
 
 # The symmetric 3x3 eigensolver against Eigen, as an oracle. Eigen is a test-only dependency,
 # not in viz's manifest: the test is built when CMake finds it (Homebrew's eigen, a vcpkg

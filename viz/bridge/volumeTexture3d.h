@@ -8,6 +8,7 @@
 
 #include <cassert>
 #include <memory>
+#include <vector>
 
 #include "gpuRepresentation.h"
 #include "../volume.h"
@@ -25,10 +26,37 @@ namespace vis
         /// shaders can map texture coordinates to world space.
         Domain3D domain{};
 
+        /// As createFrom, with the volume's missing samples uploaded as `missingAs` in place of
+        /// whatever they store. Given a value far below any real one, a shader can tell a sample
+        /// that touches a gap: linear filtering drags it far below the data too.
+        [[nodiscard]] static std::shared_ptr<VolumeTexture3D> createFrom(
+            const Volume3D& vol,
+            visutwin::canvas::GraphicsDevice* device,
+            const float missingAs)
+        {
+            if (!vol.valid() || !vol.hasMissing()) {
+                return createFrom(vol, device);
+            }
+            std::vector<float> filled = vol.data;
+            for (size_t i = 0; i < filled.size(); ++i) {
+                if (vol.missing[i]) filled[i] = missingAs;
+            }
+            return upload(vol, device, filled.data());
+        }
+
         /// Create a 3D R32F texture from a Volume3D and upload its data.
         [[nodiscard]] static std::shared_ptr<VolumeTexture3D> createFrom(
             const Volume3D& vol,
             visutwin::canvas::GraphicsDevice* device)
+        {
+            return upload(vol, device, vol.data.data());
+        }
+
+    private:
+        [[nodiscard]] static std::shared_ptr<VolumeTexture3D> upload(
+            const Volume3D& vol,
+            visutwin::canvas::GraphicsDevice* device,
+            const float* samples)
         {
             assert(device);
             if (!vol.valid()) {
@@ -54,7 +82,7 @@ namespace vis
 
             // Volume3D stores floats in row-major order (x varies fastest),
             // which matches Metal's expected memory layout for replaceRegion.
-            const auto* rawBytes = reinterpret_cast<const uint8_t*>(vol.data.data());
+            const auto* rawBytes = reinterpret_cast<const uint8_t*>(samples);
             const size_t dataSize = vol.data.size() * sizeof(float);
             result->texture->setLevelData(0, rawBytes, dataSize);
             result->texture->upload();

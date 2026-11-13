@@ -19,6 +19,12 @@ tornadogenerator.cpp and lorenzsystem.cpp (https://inviwo.org,
 BSD-2-Clause, Copyright Inviwo Foundation). The demo in viz/demo/ follows
 Inviwo's bundled workspace patterns.
 
+The volume raymarch shader's composition (viz/rendering/volumeShaderComposer.h:
+pieces of shader code with priorities placed into a template), the reasons a
+traced line records for ending (viz/types/lineEnd.h) and the named scalar
+channels along lines (viz/types/lineSet3d.h) follow the design of Inviwo's
+raycasting ShaderComponents and IntegralLine; no Inviwo source code is included.
+
 The PVM volume reader (viz/loaders/pvmLoader.h) and the DDS decompressor
 (viz/loaders/ddsDecompressor.h) read the PVM and DDS file formats defined by
 Stefan Roettger's V^3 (Versatile Volume Viewer) tool chain. See the header of

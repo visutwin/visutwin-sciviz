@@ -69,7 +69,6 @@ target_link_libraries(visutwin-viz-overlay
 
 # ── Static library — compiled sources ──────────────────────────────────
 add_library(visutwin-viz STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/rendering/volumeShaderComposer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/isosurface.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/pathlines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/streamlines.cpp

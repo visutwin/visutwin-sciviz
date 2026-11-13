@@ -158,13 +158,43 @@ namespace vis
                 .property("transferFunction", [](const VolumeRender& r) { return PresetIndex(r.transferFunction()); },
                     [](VolumeRender& r, const PresetIndex value) { r.setTransferFunction(static_cast<int>(value)); })
                     .options(transfer)
-                    .describe("The colours values map to, over the value window.")
+                    .describe("The colours values map to, over the value window; choosing one drops stops given "
+                        "by hand (from C++ or the C API).")
+                .property("mode", &VolumeRender::mode, &VolumeRender::setMode)
+                    .options({{static_cast<int>(VolumeRender::Mode::Composite), "composite"},
+                        {static_cast<int>(VolumeRender::Mode::Maximum), "maximum"}})
+                    .describe("Samples composited front to back, or the largest value along each ray (which draws "
+                        "neither lighting nor the isosurface).")
+                .property("lighting", &VolumeRender::lighting, &VolumeRender::setLighting)
+                    .describe("Composited samples are shaded by the field's gradient, lit from where the eye is.")
+                .property("ambient", &VolumeRender::ambient, &VolumeRender::setAmbient)
+                    .range(0.0f, 1.0f, 0.01f)
+                    .describe("The part of a lit colour that shows whatever the surface faces.")
+                .property("specular", &VolumeRender::specular, &VolumeRender::setSpecular)
+                    .range(0.0f, 2.0f, 0.01f)
+                    .describe("The highlight's strength.")
+                .property("shininess", &VolumeRender::shininess, &VolumeRender::setShininess)
+                    .range(1.0f, 256.0f, 1.0f)
+                    .describe("How tight the highlight is.")
+                .property("isosurface", &VolumeRender::isosurface, &VolumeRender::setIsosurface)
+                    .describe("A surface drawn inside the volume where it crosses isovalue, shaded as lit samples are.")
+                .property("isovalue", &VolumeRender::isovalue, &VolumeRender::setIsovalue)
+                    .describe("The data value the isosurface is drawn at.")
+                .property("isoColor", &VolumeRender::isoColor, &VolumeRender::setIsoColor)
+                    .describe("The isosurface's colour, taken as the transfer function's colours are; its alpha is the "
+                        "surface's opacity.")
+                .property("opacityFrom", &VolumeRender::opacityFrom, &VolumeRender::setOpacityFrom)
+                    .options({{static_cast<int>(VolumeRender::OpacityFrom::Ramp), "ramp"},
+                        {static_cast<int>(VolumeRender::OpacityFrom::TransferFunction), "transferFunction"}})
+                    .describe("Opacity from a ramp over the window above the threshold, or from the transfer "
+                        "function's own alpha; either way times the density.")
                 .property("density", &VolumeRender::density, &VolumeRender::setDensity)
                     .range(0.0f, 50.0f, 0.1f)
-                    .describe("Opacity per unit of distance at the top of the window.")
+                    .describe("Opacity per unit of distance at the top of the window (at alpha 1, for opacityFrom "
+                        "transferFunction).")
                 .property("threshold", &VolumeRender::threshold, &VolumeRender::setThreshold)
                     .range(0.0f, 0.99f, 0.01f)
-                    .describe("Values below this fraction of the window are transparent.")
+                    .describe("Values below this fraction of the window are transparent (opacityFrom ramp).")
                 .property("brightness", &VolumeRender::brightness, &VolumeRender::setBrightness)
                     .range(0.0f, 8.0f, 0.05f)
                 .property("steps", &VolumeRender::steps, &VolumeRender::setSteps)

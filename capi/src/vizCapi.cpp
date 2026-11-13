@@ -859,3 +859,39 @@ vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity,
         return VT_OK;
     });
 }
+
+// ---- Transfer functions given by hand ---------------------------------------------------------
+
+vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, const vt_entity entity,
+    const vtv_color_stop* stops, const size_t count, const vtv_stop_space space)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* render = viz<vis::VolumeRender>(*e);
+        if (!render) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender");
+        }
+        if (count > 0 && !stops) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no stops");
+        }
+        if (space != VTV_STOPS_WINDOW && space != VTV_STOPS_VALUES) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown stop space " + std::to_string(static_cast<int>(space)));
+        }
+        std::vector<vis::TFStop> placed;
+        placed.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const vt_color& color = stops[i].color;
+            if (!std::isfinite(stops[i].position) || !std::isfinite(color.r) || !std::isfinite(color.g) ||
+                !std::isfinite(color.b) || !std::isfinite(color.a)) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "stop " + std::to_string(i) + " is not all finite numbers");
+            }
+            placed.push_back({stops[i].position, {color.r, color.g, color.b, color.a}});
+        }
+        render->setTransferStops(std::move(placed), space == VTV_STOPS_VALUES ? vis::VolumeRender::StopSpace::Values
+                                                                               : vis::VolumeRender::StopSpace::Window);
+        return VT_OK;
+    });
+}

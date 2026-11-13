@@ -222,6 +222,31 @@ VTV_API vt_status vtv_data_get_unit(vt_engine* engine, uint64_t data, char* buff
  *  neither. */
 VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
 
+/* ---- Transfer functions given by hand (0.6) ------------------------------------------------- */
+
+/* One stop of a transfer function: the colour, and the alpha, at a position. Between two stops
+ * both are linear; before the first and after the last they hold. The colours are taken as the
+ * presets' are. */
+typedef struct vtv_color_stop
+{
+    float position;     /* a fraction of the value window, or a data value (vtv_stop_space) */
+    vt_color color;     /* a: the opacity there when "volumeRender.opacityFrom" is "transferFunction" */
+} vtv_color_stop;
+
+typedef enum vtv_stop_space
+{
+    VTV_STOPS_WINDOW = 0,   /* positions are fractions (0 to 1) of the value window */
+    VTV_STOPS_VALUES = 1    /* positions are data values: the window becomes the stops' own span,
+                               so a colour stays on its value whatever volume is shown */
+} vtv_stop_space;
+
+/** A transfer function for an entity's volumeRender, used in place of its preset (copied; in any
+ *  order). A count of 0, or setting "volumeRender.transferFunction", goes back to the preset.
+ *  VT_ERROR_NO_TARGET when the entity has no volumeRender; VT_ERROR_INVALID_ARGUMENT for a
+ *  position or a colour that is not a finite number. */
+VTV_API vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, vt_entity entity,
+    const vtv_color_stop* stops, size_t count, vtv_stop_space space);
+
 #ifdef __cplusplus
 }
 #endif

@@ -7,7 +7,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <span>
 #include <tuple>
+#include <vector>
 
 #include "framework/components/camera/cameraComponent.h"
 #include "framework/components/componentSystem.h"
@@ -28,128 +31,15 @@
 #include "../bridge/volumeTexture3d.h"
 #include "../data/transferFunctionPresets.h"
 #include "../data/transferFunctionTexture.h"
+#include "../rendering/volumeShaderComponents.h"
+#include "../rendering/volumeShaderComposer.h"
 
 namespace vis
 {
     using namespace visutwin::canvas;
 
-    namespace
-    {
-        // The raymarch: each pixel's ray through the volume's box (in the entity's space), in
-        // front of the scene, sampled front to back. Adapted from canvas's volume-texture example.
-        const char* const kVolumeRenderSlang = R"slang(
-#include "bindings.slang"
-import vtsrgb;
-
-struct VolumeData
-{
-    float4x4 invViewProjection;
-    float4x4 worldToLocal;
-    float4 boxMin;          // xyz: the volume's box in the entity's space, w: density
-    float4 boxMax;          // xyz, w: brightness
-    float4 viewPosition;    // xyz: the camera, w: steps
-    float4 cameraForward;   // xyz, w: threshold
-    float4 cameraParams;    // x: near clip, y: far clip, z: window min, w: 1 / window width
-    float4 volumeDims;      // xyz: samples along each axis
-    float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space
-    float4 clipMax;
-};
-VT_DECLARE_MATERIAL_UNIFORMS(VolumeData, volumeData)
-// base colour lane: the volume (one float per voxel); emissive lane: the transfer function
-VT_DECLARE_BINDLESS_TABLE
-VT_DECLARE_MAP_LANES
-VT_DECLARE_sceneDepthGrab
-[[vk::binding(13, 3)]] SamplerState nearestClampSampler : register(s8);
-
-struct VertexIn
-{
-    [[vk::location(0)]] float3 position : POSITION;
-};
-
-struct Varyings
-{
-    float4 position : SV_Position;
-    float3 farPosition : TEXCOORD0;
-    float2 ndc : TEXCOORD1;
-};
-
-[shader("vertex")]
-Varyings volumeRenderVertex(VertexIn input)
-{
-    Varyings output;
-    const float2 ndc = input.position.xy * 2.0;
-    const float4 far = mul(float4(ndc, 1.0, 1.0), volumeData.invViewProjection);
-    output.farPosition = far.xyz / far.w;
-    output.ndc = ndc;
-    output.position = float4(ndc, 0.5, 1.0);
-    return output;
-}
-
-[shader("fragment")]
-float4 volumeRenderFragment(Varyings input) : SV_Target0
-{
-    const float3 eye = volumeData.viewPosition.xyz;
-    const float3 rayDir = normalize(input.farPosition - eye);
-
-    // the distance to the scene's geometry along the ray
-    const float2 screenUv = input.ndc * float2(0.5, -0.5) + 0.5;
-    const float rawDepth = sceneDepthGrab.SampleLevel(nearestClampSampler, screenUv, 0.0).r;
-    const float near = volumeData.cameraParams.x;
-    const float far = volumeData.cameraParams.y;
-    const float linearDepth = (near * far) / (far + rawDepth * (near - far));
-    const float sceneDistance = linearDepth / dot(rayDir, volumeData.cameraForward.xyz);
-
-    // the ray in the entity's space: the same parameter t, an affine map keeps it
-    const float3 origin = mul(float4(eye, 1.0), volumeData.worldToLocal).xyz;
-    const float3 dir = mul(float4(rayDir, 0.0), volumeData.worldToLocal).xyz;
-    const float3 invDir = 1.0 / dir;
-    const float3 t0 = (volumeData.clipMin.xyz - origin) * invDir;
-    const float3 t1 = (volumeData.clipMax.xyz - origin) * invDir;
-    const float3 tMin = min(t0, t1);
-    const float3 tMax = max(t0, t1);
-    const float tEnter = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
-    const float tExit = min(min(min(tMax.x, tMax.y), tMax.z), sceneDistance);
-    if (tExit <= tEnter) {
-        discard;
-    }
-
-    const int steps = max(int(volumeData.viewPosition.w), 1);
-    const float stepLength = (tExit - tEnter) / float(steps);
-    const float jitter = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715))));
-    const float3 boxSize = volumeData.boxMax.xyz - volumeData.boxMin.xyz;
-    const float density = volumeData.boxMin.w;
-    const float brightness = volumeData.boxMax.w;
-    const float threshold = volumeData.cameraForward.w;
-    float3 color = float3(0.0, 0.0, 0.0);
-    float transmittance = 1.0;
-    for (int i = 0; i < steps; i++) {
-        const float t = tEnter + (float(i) + jitter) * stepLength;
-        // The box runs from the first sample's centre to the last's; texture coordinates 0 and
-        // 1 are the outer faces of the first and last voxels, half a voxel further out.
-        const float3 f = (origin + dir * t - volumeData.boxMin.xyz) / boxSize;
-        const float3 uvw = (f * (volumeData.volumeDims.xyz - 1.0) + 0.5) / volumeData.volumeDims.xyz;
-        const float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
-        const float s = saturate((value - volumeData.cameraParams.z) * volumeData.cameraParams.w);
-        const float opacity = density * max(s - threshold, 0.0) / (1.0 - threshold);
-        if (opacity <= 0.0) {
-            continue;
-        }
-        const float3 tf = VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_emissiveMap, float2(s, 0.5), 0.0).rgb;
-        const float alpha = 1.0 - exp(-opacity * stepLength);
-        color += transmittance * alpha * tf;
-        transmittance *= 1.0 - alpha;
-        if (transmittance < 0.005) {
-            break;
-        }
-    }
-
-    // premultiplied alpha, gamma encoded
-    return float4(linearToSrgb(color * brightness), 1.0 - transmittance);
-}
-)slang";
-    }
-
-    /// The raymarch material: its uniform block is VolumeData above.
+    /// The raymarch material: its uniform block is the template's VolumeData (Data below), then
+    /// the float4s the shader's components added.
     class VolumeRenderMaterial final : public ShaderMaterial
     {
     public:
@@ -175,17 +65,61 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
             return _data;
         }
 
+        /// The components' uniforms: `count` floats after Data, to be written every frame.
+        std::span<float> componentUniforms(const size_t count)
+        {
+            markUniformsDirty();
+            _components.resize(count);
+            return _components;
+        }
+
         const void* customUniformData(size_t& outSize) const override
         {
-            outSize = sizeof(_data);
-            return &_data;
+            if (_components.empty()) {
+                outSize = sizeof(_data);
+                return &_data;
+            }
+            _block.resize(sizeof(_data) / sizeof(float) + _components.size());
+            std::memcpy(_block.data(), &_data, sizeof(_data));
+            std::memcpy(_block.data() + sizeof(_data) / sizeof(float), _components.data(), _components.size() * sizeof(float));
+            outSize = _block.size() * sizeof(float);
+            return _block.data();
         }
 
     private:
         Data _data;
+        std::vector<float> _components;
+        mutable std::vector<float> _block;
     };
 
+    VolumeRender::Mode VolumeRender::mode() const { return _mode; }
+    void VolumeRender::setMode(const Mode value) { _mode = value; }
+    void VolumeRender::setAmbient(const float value) { _ambient = std::clamp(value, 0.0f, 1.0f); }
+    void VolumeRender::setSpecular(const float value) { _specular = std::clamp(value, 0.0f, 4.0f); }
+    void VolumeRender::setShininess(const float value) { _shininess = std::clamp(value, 1.0f, 1024.0f); }
+    Color VolumeRender::isoColor() const { return Color(_isoColor[0], _isoColor[1], _isoColor[2], _isoColor[3]); }
+    void VolumeRender::setIsoColor(const Color& value)
+    {
+        _isoColor[0] = value.r;
+        _isoColor[1] = value.g;
+        _isoColor[2] = value.b;
+        _isoColor[3] = std::clamp(value.a, 0.0f, 1.0f);
+    }
+
+    std::string VolumeRender::wantedVariant() const
+    {
+        if (_mode == Mode::Maximum) {
+            return "maximum";   // the largest value alone: nothing to light, no surface in it
+        }
+        std::string key = _isosurface ? "isosurface+composite" : "composite";
+        if (_lighting) key += "+lit";
+        if (_lighting || _isosurface) key += "+shading";
+        return key;
+    }
+
     VolumeRender::VolumeRender()
+        : _shadingComponent(std::make_shared<VolumeShadingComponent>())
+        , _isoComponent(std::make_shared<VolumeIsosurfaceComponent>())
     {
         // viridis
         const auto names = presets::names();
@@ -215,6 +149,30 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     {
         const int count = static_cast<int>(presets::names().size());
         _transferFunction = std::clamp(index, 0, count - 1);
+        _stops.clear();   // a preset chosen: the stops given by hand go
+        ++_transferVersion;
+    }
+
+    void VolumeRender::setTransferStops(std::vector<TFStop> stops, const StopSpace space)
+    {
+        std::erase_if(stops, [](const TFStop& stop) { return !std::isfinite(stop.position); });
+        std::stable_sort(stops.begin(), stops.end(),
+            [](const TFStop& a, const TFStop& b) { return a.position < b.position; });
+        _stops = std::move(stops);
+        _stopSpace = space;
+        ++_transferVersion;
+    }
+
+    float VolumeRender::effectiveWindowMin() const
+    {
+        if (!_stops.empty() && _stopSpace == StopSpace::Values) return _stops.front().position;
+        return _autoWindow ? _valueMin : _windowMin;
+    }
+
+    float VolumeRender::effectiveWindowMax() const
+    {
+        if (!_stops.empty() && _stopSpace == StopSpace::Values) return _stops.back().position;
+        return _autoWindow ? _valueMax : _windowMax;
     }
 
     void VolumeRender::setAutoWindow(const bool value)
@@ -245,12 +203,37 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     {
         Entity* e = entity();
         Engine* engine = e ? e->findEngine() : nullptr;
-        if (_drawn || !engine || !engine->graphicsDevice()) {
+        if (!engine || !engine->graphicsDevice()) {
             return;
         }
-        auto shader = getOrCreateSlangShaderFromSource(engine->graphicsDevice().get(), "viz-volume-render", kVolumeRenderSlang);
+        // Drawn already, with the shader what is asked for needs: nothing to do. Else (the first
+        // time, or the mode, the lighting or the isosurface changed) the shader is composed for
+        // it and the material made over.
+        const std::string wanted = wantedVariant();
+        if (_drawn && wanted == _shaderKey) {
+            return;
+        }
+        _shaderKey = wanted;
+        _material.reset();
+        if (auto* existing = e->findComponent<RenderComponent>(); existing && _drawn) {
+            existing->clearMeshInstances();
+        }
+
+        std::vector<std::shared_ptr<VolumeShaderComponent>> components;
+        if (_mode == Mode::Maximum) {
+            components.push_back(std::make_shared<VolumeMaximumComponent>());
+        } else {
+            if (_isosurface) components.push_back(_isoComponent);
+            components.push_back(std::make_shared<VolumeCompositeComponent>());
+            if (_lighting) components.push_back(std::make_shared<VolumeLitComponent>());
+            if (_lighting || _isosurface) components.push_back(_shadingComponent);
+        }
+        _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
+        _components = std::move(components);   // the composed shader points at them
+
+        auto shader = getOrCreateSlangShaderFromSource(engine->graphicsDevice().get(), "viz-volume-render", _composed->source);
         if (!shader) {
-            spdlog::warn("[volumeRender] the raymarch shader did not compile on this device; nothing drawn");
+            spdlog::warn("[volumeRender] the raymarch shader ({}) did not compile on this device; nothing drawn", _shaderKey);
             _drawn = true;   // do not try every frame
             return;
         }
@@ -270,12 +253,18 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         _material->setBlendState(blend);
         _material->setTransparent(true);
 
-        PrimitiveGeometry quad;
-        quad.positions = {-0.5f, -0.5f, 0.0f, 0.5f, -0.5f, 0.0f, 0.5f, 0.5f, 0.0f, -0.5f, 0.5f, 0.0f};
-        quad.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
-        quad.uvs = {0, 1, 1, 1, 1, 0, 0, 0};
-        quad.indices = {0, 1, 2, 0, 2, 3};
-        _quad = createMeshFromGeometry(engine->graphicsDevice(), quad);
+        // A material made over takes the textures already uploaded.
+        if (_volumeTexture && _volumeTexture->texture) _material->setBaseColorTexture(_volumeTexture->texture.get());
+        if (_transferTexture) _material->setEmissiveTexture(_transferTexture.get());
+
+        if (!_quad) {
+            PrimitiveGeometry quad;
+            quad.positions = {-0.5f, -0.5f, 0.0f, 0.5f, -0.5f, 0.0f, 0.5f, 0.5f, 0.0f, -0.5f, 0.5f, 0.0f};
+            quad.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+            quad.uvs = {0, 1, 1, 1, 1, 0, 0, 0};
+            quad.indices = {0, 1, 2, 0, 2, 3};
+            _quad = createMeshFromGeometry(engine->graphicsDevice(), quad);
+        }
 
         auto* render = e->findComponent<RenderComponent>();
         if (!render) {
@@ -306,7 +295,7 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         }
         GraphicsDevice* device = engine->graphicsDevice().get();
         if (_volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
-            _volumeTexture = VolumeTexture3D::createFrom(*_volume, device);
+            _volumeTexture = VolumeTexture3D::createFrom(*_volume, device, kMissingValue);
             if (_volumeTexture && _volumeTexture->texture) {
                 _volumeTexture->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
                 _volumeTexture->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
@@ -317,16 +306,31 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
             _uploadedVersion = _volume->version;
             std::tie(_valueMin, _valueMax) = _volume->valueRange();
         }
-        if (_uploadedTransfer != _transferFunction) {
-            const auto names = presets::names();
-            auto tf = TransferFunctionTexture::create(presets::byName(names[static_cast<size_t>(_transferFunction)]), device, 256);
+        if (_uploadedTransfer != _transferVersion) {
+            TransferFunction1D function;
+            if (_stops.empty()) {
+                const auto names = presets::names();
+                function = presets::byName(names[static_cast<size_t>(_transferFunction)]);
+            } else {
+                // The table runs from 0 to 1: stops across the window as they are, stops at data
+                // values over their own span (which postUpdate makes the window).
+                std::vector<TFStop> placed = _stops;
+                const float lo = _stops.front().position;
+                const float span = _stops.back().position - lo;
+                for (auto& stop : placed) {
+                    stop.position = _stopSpace == StopSpace::Values ? (span > 0.0f ? (stop.position - lo) / span : 0.0f)
+                                                                     : std::clamp(stop.position, 0.0f, 1.0f);
+                }
+                function = TransferFunction1D(std::move(placed), "custom");
+            }
+            auto tf = TransferFunctionTexture::create(function, device, 256);
             _transferTexture = tf ? tf->texture : nullptr;
             if (_transferTexture) {
                 _transferTexture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
                 _transferTexture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
             }
             _material->setEmissiveTexture(_transferTexture.get());
-            _uploadedTransfer = _transferFunction;
+            _uploadedTransfer = _transferVersion;
         }
     }
 
@@ -428,8 +432,18 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         d.viewPosition[3] = static_cast<float>(_steps);
         forward.store(d.cameraForward);
         d.cameraForward[3] = _threshold;
-        const float lo = _autoWindow ? _valueMin : _windowMin;
-        const float hi = _autoWindow ? _valueMax : _windowMax;
+        d.volumeDims[3] = _opacityFrom == OpacityFrom::TransferFunction ? 1.0f : 0.0f;
+        // The components' own numbers, as they are now.
+        _shadingComponent->ambient = _ambient;
+        _shadingComponent->specular = _specular;
+        _shadingComponent->shininess = _shininess;
+        _isoComponent->isovalue = _isovalue;
+        _isoComponent->color = {_isoColor[0], _isoColor[1], _isoColor[2], _isoColor[3]};
+        if (_composed && _composed->uniformFloatCount > 0) {
+            _composed->writeUniforms(_material->componentUniforms(_composed->uniformFloatCount));
+        }
+        const float lo = effectiveWindowMin();
+        const float hi = effectiveWindowMax();
         d.cameraParams[0] = camera->nearClip();
         d.cameraParams[1] = camera->farClip();
         d.cameraParams[2] = lo;
