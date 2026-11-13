@@ -96,20 +96,21 @@ namespace vis
 
             switch (cfg.direction) {
                 case TraceDirection3D::Forward:
-                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f);
+                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f, &line.endForward);
                     break;
                 case TraceDirection3D::Backward:
-                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f);
+                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f, &line.endBackward);
                     break;
                 case TraceDirection3D::Bidirectional:
                 default: {
-                    bool closed = false;
-                    auto forward = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f, &closed);
-                    if (closed) {
+                    auto forward = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f, &line.endForward);
+                    if (line.endForward == LineEnd::Closed) {
                         line.vertices = std::move(forward);   // the loop: the backward trace would retrace it
                         break;
                     }
-                    line.vertices = lines::joinHalves(traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f), forward);
+                    line.vertices = lines::joinHalves(
+                        traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f, &line.endBackward), forward,
+                        &line.seedVertex);
                     break;
                 }
             }
@@ -229,7 +230,7 @@ namespace vis
         [[nodiscard]] static std::vector<LineVertex3D> traceOneDirection(
             const VelocitySampler3D& sampler, const Domain3D& domain,
             const Vec3f& seedWorld, const IntegralLineTrace3DParams& params,
-            const float sign, bool* closed = nullptr)
+            const float sign, LineEnd* end = nullptr)
         {
             const auto steady = [&sampler](const Vec3f& p, float) { return sampler(p); };
             const bool rk4 = params.scheme == TraceIntegrationScheme3D::RK4;
@@ -240,7 +241,7 @@ namespace vis
                 [&](const Vec3f& x, const float h) {
                     return rk4 ? lines::rk4Step<3>(steady, x, 0.0f, h) : lines::eulerStep<3>(steady, x, 0.0f, h);
                 },
-                [&domain](const Vec3f& x) { return domain.contains(x); }, seedWorld, loop, sign, closed);
+                [&domain](const Vec3f& x) { return domain.contains(x); }, seedWorld, loop, sign, end);
         }
 
         // ── Coordinate conversion ──────────────────────────────────────

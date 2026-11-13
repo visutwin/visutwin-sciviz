@@ -4,7 +4,7 @@
 // Created by Arnis Lektauers on 13.11.2026
 //
 // What integral-line tracing is in any dimension, written once: the explicit Runge-Kutta steps,
-// the loop that traces one direction from a seed (and the reasons it stops), and the joining of
+// the loop that traces one direction from a seed (and the reason it stops, a LineEnd), and the joining of
 // a backward and a forward half into one line. The 2D and 3D tracers (integralLineTracer2d.h,
 // integralLineTracer3d.h) and integrators (odeIntegrator2d.h, odeIntegrator3d.h) are thin
 // wrappers over it, so a fix to the loop reaches both.
@@ -20,6 +20,8 @@
 #include <cstddef>
 #include <utility>
 #include <vector>
+
+#include "../types/lineEnd.h"
 
 namespace vis::lines
 {
@@ -97,21 +99,22 @@ namespace vis::lines
 
     /// One direction from a seed. `sample(x)` gives the velocity at x, `step(x, h)` the next
     /// point, `inside(x)` whether x is in the field's domain. Vertex has position, velocity,
-    /// speed and time; time is the arc length (h a step). `closed`, when given, says whether the
-    /// line closed on its seed.
+    /// speed and time; time is the arc length (h a step). `end`, when given, says why the line
+    /// ended (LineEnd::Closed: it closed on its seed).
     template <class Vertex, size_t N, class Sample, class Step, class Inside>
     [[nodiscard]] std::vector<Vertex> traceOneDirection(Sample&& sample, Step&& step, Inside&& inside,
-        const Vec<N>& seed, const LoopParams& params, const float sign, bool* closed = nullptr)
+        const Vec<N>& seed, const LoopParams& params, const float sign, LineEnd* end = nullptr)
     {
-        if (closed) *closed = false;
+        LineEnd why = LineEnd::StepLimit;   // what it is when no step below says otherwise
+        const auto ended = [&](const LineEnd reason) { if (end) *end = reason; };
         std::vector<Vertex> out;
-        if (!inside(seed)) return out;
+        if (!inside(seed)) { ended(LineEnd::SeedOutside); return out; }
 
         Vec<N> pos = seed;
         float t = 0.0f;
         const Vec<N> v0 = sample(pos);
         const float speed0 = length(v0);
-        if (speed0 < params.minVelocity) return out;
+        if (speed0 < params.minVelocity) { ended(LineEnd::SlowSample); return out; }
         out.push_back(Vertex{.position = pos, .velocity = v0, .speed = speed0, .time = t});
 
         const float h = sign * params.stepSize;
@@ -119,34 +122,37 @@ namespace vis::lines
         float farthest = 0.0f;
         for (int i = 0; i < params.steps; ++i) {
             const Vec<N> next = step(pos, h);
-            if (!inside(next)) break;
+            if (!inside(next)) { why = LineEnd::LeftDomain; break; }
             const float advanced = distance(next, pos);
-            if (minProgress > 0.0f && advanced < minProgress) break;   // stalled
+            if (minProgress > 0.0f && advanced < minProgress) { why = LineEnd::Stalled; break; }
             if (params.closeLoops) {
                 const float toSeed = distance(next, seed);
                 farthest = std::max(farthest, toSeed);
                 if (farthest > 4.0f * advanced && toSeed <= advanced) {
                     out.push_back(Vertex{.position = seed, .velocity = out.front().velocity, .speed = out.front().speed,
                         .time = t + toSeed});
-                    if (closed) *closed = true;
+                    why = LineEnd::Closed;
                     break;
                 }
             }
             const Vec<N> v = sample(next);
             const float speed = length(v);
-            if (speed < params.minVelocity) break;
+            if (speed < params.minVelocity) { why = LineEnd::SlowSample; break; }
             t += params.stepSize;   // arc length: unsigned, whichever way it runs
             out.push_back(Vertex{.position = next, .velocity = v, .speed = speed, .time = t});
             pos = next;
         }
+        ended(why);
         return out;
     }
 
     /// A line from its two halves: the backward one reversed, then the forward one, the seed
-    /// (their common first point) once.
+    /// (their common first point) once. `seedVertex`, when given, is where the seed is in it.
     template <class Vertex>
-    [[nodiscard]] std::vector<Vertex> joinHalves(std::vector<Vertex> backward, const std::vector<Vertex>& forward)
+    [[nodiscard]] std::vector<Vertex> joinHalves(std::vector<Vertex> backward, const std::vector<Vertex>& forward,
+        size_t* seedVertex = nullptr)
     {
+        if (seedVertex) *seedVertex = backward.empty() ? 0 : backward.size() - 1;
         std::reverse(backward.begin(), backward.end());
         if (!backward.empty() && !forward.empty()) backward.pop_back();
         backward.insert(backward.end(), forward.begin(), forward.end());

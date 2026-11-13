@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "lineEnd.h"
 #include "vectorTypes.h"
 
 namespace vis
@@ -22,6 +23,14 @@ namespace vis
     {
         std::vector<LineVertex2D> vertices{};
         size_t seedIndex = 0;
+        /// Where the seed is among the vertices: 0 for a line traced one way, the join for one
+        /// traced both ways.
+        size_t seedVertex = 0;
+        /// Why the line ends at its first vertex (the backward trace) and at its last (the
+        /// forward one); NotTraced for a way that was not gone. A line traced backward alone
+        /// runs from its seed, so there it is the last vertex endBackward speaks of.
+        LineEnd endBackward = LineEnd::NotTraced;
+        LineEnd endForward = LineEnd::NotTraced;
 
         [[nodiscard]] bool empty() const { return vertices.empty(); }
         [[nodiscard]] size_t size() const { return vertices.size(); }

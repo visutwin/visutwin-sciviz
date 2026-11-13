@@ -228,8 +228,9 @@ namespace vis
                     .describe("The tubes' radius, as a fraction of the field's longest side.")
                 .property("colorBy", &T::colorBy, &T::setColorBy)
                     .options({{static_cast<int>(ColorBy::Speed), "speed"}, {static_cast<int>(ColorBy::Solid), "solid"},
-                        {static_cast<int>(ColorBy::Time), "time"}})
-                    .describe("Speed over the speed window, time along the line over its span, or one colour.")
+                        {static_cast<int>(ColorBy::Time), "time"}, {static_cast<int>(ColorBy::Volume), "volume"}})
+                    .describe("Speed over the speed window, time along the line over its span, a scalar volume's "
+                        "value along the line over its span (the colour volume, set from C++ or the C API), or one colour.")
                 .property("transferFunction", [](const T& s) { return PresetIndex(s.transferFunction()); },
                     [](T& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
                     .options(transferOptions())
@@ -255,7 +256,11 @@ namespace vis
                 .property("lineTimeMin", &T::lineTimeMin)
                     .describe("The earliest time along the lines (arc length for streamlines).")
                 .property("lineTimeMax", &T::lineTimeMax)
-                    .describe("The latest.");
+                    .describe("The latest.")
+                .property("lineValueMin", &T::lineValueMin)
+                    .describe("The colour volume's lowest value along the lines, as last drawn with colorBy volume.")
+                .property("lineValueMax", &T::lineValueMax)
+                    .describe("The highest.");
         }
 
         void registerStreamlines(PropertyRegistry& registry)

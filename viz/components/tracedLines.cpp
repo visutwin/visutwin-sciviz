@@ -24,6 +24,8 @@
 #include "../bridge/tubeMeshBridge.h"
 #include "../data/transferFunctionPresets.h"
 #include "../generators/tubeMeshGenerator.h"
+#include "../types/lineScalars.h"
+#include "../volume.h"
 
 namespace vis
 {
@@ -85,6 +87,7 @@ namespace vis
     }
 
     void TracedLines::setColor(const Color& value) { _color = value; }
+    void TracedLines::setColorVolume(std::shared_ptr<const Volume3D> volume) { _colorVolume = std::move(volume); }
     void TracedLines::setAutoRange(const bool value) { _autoRange = value; }
 
     float TracedLines::speedMin() const { return _autoRange ? _lineSpeedMin : _speedMin; }
@@ -134,7 +137,7 @@ namespace vis
             trace();
         }
         const BuildKey buildKey{_traceCount, _radius, _colorBy, _transferFunction, _color.r, _color.g, _color.b,
-            _color.a, speedMin(), speedMax()};
+            _color.a, speedMin(), speedMax(), _colorVolume.get(), _colorVolume ? _colorVolume->version : 0};
         if (!_hasBuilt || !(buildKey == _built)) {
             _built = buildKey;
             _hasBuilt = true;
@@ -214,7 +217,8 @@ namespace vis
         params.radius = _radius * longestSide();
         params.segments = 6;
         params.capEnds = true;
-        if (_colorBy == ColorBy::Solid) {
+        const bool byVolume = _colorBy == ColorBy::Volume && _colorVolume && _colorVolume->valid();
+        if (_colorBy == ColorBy::Solid || (_colorBy == ColorBy::Volume && !byVolume)) {
             const Vec4f c{_color.r, _color.g, _color.b, 1.0f};
             params.transferFn.addStop(0.0f, c);
             params.transferFn.addStop(1.0f, c);
@@ -223,20 +227,38 @@ namespace vis
             params.transferFn = presets::byName(names[static_cast<size_t>(_transferFunction)]);
         }
 
-        // The generator colours by each vertex's speed over [speedMin, speedMax]; by time, the
-        // lines go in with their times in place of their speeds, over the lines' time span.
+        // The generator colours by each vertex's speed over [speedMin, speedMax]; by time or by
+        // the colour volume, the lines go in with those values in place of their speeds, over
+        // the values' own span.
         const LineSet3D* source = &_lines;
-        LineSet3D byTime;
+        LineSet3D recoloured;
         if (_colorBy == ColorBy::Time) {
-            byTime = _lines;
-            for (auto& line : byTime.lines) {
+            recoloured.lines = _lines.lines;
+            for (auto& line : recoloured.lines) {
                 for (auto& vertex : line.vertices) {
                     vertex.speed = vertex.time;
                 }
             }
-            source = &byTime;
+            source = &recoloured;
             params.speedMin = _lineTimeMin;
             params.speedMax = std::max(_lineTimeMax, _lineTimeMin + 1.0e-20f);
+        } else if (byVolume) {
+            // Kept on the lines as a channel, named for what the volume measures.
+            const LineChannel& channel = sampleChannel(_lines,
+                _colorVolume->quantity.empty() ? std::string("value") : _colorVolume->quantity, *_colorVolume,
+                _colorVolume->unit);
+            recoloured.lines = _lines.lines;
+            size_t next = 0;
+            for (auto& line : recoloured.lines) {
+                for (auto& vertex : line.vertices) {
+                    vertex.speed = channel.values[next++];
+                }
+            }
+            source = &recoloured;
+            _lineValueMin = channel.min;
+            _lineValueMax = channel.max;
+            params.speedMin = channel.min;
+            params.speedMax = std::max(channel.max, channel.min + 1.0e-20f);
         } else {
             params.speedMin = speedMin();
             params.speedMax = std::max(speedMax(), params.speedMin + 1.0e-20f);
@@ -284,6 +306,7 @@ namespace vis
         _lines.clear();
         _vertexCount = 0;
         _lineSpeedMin = _lineSpeedMax = _lineTimeMin = _lineTimeMax = 0.0f;
+        _lineValueMin = _lineValueMax = 0.0f;
         show(nullptr);
     }
 }

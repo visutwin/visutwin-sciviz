@@ -16,7 +16,8 @@
 //
 // Colour: by speed (the field's, through a transfer function over a window that follows the
 // lines unless set), by time along the line (arc length for a streamline, physical time for a
-// pathline, over the lines' own span), or one colour.
+// pathline, over the lines' own span), by a scalar volume sampled along the lines (temperature
+// along streamlines: setColorVolume, over the sampled values' own range), or one colour.
 //
 #pragma once
 
@@ -39,6 +40,8 @@ namespace visutwin::canvas
 
 namespace vis
 {
+    struct Volume3D;
+
     class TracedLines : public visutwin::canvas::Script
     {
     public:
@@ -53,7 +56,8 @@ namespace vis
         {
             Speed = 0,
             Solid = 1,
-            Time = 2
+            Time = 2,
+            Volume = 3      ///< The colour volume's value at each point (setColorVolume).
         };
 
         TracedLines();
@@ -107,6 +111,14 @@ namespace vis
         [[nodiscard]] float speedMax() const;
         void setSpeedMax(float value);
 
+        /// The scalar volume the lines are coloured by when colorBy is Volume: sampled at every
+        /// vertex and kept as a channel of lines() under the volume's quantity ("value" when it
+        /// has none), mapped through the transfer function over the sampled values' range. It is
+        /// sampled where the lines are, so its box must be in the field's own coordinates. With
+        /// none set, colorBy Volume draws the solid colour.
+        void setColorVolume(std::shared_ptr<const Volume3D> volume);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& colorVolume() const { return _colorVolume; }
+
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
 
@@ -119,6 +131,10 @@ namespace vis
         /// The span of time along the lines (their earliest and latest vertex times).
         [[nodiscard]] float lineTimeMin() const { return _lineTimeMin; }
         [[nodiscard]] float lineTimeMax() const { return _lineTimeMax; }
+        /// The range of the colour volume's values along the lines, as last drawn with colorBy
+        /// Volume; both 0 before that.
+        [[nodiscard]] float lineValueMin() const { return _lineValueMin; }
+        [[nodiscard]] float lineValueMax() const { return _lineValueMax; }
         [[nodiscard]] const LineSet3D& lines() const { return _lines; }
         [[nodiscard]] uint64_t traceCount() const { return _traceCount; }
         [[nodiscard]] uint64_t buildCount() const { return _buildCount; }
@@ -167,6 +183,7 @@ namespace vis
         bool _autoRange = true;
         float _speedMin = 0.0f;
         float _speedMax = 1.0f;
+        std::shared_ptr<const Volume3D> _colorVolume;
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
 
@@ -189,6 +206,8 @@ namespace vis
             float r = 0, g = 0, b = 0, a = 0;
             float speedMin = 0.0f;
             float speedMax = 0.0f;
+            const Volume3D* colorVolume = nullptr;
+            uint64_t colorVolumeVersion = 0;
             bool operator==(const BuildKey&) const = default;
         };
         SeedKey _seeded;
@@ -202,6 +221,8 @@ namespace vis
         float _lineSpeedMax = 0.0f;
         float _lineTimeMin = 0.0f;
         float _lineTimeMax = 0.0f;
+        float _lineValueMin = 0.0f;
+        float _lineValueMax = 0.0f;
         uint64_t _traceCount = 0;
         uint64_t _buildCount = 0;
         bool _ownsRenderComponent = false;

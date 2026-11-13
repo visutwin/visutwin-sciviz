@@ -61,17 +61,20 @@ namespace vis
 
             switch (cfg.direction) {
                 case TraceDirection2D::Forward:
-                    line.vertices = traceOneDirection(field, seedWorld, cfg, +1.0f);
+                    line.vertices = traceOneDirection(field, seedWorld, cfg, +1.0f, &line.endForward);
                     break;
                 case TraceDirection2D::Backward:
-                    line.vertices = traceOneDirection(field, seedWorld, cfg, -1.0f);
+                    line.vertices = traceOneDirection(field, seedWorld, cfg, -1.0f, &line.endBackward);
                     break;
                 case TraceDirection2D::Bidirectional:
                 default: {
-                    bool closed = false;
-                    auto forward = traceOneDirection(field, seedWorld, cfg, +1.0f, &closed);
-                    line.vertices = closed ? std::move(forward)
-                                           : lines::joinHalves(traceOneDirection(field, seedWorld, cfg, -1.0f), forward);
+                    auto forward = traceOneDirection(field, seedWorld, cfg, +1.0f, &line.endForward);
+                    if (line.endForward == LineEnd::Closed) {
+                        line.vertices = std::move(forward);   // the loop: the backward trace would retrace it
+                        break;
+                    }
+                    line.vertices = lines::joinHalves(
+                        traceOneDirection(field, seedWorld, cfg, -1.0f, &line.endBackward), forward, &line.seedVertex);
                     break;
                 }
             }
@@ -106,7 +109,7 @@ namespace vis
         // One direction: the loop shared with 3D (integralLineCore.h).
         [[nodiscard]] static std::vector<LineVertex2D> traceOneDirection(
             const VectorField2D& field, const Vec2f seedWorld, const IntegralLineTrace2DParams& params,
-            const float sign, bool* closed = nullptr)
+            const float sign, LineEnd* end = nullptr)
         {
             const bool normalize = params.normalizeSamples;
             const auto sample = [&field, normalize](const Vec2f& p) { return sampleVelocity(field, p, normalize); };
@@ -119,7 +122,7 @@ namespace vis
                 [&](const Vec2f& x, const float h) {
                     return rk4 ? lines::rk4Step<2>(steady, x, 0.0f, h) : lines::eulerStep<2>(steady, x, 0.0f, h);
                 },
-                [&field](const Vec2f& p) { return insideDomain(field, p); }, seedWorld, loop, sign, closed);
+                [&field](const Vec2f& p) { return insideDomain(field, p); }, seedWorld, loop, sign, end);
         }
 
         [[nodiscard]] static Vec2f dataToWorld(const VectorField2D& field, const Vec2f data)

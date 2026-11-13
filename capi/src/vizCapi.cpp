@@ -826,3 +826,36 @@ vt_status vtv_data_get_unit(vt_engine* engine, const uint64_t data, char* buffer
         return writeString(*u, buffer, capacity, length);
     });
 }
+
+// ---- Lines coloured by a volume ---------------------------------------------------------------
+
+vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity, const vtv_volume volume)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::Streamlines>(*e);
+        auto* paths = viz<vis::Pathlines>(*e);
+        if (!lines && !paths) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+        }
+        std::shared_ptr<vis::Volume3D> source;
+        if (volume != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->volumes.find(volume);
+            if (it == volumes->volumes.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
+            }
+            source = it->second;
+        }
+        if (lines) lines->setColorVolume(source);
+        if (paths) paths->setColorVolume(source);
+        return VT_OK;
+    });
+}

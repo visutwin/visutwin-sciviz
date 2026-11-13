@@ -111,7 +111,10 @@ namespace vis
             const float available = way == TraceDirection3D::Forward ? t1 - start : start - t0;
             cfg.maxTimeSpan = _duration > 0.0f ? std::min(_duration, available) : available;
             if (cfg.maxTimeSpan <= 0.0f) {
-                return Polyline3D{};
+                // No time that way (the start is the series' end): it ends on the seed.
+                Polyline3D none;
+                (way == TraceDirection3D::Forward ? none.endForward : none.endBackward) = LineEnd::TimeLimit;
+                return none;
             }
             return PathlineTracer3D{}.trace(sampler, domain, seed, cfg, index);
         };
@@ -125,6 +128,9 @@ namespace vis
         } else {
             Polyline3D backward = oneWay(TraceDirection3D::Backward);
             Polyline3D forward = oneWay(TraceDirection3D::Forward);
+            line.endBackward = backward.endBackward;
+            line.endForward = forward.endForward;
+            line.seedVertex = backward.vertices.empty() ? 0 : backward.vertices.size() - 1;
             std::reverse(backward.vertices.begin(), backward.vertices.end());
             if (!backward.vertices.empty() && !forward.vertices.empty()) {
                 backward.vertices.pop_back();   // the seed, again at the start of the forward half

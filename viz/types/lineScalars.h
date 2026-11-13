@@ -16,6 +16,7 @@
 #include <memory>
 #include <vector>
 
+#include "fieldInterface3d.h"
 #include "lineSet3d.h"
 
 namespace vis
@@ -267,5 +268,37 @@ namespace vis
         mapping.low = mapping.transform(low);
         mapping.span = std::max(mapping.transform(std::max(high, low)) - mapping.low, 1.0e-6f);
         return mapping;
+    }
+
+    // ── Channels ───────────────────────────────────────────────────────
+
+    /// Works a scalar out at every vertex of the set and keeps it as the channel `name`
+    /// (replacing one of that name). Returns it.
+    inline const LineChannel& computeChannel(LineSet3D& set, std::string name, const LineScalarFn& scalar,
+                                             std::string unit = {})
+    {
+        LineChannel channel;
+        channel.name = name;
+        channel.unit = std::move(unit);
+        channel.values.reserve(set.totalVertexCount());
+        for (const auto& line : set.lines) {
+            for (size_t i = 0; i < line.vertices.size(); ++i) {
+                channel.values.push_back(scalar(line, i));
+            }
+        }
+        set.setChannel(std::move(channel));
+        return *set.channel(name);
+    }
+
+    /// Samples a scalar field at every vertex of the set and keeps it as the channel `name`:
+    /// temperature along streamlines, pressure along pathlines. The field is sampled where the
+    /// vertices are, so it must be in the coordinates the lines were traced in, and what it
+    /// gives outside its own box is the field's affair (a Volume3D clamps to its edge).
+    inline const LineChannel& sampleChannel(LineSet3D& set, std::string name, const IScalarField3D& field,
+                                            std::string unit = {})
+    {
+        return computeChannel(set, std::move(name),
+            [&field](const Polyline3D& line, const size_t index) { return field.sampleAt(line.vertices[index].position); },
+            std::move(unit));
     }
 }

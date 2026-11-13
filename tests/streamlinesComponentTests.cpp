@@ -33,6 +33,7 @@
 #include "support/check.h"
 #include "viz/components/streamlines.h"
 #include "viz/components/vizTypes.h"
+#include "viz/volume.h"
 
 using namespace visutwin::canvas;
 using namespace vis;
@@ -189,6 +190,59 @@ int main()
         short_ = short_ && line.vertices.size() <= 21;
     }
     check(short_, "forward only, at most maxSteps + 1 points a line");
+
+    std::cout << "\ncoloured by a volume\n";
+    {
+        // The distance from the z axis over the field's box: along a circle about that axis it is
+        // the circle's radius.
+        auto radius = std::make_shared<Volume3D>();
+        radius->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        radius->resize({41, 41, 5});
+        for (int z = 0; z < 5; ++z) {
+            for (int y = 0; y < 41; ++y) {
+                for (int x = 0; x < 41; ++x) {
+                    const float px = -1.0f + x / 20.0f, py = -1.0f + y / 20.0f;
+                    radius->at(x, y, z) = std::sqrt(px * px + py * py);
+                }
+            }
+        }
+        radius->quantity = "temperature";
+        radius->unit = "K";
+        radius->touch();
+
+        lines->setSeeds({{0.25f, 0.0f, 0.0f}, {0.75f, 0.0f, 0.3f}});
+        check(write(*e, "streamlines.colorBy", static_cast<int>(Streamlines::ColorBy::Volume)), "colorBy volume is set by name");
+        engine->update(frame);
+        check(lines->lineCount() == 2 && drawnMesh(*e) != nullptr && lines->lines().channels.empty(),
+            "with no colour volume the lines are drawn (in the solid colour) and carry no channel");
+
+        const auto traces = lines->traceCount();
+        const auto builds = lines->buildCount();
+        lines->setColorVolume(radius);
+        engine->update(frame);
+        const LineChannel* channel = lines->lines().channel("temperature");
+        check(lines->traceCount() == traces && lines->buildCount() == builds + 1,
+            "a colour volume rebuilds the tubes without retracing");
+        check(channel && channel->unit == "K" && channel->values.size() == lines->lines().totalVertexCount(),
+            "its values along the lines are a channel of them, named and in the unit the volume says");
+        check(near(lines->lineValueMin(), 0.25f, 0.01f) && near(lines->lineValueMax(), 0.75f, 0.01f),
+            "they span the two circles' radii (lineValueMin, lineValueMax)");
+        bool perLine = channel != nullptr;
+        for (size_t i = 0; channel && i < lines->lines().lines.size(); ++i) {
+            const auto& line = lines->lines().lines[i];
+            const float r = line.seedIndex == 0 ? 0.25f : 0.75f;
+            const size_t first = lines->lines().firstVertexOf(i);
+            for (size_t k = 0; k < line.vertices.size(); ++k) perLine = perLine && near(channel->values[first + k], r, 0.01f);
+        }
+        check(perLine, "each line's values are its own radius");
+
+        radius->touch();
+        engine->update(frame);
+        check(lines->traceCount() == traces && lines->buildCount() == builds + 2, "the volume touched in place rebuilds again");
+        lines->setColorVolume(nullptr);
+        engine->update(frame);
+        check(drawnMesh(*e) != nullptr && lines->buildCount() == builds + 3, "and taken away, the lines are drawn solid again");
+    }
 
     std::cout << "\nremoved\n";
     check(type->removeFrom(*e) && !e->script() && !e->findComponent<RenderComponent>(),

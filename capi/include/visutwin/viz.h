@@ -211,6 +211,17 @@ VTV_API vt_status vtv_data_get_quantity(vt_engine* engine, uint64_t data, char* 
 VTV_API vt_status vtv_data_get_unit(vt_engine* engine, uint64_t data, char* buffer, size_t capacity,
     size_t* length);
 
+/* ---- Lines coloured by a volume (0.6) ------------------------------------------------------- */
+
+/** The scalar volume an entity's traced lines (its streamlines, its pathlines, or both) are
+ *  coloured by when their colorBy is "volume" ("streamlines.colorBy"): its value at each point of
+ *  a line, through the transfer function, over the range the lines meet
+ *  ("streamlines.lineValueMin" / "lineValueMax"). The volume is sampled where the lines are, so
+ *  its box is in the vector field's coordinates. 0 for none, which draws the solid colour. The
+ *  lines keep the volume alive after vtv_volume_release. VT_ERROR_NO_TARGET when the entity has
+ *  neither. */
+VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
+
 #ifdef __cplusplus
 }
 #endif

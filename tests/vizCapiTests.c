@@ -415,6 +415,44 @@ int main(void)
             vt_update(engine, dt) == VT_OK && vt_entity_bounds(engine, lines, &c, &h) == VT_OK &&
             fabsf(h.z - 0.04f) < 0.01f, "the look is set by property: the radius widens the tube");
 
+        {
+            /* The x coordinate over the field's box, as a volume: the circle of radius 0.5 meets
+             * every x from -0.5 to 0.5. */
+            float* xs = (float*)malloc(sizeof(float) * N * N * N);
+            vtv_volume_desc xdesc;
+            vtv_volume tint = 0;
+            int x, y, z;
+            for (z = 0; z < N; ++z) {
+                for (y = 0; y < N; ++y) {
+                    for (x = 0; x < N; ++x) {
+                        xs[((size_t)z * N + y) * N + x] = -1.0f + 2.0f * (float)x / (float)(N - 1);
+                    }
+                }
+            }
+            memset(&xdesc, 0, sizeof(xdesc));
+            xdesc.size = sizeof(xdesc);
+            xdesc.dims[0] = xdesc.dims[1] = xdesc.dims[2] = N;
+            xdesc.data = xs;
+            xdesc.count = (size_t)N * N * N;
+            xdesc.domain_min.x = xdesc.domain_min.y = xdesc.domain_min.z = -1.0f;
+            xdesc.domain_max.x = xdesc.domain_max.y = xdesc.domain_max.z = 1.0f;
+            check(vtv_volume_create(engine, &xdesc, &tint) == VT_OK &&
+                vtv_entity_set_color_volume(engine, lines, tint) == VT_OK &&
+                vt_set_text(engine, lines, property("streamlines.colorBy"), "volume") == VT_OK &&
+                vt_update(engine, dt) == VT_OK, "vtv_entity_set_color_volume and colorBy volume colour the lines by a volume");
+            check(fabsf(floatProperty(engine, lines, "streamlines.lineValueMin") + 0.5f) < 0.02f &&
+                fabsf(floatProperty(engine, lines, "streamlines.lineValueMax") - 0.5f) < 0.02f,
+                "lineValueMin and lineValueMax are the volume's range along them (x from -0.5 to 0.5)");
+            check(vtv_volume_release(engine, tint) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vtv_entity_set_color_volume(engine, lines, tint) == VT_ERROR_NOT_FOUND,
+                "released, the lines keep it; it cannot be given again");
+            check(vtv_entity_set_color_volume(engine, plain, 0) == VT_ERROR_NO_TARGET,
+                "an entity with no traced lines is VT_ERROR_NO_TARGET");
+            check(vtv_entity_set_color_volume(engine, lines, 0) == VT_OK &&
+                vt_set_text(engine, lines, property("streamlines.colorBy"), "solid") == VT_OK, "0 takes it away");
+            free(xs);
+        }
+
         check(vtv_streamlines_set_seeds(engine, lines, NULL, 0) == VT_OK &&
             vt_set_int(engine, lines, property("streamlines.seedCount"), 50) == VT_OK && vt_update(engine, dt) == VT_OK,
             "with no seeds given, seedCount seeds the box");

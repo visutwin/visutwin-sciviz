@@ -113,16 +113,17 @@ namespace vis
 
             switch (cfg.direction) {
                 case TraceDirection3D::Forward:
-                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f);
+                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f, &line.endForward);
                     break;
                 case TraceDirection3D::Backward:
-                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f);
+                    line.vertices = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f, &line.endBackward);
                     break;
                 case TraceDirection3D::Bidirectional:
                 default: {
-                    auto backward = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f);
-                    auto forward  = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f);
+                    auto backward = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f, &line.endBackward);
+                    auto forward  = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f, &line.endForward);
 
+                    line.seedVertex = backward.empty() ? 0 : backward.size() - 1;
                     if (!backward.empty()) {
                         std::reverse(backward.begin(), backward.end());
                         if (!forward.empty()) {
@@ -195,17 +196,19 @@ namespace vis
             const Domain3D& domain,
             const Vec3f& seedWorld,
             const PathlineTraceParams& params,
-            float sign)
+            float sign, LineEnd* end = nullptr)
         {
+            LineEnd why = LineEnd::StepLimit;   // what it is when no step below says otherwise
+            const auto ended = [&](const LineEnd reason) { if (end) *end = reason; };
             std::vector<LineVertex3D> out;
-            if (!domain.contains(seedWorld)) return out;
+            if (!domain.contains(seedWorld)) { ended(LineEnd::SeedOutside); return out; }
 
             Vec3f pos = seedWorld;
             float t   = params.startTime;
 
             Vec3f v = sampler(pos, t);
             float speed = vecLength(v);
-            if (speed < params.minVelocity) return out;
+            if (speed < params.minVelocity) { ended(LineEnd::SlowSample); return out; }
 
             out.push_back(LineVertex3D{
                 .position = pos, .velocity = v, .speed = speed, .time = t});
@@ -234,7 +237,7 @@ namespace vis
             for (int step = 0; step < params.maxSteps; ++step) {
                 // Time-span termination.
                 const float elapsed = std::abs(t - params.startTime);
-                if (elapsed >= params.maxTimeSpan) break;
+                if (elapsed >= params.maxTimeSpan) { why = LineEnd::TimeLimit; break; }
 
                 // Clamp h so we don't overshoot maxTimeSpan.
                 const float remaining = params.maxTimeSpan - elapsed;
@@ -250,11 +253,11 @@ namespace vis
                     continue;
                 }
 
-                if (!domain.contains(r.xNext)) break;
+                if (!domain.contains(r.xNext)) { why = LineEnd::LeftDomain; break; }
 
                 const Vec3f nextV = sampler(r.xNext, r.tNext);
                 const float nextSpeed = vecLength(nextV);
-                if (nextSpeed < params.minVelocity) break;
+                if (nextSpeed < params.minVelocity) { why = LineEnd::SlowSample; break; }
 
                 pos = r.xNext;
                 t   = r.tNext;
@@ -264,6 +267,11 @@ namespace vis
                     .speed = nextSpeed, .time = t});
             }
 
+            // The last step allowed may also be the one that used the time up.
+            if (why == LineEnd::StepLimit && std::abs(t - params.startTime) >= params.maxTimeSpan) {
+                why = LineEnd::TimeLimit;
+            }
+            ended(why);
             return out;
         }
 
