@@ -16,6 +16,7 @@
 #include "../types/lineSet3d.h"
 #include "../types/seedSet3d.h"
 #include "../types/vectorField3d.h"
+#include "integralLineCore.h"
 #include "odeIntegrator3d.h"
 
 namespace vis
@@ -108,16 +109,7 @@ namespace vis
                         line.vertices = std::move(forward);   // the loop: the backward trace would retrace it
                         break;
                     }
-                    auto backward = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f);
-
-                    if (!backward.empty()) {
-                        std::reverse(backward.begin(), backward.end());
-                        if (!forward.empty()) {
-                            backward.pop_back();
-                        }
-                    }
-                    line.vertices = std::move(backward);
-                    line.vertices.insert(line.vertices.end(), forward.begin(), forward.end());
+                    line.vertices = lines::joinHalves(traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f), forward);
                     break;
                 }
             }
@@ -232,109 +224,23 @@ namespace vis
             };
         }
 
-        // ── Core integration loop ──────────────────────────────────────
+        // ── One direction: the shared loop (integralLineCore.h) ───────────
 
         [[nodiscard]] static std::vector<LineVertex3D> traceOneDirection(
             const VelocitySampler3D& sampler, const Domain3D& domain,
             const Vec3f& seedWorld, const IntegralLineTrace3DParams& params,
             const float sign, bool* closed = nullptr)
         {
-            if (closed) {
-                *closed = false;
-            }
-            std::vector<LineVertex3D> out;
-            if (!domain.contains(seedWorld)) {
-                return out;
-            }
-
-            Vec3f pos = seedWorld;
-            float t = 0.0f;
-
-            Vec3f v = sampler(pos);
-            float speed = length(v);
-            if (speed < params.minVelocity) {
-                return out;
-            }
-
-            out.push_back(LineVertex3D{.position = pos, .velocity = v, .speed = speed, .time = t});
-
-            // Wrap the steady sampler as a time-aware sampler for the
-            // unified IOdeIntegrator3D interface. The lambda is inlined by
-            // the compiler — no per-step cost.
-            const TimedSampler3D f = [&sampler](const Vec3f& p, float /*tt*/) -> Vec3f {
-                return sampler(p);
-            };
-
-            // Stack-allocate both integrators (stateless, trivially
-            // constructible) and pick one by reference. The unused
-            // instance costs nothing.
-            const EulerIntegrator3D euler;
-            const RK4Integrator3D   rk4;
-            const IOdeIntegrator3D& integrator =
-                (params.scheme == TraceIntegrationScheme3D::RK4)
-                    ? static_cast<const IOdeIntegrator3D&>(rk4)
-                    : static_cast<const IOdeIntegrator3D&>(euler);
-
-            const OdeStepParams3D stepParams{}; // unused for fixed-step integrators
-
-            // Absolute world-space distance a step must cover to count as
-            // progress. Measured on the integrator output, so it also traps
-            // steps that round away entirely in float.
-            float farthest = 0.0f;   // from the seed, for closeLoops
-
-            const float minProgress =
-                std::max(params.minProgressFraction, 0.0f) * params.stepSize;
-
-            for (int i = 0; i < params.steps; ++i) {
-                const float h = sign * params.stepSize;
-                const OdeStepResult3D r = integrator.step(f, pos, t, h, stepParams);
-
-                if (!domain.contains(r.xNext)) {
-                    break;
-                }
-
-                if (minProgress > 0.0f) {
-                    const float dx = r.xNext[0] - pos[0];
-                    const float dy = r.xNext[1] - pos[1];
-                    const float dz = r.xNext[2] - pos[2];
-                    if (std::sqrt(dx * dx + dy * dy + dz * dz) < minProgress) {
-                        break;  // stalled — emitting more vertices here would
-                                // only pile duplicates on the same point
-                    }
-                }
-
-                const Vec3f nextV = sampler(r.xNext);
-                const float nextSpeed = length(nextV);
-                if (nextSpeed < params.minVelocity) {
-                    break;
-                }
-
-                // For streamlines `t` is arc-length (distance along the
-                // line), not physical time — accumulate magnitude, not
-                // the signed step used for backward integration.
-                if (params.closeLoops) {
-                    const float stepLength = length(Vec3f{r.xNext[0] - pos[0], r.xNext[1] - pos[1], r.xNext[2] - pos[2]});
-                    const float toSeed = length(Vec3f{r.xNext[0] - seedWorld[0], r.xNext[1] - seedWorld[1],
-                        r.xNext[2] - seedWorld[2]});
-                    farthest = std::max(farthest, toSeed);
-                    if (farthest > 4.0f * stepLength && toSeed <= stepLength) {
-                        // Back at the seed: the loop is closed there.
-                        out.push_back(LineVertex3D{.position = seedWorld, .velocity = out.front().velocity,
-                            .speed = out.front().speed, .time = t + toSeed});
-                        if (closed) {
-                            *closed = true;
-                        }
-                        break;
-                    }
-                }
-
-                t += params.stepSize;
-                out.push_back(
-                    LineVertex3D{.position = r.xNext, .velocity = nextV, .speed = nextSpeed, .time = t});
-                pos = r.xNext;
-            }
-
-            return out;
+            const auto steady = [&sampler](const Vec3f& p, float) { return sampler(p); };
+            const bool rk4 = params.scheme == TraceIntegrationScheme3D::RK4;
+            const lines::LoopParams loop{params.steps, params.stepSize, params.minVelocity, params.minProgressFraction,
+                params.closeLoops};
+            return lines::traceOneDirection<LineVertex3D, 3>(
+                sampler,
+                [&](const Vec3f& x, const float h) {
+                    return rk4 ? lines::rk4Step<3>(steady, x, 0.0f, h) : lines::eulerStep<3>(steady, x, 0.0f, h);
+                },
+                [&domain](const Vec3f& x) { return domain.contains(x); }, seedWorld, loop, sign, closed);
         }
 
         // ── Coordinate conversion ──────────────────────────────────────

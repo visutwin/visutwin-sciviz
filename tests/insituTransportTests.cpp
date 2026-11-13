@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 13.11.2026
+//
+// The in-situ transports and their JSON-RPC control channel, in one process: TCP over loopback
+// (an ephemeral port), POSIX shared memory, and the simulation and visualization ends on two
+// threads. The bytes on these channels come from another process, maybe another machine, so
+// the hostile cases are tested as carefully as the happy ones: a wrong token, a frame over the
+// size limit, bytes that are not a frame, a peer that stalls in the middle of one, a peer that
+// is gone when written to (which must not raise SIGPIPE), and a peer of the old protocol. Raw
+// sockets play some of those peers, speaking the protocol by hand as a client in another
+// language would.
+
+#include <chrono>
+#include <cstring>
+#include <future>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "support/check.h"
+#include "viz/insitu/networkTransport.h"
+#include "viz/insitu/rpc.h"
+#include "viz/insitu/sharedMemoryTransport.h"
+#include "viz/insitu/snapshotSerialization.h"
+#include "viz/insitu/transportAdaptor.h"
+
+using namespace vis;
+using namespace vis::test;
+using namespace std::chrono_literals;
+using rpc::json;
+
+namespace
+{
+    NetworkConfig loopback(const uint16_t port = 0)
+    {
+        NetworkConfig c;
+        c.host = "127.0.0.1";
+        c.port = port;
+        c.connectTimeoutMs = 2000;
+        c.ioTimeoutMs = 2000;
+        return c;
+    }
+
+    /// A raw TCP socket to the port, blocking.
+    int rawConnect(const uint16_t port)
+    {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+            ::close(fd);
+            return -1;
+        }
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+        return fd;
+    }
+
+    void rawSend(const int fd, const void* data, const size_t n) { [[maybe_unused]] auto r = ::send(fd, data, n, 0); }
+
+    /// A frame written by hand.
+    void rawFrame(const int fd, const MessageKind kind, const std::string& payload, const uint64_t claimed = UINT64_MAX)
+    {
+        uint8_t header[kVtsnHeaderBytes];
+        vis::detail::encodeHeader(header, kind, claimed == UINT64_MAX ? payload.size() : claimed);
+        rawSend(fd, header, sizeof(header));
+        rawSend(fd, payload.data(), payload.size());
+    }
+
+    /// Reads one frame's payload by hand (blocking, with a 2 s limit).
+    std::string rawRead(const int fd)
+    {
+        timeval tv{2, 0};
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        uint8_t header[kVtsnHeaderBytes];
+        if (::recv(fd, header, sizeof(header), MSG_WAITALL) != static_cast<ssize_t>(sizeof(header))) return {};
+        const uint64_t n = vis::detail::getLE(header + 8, 8);
+        std::string payload(n, '\0');
+        if (n && ::recv(fd, payload.data(), n, MSG_WAITALL) != static_cast<ssize_t>(n)) return {};
+        return payload;
+    }
+
+    std::string hello(const std::string& token = "")
+    {
+        json params = {{"protocol", kVtsnProtocol}, {"role", "hand-written"}};
+        if (!token.empty()) params["token"] = token;
+        return rpc::request("vtsn.hello", params, 0).dump();
+    }
+
+    /// A small snapshot to publish.
+    std::shared_ptr<Volume3D> smallVolume(const float value)
+    {
+        auto v = std::make_shared<Volume3D>();
+        v->resize({4, 4, 4});
+        for (auto& x : v->data) x = value;
+        v->touch();
+        return v;
+    }
+
+    void testRpc()
+    {
+        std::cout << "JSON-RPC\n";
+        rpc::RpcDispatcher d;
+        d.on("add", [](const json& p) { return json(p.at(0).get<int>() + p.at(1).get<int>()); });
+        d.on("fail", [](const json&) -> json { throw rpc::Error(-32010, "it failed", {{"why", "on purpose"}}); });
+        d.on("boom", [](const json&) -> json { throw std::runtime_error("unexpected"); });
+
+        auto r = d.handleText(R"({"jsonrpc": "2.0", "id": 7, "method": "add", "params": [2, 3]})");
+        check(r && (*r)["id"] == 7 && (*r)["result"] == 5, "a request is answered with its result and its id");
+        check(!d.handleText(R"({"jsonrpc": "2.0", "method": "add", "params": [2, 3]})"), "a notification is not answered");
+        r = d.handleText(R"({"jsonrpc": "2.0", "id": 1, "method": "nope"})");
+        check(r && (*r)["error"]["code"] == rpc::MethodNotFound, "an unknown method: -32601");
+        r = d.handleText(std::string_view("{not json"));
+        check(r && (*r)["error"]["code"] == rpc::ParseError && (*r)["id"].is_null(), "text that is not JSON: -32700, id null");
+        r = d.handleText(R"({"jsonrpc": "1.0", "id": 2, "method": "add"})");
+        check(r && (*r)["error"]["code"] == rpc::InvalidRequest, "not JSON-RPC 2.0: -32600");
+        r = d.handleText(R"({"jsonrpc": "2.0", "id": 3, "method": "add", "params": ["a", 1]})");
+        check(r && (*r)["error"]["code"] == rpc::InvalidParams, "params of the wrong type: -32602");
+        r = d.handleText(R"({"jsonrpc": "2.0", "id": 4, "method": "fail"})");
+        check(r && (*r)["error"]["code"] == -32010 && (*r)["error"]["data"]["why"] == "on purpose",
+            "a handler's rpc::Error comes back with its code and data");
+        r = d.handleText(R"({"jsonrpc": "2.0", "id": 5, "method": "boom"})");
+        check(r && (*r)["error"]["code"] == rpc::InternalError, "any other exception: -32603, and the dispatcher survives");
+        r = d.handleText(R"([{"jsonrpc": "2.0", "id": 1, "method": "add", "params": [1, 1]},
+                         {"jsonrpc": "2.0", "method": "add", "params": [1, 1]},
+                         {"jsonrpc": "2.0", "id": 2, "method": "nope"}])");
+        check(r && r->is_array() && r->size() == 2, "a batch is answered for its requests, not its notifications");
+    }
+
+    void testTcpHandshake()
+    {
+        std::cout << "\nTCP: handshake\n";
+        NetworkServerTransport server([] {
+            auto c = loopback();
+            c.token = "s3cret";
+            return c;
+        }());
+        check(server.listen() && server.boundPort() != 0, "the server listens on an ephemeral loopback port");
+        const uint16_t port = server.boundPort();
+        auto accepted = std::async(std::launch::async, [&] { return server.accept(); });
+
+        // Turned away, one after the other; the server keeps waiting.
+        {
+            NetworkClientTransport wrong([&] {
+                auto c = loopback(port);
+                c.token = "guess";
+                return c;
+            }());
+            check(!wrong.open() && wrong.lastError().find("token") != std::string::npos,
+                "a client with the wrong token is refused, and told why");
+        }
+        {
+            const int fd = rawConnect(port);
+            rawSend(fd, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", 27);
+            char c;
+            timeval tv{2, 0};
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            check(::recv(fd, &c, 1, 0) <= 0, "bytes that are not a frame: the connection is dropped");
+            ::close(fd);
+        }
+        {
+            // An old (protocol 1) client: [magic][u32 length], then a binary control message.
+            const int fd = rawConnect(port);
+            const uint32_t v1[3] = {kVtsnMagic, 8, 0x63737476};
+            rawSend(fd, v1, sizeof(v1));
+            char c;
+            timeval tv{2, 0};
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            check(::recv(fd, &c, 1, 0) <= 0, "a protocol-1 client whose first message is no snapshot is dropped, not misread");
+            ::close(fd);
+        }
+        NetworkClientTransport client([&] {
+            auto c = loopback(port);
+            c.token = "s3cret";
+            return c;
+        }());
+        check(client.open(), "a client with the token is accepted");
+        check(accepted.wait_for(3s) == std::future_status::ready && accepted.get() && server.isOpen(),
+            "and the server's accept() returns, after turning the others away");
+        check(server.peerRole() == "simulation" && client.peerRole() == "visualization", "each side knows the other's role");
+
+        TransportMessage m;
+        check(client.send(TransportMessage::text(R"({"jsonrpc":"2.0","method":"ping"})")) == TransportStatus::Ok,
+            "a JSON frame is sent");
+        auto got = TransportStatus::WouldBlock;
+        for (int i = 0; i < 200 && got == TransportStatus::WouldBlock; ++i) {
+            got = server.receive(m);
+            std::this_thread::sleep_for(5ms);
+        }
+        check(got == TransportStatus::Ok && m.kind == MessageKind::Json && m.asText().find("ping") != std::string::npos,
+            "and arrives as JSON");
+        // 3 MB is more than the kernel buffers: the far end reads while it is sent, as a
+        // receive thread would (with nobody reading, the send would stall and time out).
+        auto reading = std::async(std::launch::async, [&] {
+            TransportMessage in;
+            auto s = TransportStatus::WouldBlock;
+            for (int i = 0; i < 400 && s == TransportStatus::WouldBlock; ++i) {
+                s = client.receive(in);
+                if (s == TransportStatus::WouldBlock) std::this_thread::sleep_for(5ms);
+            }
+            return std::make_pair(s, std::move(in));
+        });
+        TransportMessage big{MessageKind::Binary, std::vector<uint8_t>(3 << 20, 0x5a)};
+        check(server.send(std::move(big)) == TransportStatus::Ok, "a 3 MB binary frame is sent");
+        const auto [status, in] = reading.get();
+        check(status == TransportStatus::Ok && in.kind == MessageKind::Binary && in.size() == (3u << 20) &&
+                  in.data[12345] == 0x5a,
+            "and arrives whole, as binary");
+    }
+
+    void testTcpLimits()
+    {
+        std::cout << "\nTCP: limits\n";
+        auto config = loopback();
+        config.maxMessageBytes = 1024;
+        config.ioTimeoutMs = 300;
+        NetworkServerTransport server(config);
+        server.listen();
+        const uint16_t port = server.boundPort();
+
+        // A frame claiming 1 GB: refused before anything is allocated.
+        {
+            auto accepted = std::async(std::launch::async, [&] { return server.accept(); });
+            const int fd = rawConnect(port);
+            rawFrame(fd, MessageKind::Json, hello());
+            check(json::parse(rawRead(fd)).contains("result"), "a hand-written client shakes hands");
+            check(accepted.get(), "and is accepted");
+            rawFrame(fd, MessageKind::Binary, "", 1ull << 30);
+            TransportMessage m;
+            auto s = TransportStatus::WouldBlock;
+            for (int i = 0; i < 200 && s == TransportStatus::WouldBlock; ++i) {
+                s = server.receive(m);
+                std::this_thread::sleep_for(5ms);
+            }
+            check(s == TransportStatus::Error && server.lastError().find("exceeds") != std::string::npos,
+                "a frame claiming 1 GB over a 1 KB limit is refused, unread");
+            check(server.receive(m) == TransportStatus::Disconnected, "and the connection is dropped (the stream cannot resync)");
+            ::close(fd);
+        }
+        // A peer that stalls halfway through a frame is dropped after ioTimeoutMs.
+        {
+            auto accepted = std::async(std::launch::async, [&] { return server.waitForReconnect(); });
+            const int fd = rawConnect(port);
+            rawFrame(fd, MessageKind::Json, hello());
+            rawRead(fd);
+            check(accepted.get(), "another hand-written client is accepted");
+            rawFrame(fd, MessageKind::Binary, std::string(10, 'x'), 100);   // says 100, sends 10
+            const auto t0 = std::chrono::steady_clock::now();
+            TransportMessage m;
+            auto s = TransportStatus::WouldBlock;
+            while (s == TransportStatus::WouldBlock && std::chrono::steady_clock::now() - t0 < 3s) {
+                s = server.receive(m);
+                std::this_thread::sleep_for(5ms);
+            }
+            const auto waited = std::chrono::steady_clock::now() - t0;
+            check(s == TransportStatus::Disconnected && waited < 2s,
+                "a frame stalled after 10 of its 100 bytes drops the peer after the 300 ms timeout");
+            ::close(fd);
+        }
+        // Writing to a peer that is gone returns Disconnected; the process is not killed by SIGPIPE.
+        {
+            auto accepted = std::async(std::launch::async, [&] { return server.waitForReconnect(); });
+            const int fd = rawConnect(port);
+            rawFrame(fd, MessageKind::Json, hello());
+            rawRead(fd);
+            check(accepted.get(), "a third hand-written client is accepted");
+            ::close(fd);
+            std::this_thread::sleep_for(50ms);
+            // The first writes may still land in the kernel's buffer before the peer's reset
+            // comes back; the next ones fail.
+            auto s = TransportStatus::Ok;
+            for (int i = 0; i < 200 && s == TransportStatus::Ok; ++i) {
+                s = server.send(TransportMessage::text(std::string(1000, ' ')));
+                if (s == TransportStatus::Ok) std::this_thread::sleep_for(10ms);
+            }
+            check(s == TransportStatus::Disconnected, "sending to a closed peer reports Disconnected (and SIGPIPE is not raised)");
+            TransportMessage tooBig{MessageKind::Binary, std::vector<uint8_t>(2048)};
+            check(server.send(std::move(tooBig)) != TransportStatus::Ok, "and nothing over the limit is sent anyway");
+        }
+        // interrupt() wakes a thread blocked in accept().
+        {
+            auto waiting = std::async(std::launch::async, [&] { return server.waitForReconnect(); });
+            std::this_thread::sleep_for(50ms);
+            const auto t0 = std::chrono::steady_clock::now();
+            server.interrupt();
+            check(waiting.wait_for(2s) == std::future_status::ready && !waiting.get() &&
+                      std::chrono::steady_clock::now() - t0 < 1s,
+                "interrupt() wakes a waiting accept() within a fraction of a second");
+        }
+        server.close();
+        NetworkClientTransport nobody(loopback(port));
+        check(!nobody.open() && !nobody.lastError().empty(), "connecting to a closed port fails, with the reason");
+    }
+
+    /// A protocol-1 frame by hand: [magic][u32 length][payload], as CAST-Twin's Kotlin client writes.
+    void legacyFrame(const int fd, const std::vector<uint8_t>& payload)
+    {
+        uint8_t header[8];
+        vis::detail::putLE(header, kVtsnMagic, 4);
+        vis::detail::putLE(header + 4, payload.size(), 4);
+        rawSend(fd, header, sizeof(header));
+        rawSend(fd, payload.data(), payload.size());
+    }
+
+    std::vector<uint8_t> snapshotBytes(const int step)
+    {
+        InSituDataStore::Snapshot snap;
+        snap.time = step * 0.5;
+        snap.step = step;
+        snap.volumes["density"] = smallVolume(static_cast<float>(step));
+        return serializeSnapshot(snap).data;
+    }
+
+    void testLegacyClients()
+    {
+        std::cout << "\nTCP: protocol-1 clients (CAST-Twin's Kotlin publisher)\n";
+        auto transport = std::make_shared<NetworkServerTransport>(loopback());
+        transport->listen();
+        const uint16_t port = transport->boundPort();
+        auto store = std::make_shared<InSituDataStore>();
+        TransportReceiver receiver(transport, store);
+        auto started = std::async(std::launch::async, [&] { return receiver.start(); });
+
+        const int fd = rawConnect(port);
+        legacyFrame(fd, snapshotBytes(4));   // no hello: straight to a snapshot
+        check(started.get() && transport->legacyPeer(), "a client opening with a protocol-1 snapshot is accepted as one");
+        bool arrived = false;
+        for (int i = 0; i < 400 && !arrived; ++i) {
+            arrived = store->getLiveSnapshot().step == 4 && store->getLiveSnapshot().volumes.contains("density");
+            std::this_thread::sleep_for(5ms);
+        }
+        check(arrived, "and its snapshot reaches the store");
+        legacyFrame(fd, snapshotBytes(5));
+        for (int i = 0; i < 400 && store->getLiveSnapshot().step != 5; ++i) std::this_thread::sleep_for(5ms);
+        check(store->getLiveSnapshot().step == 5, "as does the next");
+
+        receiver.pauseSimulation();
+        uint8_t got[16] = {};
+        timeval tv{2, 0};
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        const auto n = ::recv(fd, got, sizeof(got), MSG_WAITALL);
+        check(n == 16 && vis::detail::getLE(got, 4) == kVtsnMagic && vis::detail::getLE(got + 4, 4) == 8 &&
+                  vis::detail::getLE(got + 8, 4) == kVtscMagicWire && got[12] == 2,
+            "pauseSimulation() reaches it as protocol 1's 8-byte pause message");
+        const auto r = receiver.call("status", nullptr, 500ms);
+        check(r.contains("error"), "a JSON-RPC request is refused: it understands none");
+        ::close(fd);
+        receiver.stop();
+
+        // With a token, or with the mode off, protocol-1 clients are turned away.
+        for (const bool withToken : {true, false}) {
+            auto config = loopback();
+            config.connectTimeoutMs = 500;
+            if (withToken) config.token = "s3cret";
+            else config.acceptLegacyClients = false;
+            NetworkServerTransport server(config);
+            server.listen();
+            auto accepted = std::async(std::launch::async, [&] { return server.accept(); });
+            const int legacy = rawConnect(server.boundPort());
+            legacyFrame(legacy, snapshotBytes(1));
+            char c;
+            ::setsockopt(legacy, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            check(::recv(legacy, &c, 1, 0) <= 0,
+                withToken ? "with a token set, a protocol-1 client is refused (it cannot present one)"
+                          : "with acceptLegacyClients off, a protocol-1 client is refused");
+            ::close(legacy);
+            server.interrupt();
+            [[maybe_unused]] const bool done = accepted.get();
+        }
+    }
+
+    void testEndToEnd()
+    {
+        std::cout << "\nsimulation and visualization over TCP\n";
+        auto serverTransport = std::make_shared<NetworkServerTransport>(loopback());
+        serverTransport->listen();
+        const uint16_t port = serverTransport->boundPort();
+        auto store = std::make_shared<InSituDataStore>();
+        TransportReceiver receiver(serverTransport, store);
+        auto started = std::async(std::launch::async, [&] { return receiver.start(); });
+
+        auto clientTransport = std::make_shared<NetworkClientTransport>(loopback(port));
+        check(clientTransport->open(), "the simulation connects");
+        check(started.get() && receiver.isRunning(), "the visualization's receiver is running");
+
+        std::atomic<bool> running{true};
+        std::atomic<double> viscosity{0.01};
+        std::atomic<int> steps{0};
+        std::thread simulation([&] {
+            TransportAdaptor adaptor(clientTransport, {.everyNSteps = 1000000, .onDemandOnly = false});
+            adaptor.rpc().on("setViscosity", [&](const json& p) {
+                viscosity.store(p.at("value").get<double>());
+                return json(viscosity.load());
+            });
+            // From step 1: step 0 is a multiple of any everyNSteps, and would publish.
+            for (int step = 1; running.load(); ++step) {
+                adaptor.beginTimestep(step * 0.1, step);
+                adaptor.publishVolume("density", smallVolume(static_cast<float>(step)));
+                if (step == 3) adaptor.notify("milestone", {{"step", step}});
+                adaptor.endTimestep();
+                steps.store(step);
+                std::this_thread::sleep_for(2ms);
+            }
+        });
+
+        std::promise<json> milestone;
+        auto milestoneSeen = milestone.get_future();
+        receiver.setOnNotification([&, done = false](const std::string& method, const json& params) mutable {
+            if (method == "milestone" && !done) {
+                done = true;
+                milestone.set_value(params);
+            }
+        });
+
+        auto r = receiver.call("status");
+        check(r.contains("result") && r["result"]["step"].get<int>() >= 0 && r["result"]["publishedTimesteps"] == 0,
+            "call(\"status\") answers with the simulation's step, nothing published yet");
+        r = receiver.call("requestSnapshot");
+        check(r["result"] == true, "requestSnapshot is accepted");
+        bool arrived = false;
+        for (int i = 0; i < 400 && !arrived; ++i) {
+            arrived = store->getLiveSnapshot().volumes.contains("density");
+            std::this_thread::sleep_for(5ms);
+        }
+        check(arrived, "and the snapshot arrives in the visualization's store");
+        r = receiver.call("listChannels");
+        check(r["result"]["volumes"] == json::array({"density"}), "listChannels names what was published");
+        r = receiver.call("setViscosity", {{"value", 0.25}});
+        check(r["result"] == 0.25 && viscosity.load() == 0.25,
+            "a method the simulation registered is called, on its thread, and steers it");
+        r = receiver.call("pause");
+        r = receiver.call("status");
+        check(r["result"]["paused"] == true, "pause shows in the status");
+        r = receiver.call("setFrequency", {{"everyNSteps", 0}});
+        check(r.contains("error") && r["error"]["code"] == rpc::InvalidParams, "a bad frequency is refused: -32602");
+        r = receiver.call("noSuchMethod");
+        check(r["error"]["code"] == rpc::MethodNotFound, "an unknown method: -32601");
+        r = receiver.call("listMethods");
+        check(r["result"].size() >= 7, "listMethods lists the built-ins and the simulation's own");
+        check(milestoneSeen.wait_for(3s) == std::future_status::ready && milestoneSeen.get()["step"] == 3,
+            "a notification from the simulation reaches onNotification");
+
+        running.store(false);
+        simulation.join();
+        clientTransport->close();
+        r = receiver.call("status", nullptr, 3s);
+        check(r.contains("error"), "with the simulation gone, a call returns an error, not a hang");
+        receiver.stop();
+        check(!receiver.isRunning(), "the receiver stops (and frees the port)");
+    }
+
+    void testSharedMemory()
+    {
+        std::cout << "\nshared memory\n";
+        const std::string name = "/vtss_test_" + std::to_string(::getpid());
+        SharedMemoryTransport writer({.name = name, .bufferSize = 4096, .mailboxSize = 512, .isWriter = true});
+        check(writer.open(), "the writer creates the region");
+        SharedMemoryTransport reader({.name = name, .bufferSize = 1, .isWriter = false});   // sizes come from the region
+        check(reader.open(), "the reader attaches (its own bufferSize is ignored)");
+
+        {
+            const int fd = ::shm_open(name.c_str(), O_RDONLY, 0);
+            struct stat st{};
+            ::fstat(fd, &st);
+            check((st.st_mode & 0777) == 0600, "the region is readable and writable by its owner only");
+            ::close(fd);
+        }
+
+        check(reader.send(TransportMessage::text(R"({"jsonrpc":"2.0","method":"pause"})")) == TransportStatus::Ok,
+            "the reader posts a JSON message");
+        TransportMessage m;
+        check(writer.receive(m) == TransportStatus::Ok && m.kind == MessageKind::Json && m.asText().find("pause") != std::string::npos,
+            "and the writer gets it (it used to land in the snapshot buffers)");
+        TransportMessage noMail;
+        check(reader.receive(noMail) == TransportStatus::WouldBlock, "nothing for the reader yet");
+        check(reader.send(TransportMessage::text("{}")) == TransportStatus::Ok &&
+                  reader.send(TransportMessage::text("{}")) == TransportStatus::WouldBlock,
+            "a second message waits until the first is taken");
+        writer.receive(m);
+        check(reader.send(TransportMessage{MessageKind::Binary, {1, 2, 3}}) == TransportStatus::Error,
+            "the reader sends no snapshots");
+
+        TransportMessage snap{MessageKind::Binary, std::vector<uint8_t>(3000, 7)};
+        check(writer.send(std::move(snap)) == TransportStatus::Ok, "the writer publishes a snapshot");
+        check(reader.receive(m) == TransportStatus::Ok && m.kind == MessageKind::Binary && m.size() == 3000 && m.data[2999] == 7,
+            "and the reader takes it, whole");
+        check(reader.receive(m) == TransportStatus::WouldBlock, "once");
+        check(writer.send(TransportMessage{MessageKind::Binary, std::vector<uint8_t>(5000)}) == TransportStatus::Error,
+            "a snapshot larger than the buffer is refused");
+
+        // A copy that overlaps a write is thrown away: mark the buffer as being written.
+        {
+            writer.send(TransportMessage{MessageKind::Binary, std::vector<uint8_t>(100, 9)});
+            const int fd = ::shm_open(name.c_str(), O_RDWR, 0);
+            auto* block = static_cast<ShmControlBlock*>(::mmap(nullptr, sizeof(ShmControlBlock), PROT_READ | PROT_WRITE,
+                MAP_SHARED, fd, 0));
+            const uint32_t active = block->activeBuffer.load();
+            block->bufferSeq[active].fetch_add(1);   // odd: "being written"
+            check(reader.receive(m) == TransportStatus::WouldBlock, "a buffer being written is not read");
+            block->bufferSeq[active].fetch_add(1);   // even: done
+            check(reader.receive(m) == TransportStatus::Ok && m.size() == 100, "and is once the write is done");
+            ::munmap(block, sizeof(ShmControlBlock));
+            ::close(fd);
+        }
+
+        // The JSON-RPC loop through the mailboxes.
+        auto w = std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = name + "b", .bufferSize = 1 << 16, .isWriter = true});
+        auto r = std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = name + "b"});
+        check(w->open() && r->open(), "a second region for the full loop");
+        TransportReceiver receiver(r, std::make_shared<InSituDataStore>());
+        receiver.start();
+        std::atomic<bool> running{true};
+        std::thread simulation([&] {
+            TransportAdaptor adaptor(w, {.everyNSteps = 5});
+            for (int step = 0; running.load(); ++step) {
+                adaptor.beginTimestep(step, step);
+                adaptor.publishVolume("density", smallVolume(1.0f));
+                adaptor.endTimestep();
+                std::this_thread::sleep_for(2ms);
+            }
+        });
+        const auto status = receiver.call("status");
+        check(status.contains("result") && status["result"]["everyNSteps"] == 5, "call(\"status\") works over shared memory");
+        bool arrived = false;
+        for (int i = 0; i < 400 && !arrived; ++i) {
+            arrived = receiver.stats().receivedSnapshots > 0;
+            std::this_thread::sleep_for(5ms);
+        }
+        check(arrived, "and the snapshots arrive");
+        running.store(false);
+        simulation.join();
+        receiver.stop();
+        reader.close();
+        writer.close();
+        check(::shm_open(name.c_str(), O_RDONLY, 0) < 0, "the writer removes the region when it closes");
+    }
+}
+
+int main()
+{
+    std::cout << std::unitbuf;
+    testRpc();
+    testTcpHandshake();
+    testTcpLimits();
+    testLegacyClients();
+    testEndToEnd();
+    testSharedMemory();
+    return finish("insitu-transport");
+}

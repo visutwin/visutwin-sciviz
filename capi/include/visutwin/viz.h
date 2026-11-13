@@ -25,7 +25,8 @@
  * and series of them) and seeds placed by hand. A volume is a 3D grid
  * of float samples uploaded from an array, named by a vtv_volume id that is unique in the
  * process and never reused. It lives until vtv_volume_release and, after that, for as long as
- * an isosurface still extracts from it; destroying the engine frees them all.
+ * an isosurface still extracts from it; destroying the engine frees them all. (0.6) A volume
+ * or a field can say what it measures and in which unit (vtv_data_set_quantity).
  */
 #ifndef VISUTWIN_VIZ_H
 #define VISUTWIN_VIZ_H
@@ -50,7 +51,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 5
+#define VTV_API_VERSION_MINOR 6
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -186,6 +187,29 @@ typedef enum vtv_seed_space
  *  with a count of 0. VT_ERROR_NO_TARGET when the entity has none of the three. */
 VTV_API vt_status vtv_entity_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds, size_t count,
     vtv_seed_space space);
+
+/* ---- Quantities and units (0.6) ------------------------------------------------------------ */
+
+/* What a volume's samples or a field's vectors measure ("temperature", "velocity") and the unit
+ * they are in ("K", "m/s"). Both are text the library carries and never interprets; either may
+ * be empty. A volume read from a file has what the file says: a NRRD's `content` and
+ * `sample units`, a VTK file's scalars name (and no unit). They stay with the volume or field
+ * through vtv_volume_update and vtv_vector_field_update. */
+
+/** Names what a volume or a vector field (`data`: a vtv_volume or a vtv_vector_field) measures,
+ *  and its unit (both copied). NULL leaves that one as it is; "" clears it.
+ *  VT_ERROR_NOT_FOUND when the engine has no such volume or field. */
+VTV_API vt_status vtv_data_set_quantity(vt_engine* engine, uint64_t data, const char* quantity, const char* unit);
+
+/** What a volume or a vector field measures, written into the caller's buffer as the canvas
+ *  library writes a string: *length is its length (without the terminator), a NULL buffer only
+ *  reports it, and VT_ERROR_BUFFER_TOO_SMALL says it was cut short. "" when it has none. */
+VTV_API vt_status vtv_data_get_quantity(vt_engine* engine, uint64_t data, char* buffer, size_t capacity,
+    size_t* length);
+
+/** The unit of a volume's samples or a vector field's vectors, as vtv_data_get_quantity. */
+VTV_API vt_status vtv_data_get_unit(vt_engine* engine, uint64_t data, char* buffer, size_t capacity,
+    size_t* length);
 
 #ifdef __cplusplus
 }

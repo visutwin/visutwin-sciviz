@@ -11,6 +11,7 @@
 #include <functional>
 
 #include "../types/vectorTypes.h"
+#include "integralLineCore.h"
 #include "odeIntegrator3d.h"  // for OdeStepParams3D reuse
 
 namespace vis
@@ -47,9 +48,8 @@ namespace vis
         [[nodiscard]] OdeStepResult2D step(
             const Sampler2D& f, const Vec2f& x, const float h) const override
         {
-            const Vec2f k1 = f(x);
             OdeStepResult2D r;
-            r.xNext = {x[0] + h * k1[0], x[1] + h * k1[1]};
+            r.xNext = lines::eulerStep<2>([&f](const Vec2f& p, float) { return f(p); }, x, 0.0f, h);
             r.hNext = h;
             return r;
         }
@@ -64,24 +64,8 @@ namespace vis
         [[nodiscard]] OdeStepResult2D step(
             const Sampler2D& f, const Vec2f& x, const float h) const override
         {
-            const float h2 = h * 0.5f;
-
-            const Vec2f k1 = f(x);
-            const Vec2f p1{x[0] + k1[0] * h2, x[1] + k1[1] * h2};
-
-            const Vec2f k2 = f(p1);
-            const Vec2f p2{x[0] + k2[0] * h2, x[1] + k2[1] * h2};
-
-            const Vec2f k3 = f(p2);
-            const Vec2f p3{x[0] + k3[0] * h, x[1] + k3[1] * h};
-
-            const Vec2f k4 = f(p3);
-
             OdeStepResult2D r;
-            r.xNext = {
-                x[0] + (k1[0] + 2.0f * (k2[0] + k3[0]) + k4[0]) * h / 6.0f,
-                x[1] + (k1[1] + 2.0f * (k2[1] + k3[1]) + k4[1]) * h / 6.0f,
-            };
+            r.xNext = lines::rk4Step<2>([&f](const Vec2f& p, float) { return f(p); }, x, 0.0f, h);
             r.hNext = h;
             return r;
         }

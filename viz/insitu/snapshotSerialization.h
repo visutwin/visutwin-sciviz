@@ -13,8 +13,8 @@
 // uses native little-endian floats/ints (same assumption as the vtfc format
 // in tiles3dSimContent.h) and length-prefixed strings.
 //
-// Control messages use a separate 8-byte "vtsc" format for lightweight
-// viz → sim commands (RequestSnapshot, Pause, Resume).
+// Control between the two processes is JSON-RPC (rpc.h, transportAdaptor.h), not this format;
+// a transport tells the two kinds of message apart (TransportMessage::kind).
 //
 // Usage:
 //   // Encode
@@ -45,8 +45,6 @@ namespace vis
 
     /// Magic bytes for snapshot messages: "vtss" (little-endian).
     constexpr uint32_t kVtssMagic   = 0x73737476;  // 'v'=76 't'=74 's'=73 's'=73
-    /// Magic bytes for control messages: "vtsc" (little-endian).
-    constexpr uint32_t kVtscMagic   = 0x63737476;  // 'v'=76 't'=74 's'=73 'c'=63
     /// Current wire format version.
     constexpr uint32_t kVtssVersion = 1;
 
@@ -90,15 +88,6 @@ namespace vis
         uint64_t  version;        ///< Data version counter
     };
     static_assert(sizeof(ChunkDescriptor) == 32);
-
-    /// Wire header for a control message (8 bytes).
-    struct ControlHeader
-    {
-        uint32_t magic;   ///< kVtscMagic
-        uint8_t  type;    ///< TransportControlType value
-        uint8_t  pad[3];  ///< Alignment
-    };
-    static_assert(sizeof(ControlHeader) == 8);
 
     #pragma pack(pop)
 
@@ -605,33 +594,6 @@ namespace vis
         }
 
         return snap;
-    }
-
-    // ── Control message serialization ────────────────────────────────
-
-    /// Serialize a control message (viz → sim).
-    [[nodiscard]] inline TransportMessage serializeControl(TransportControlType type)
-    {
-        TransportMessage msg;
-        msg.data.resize(sizeof(ControlHeader));
-        ControlHeader hdr{};
-        hdr.magic = kVtscMagic;
-        hdr.type = static_cast<uint8_t>(type);
-        hdr.pad[0] = hdr.pad[1] = hdr.pad[2] = 0;
-        std::memcpy(msg.data.data(), &hdr, sizeof(ControlHeader));
-        return msg;
-    }
-
-    /// Try to deserialize a control message.
-    /// Returns std::nullopt if the message is not a control message.
-    [[nodiscard]] inline std::optional<TransportControlType>
-    deserializeControl(const TransportMessage& message)
-    {
-        if (message.data.size() < sizeof(ControlHeader)) return std::nullopt;
-        ControlHeader hdr{};
-        std::memcpy(&hdr, message.data.data(), sizeof(ControlHeader));
-        if (hdr.magic != kVtscMagic) return std::nullopt;
-        return static_cast<TransportControlType>(hdr.type);
     }
 
 }  // namespace vis

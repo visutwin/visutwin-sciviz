@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,11 @@ namespace vis
         /// them out, and the isosurface extractors skip the cells that touch them, so a surface
         /// ends at a gap instead of bending toward a made-up value. See markMissing().
         std::vector<uint8_t> missing;
+        /// What the samples measure ("temperature") and the unit they are in ("K"); either may be
+        /// empty. Carried, never interpreted: readers fill them where a file says, a legend or an
+        /// axis shows them. Changing them alone needs no touch(), the samples being as they were.
+        std::string quantity;
+        std::string unit;
         /// Identifies the contents for caches (a GPU texture, an extracted surface): no two
         /// volumes of the process are ever given the same value, so a cache keyed on it cannot
         /// mistake one volume for another. 0 means "never stamped" and matches nothing. Call

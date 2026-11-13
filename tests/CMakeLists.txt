@@ -38,9 +38,27 @@ visutwin_viz_add_unit_test(visutwin-viz-parallel-tests parallel parallelTests.cp
 visutwin_viz_add_unit_test(visutwin-viz-data-model-tests data-model dataModelTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-unstructured-contour-tests unstructured-contour unstructuredContourTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-flow-features-tests flow-features flowFeaturesTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-integral-line-tests integral-lines integralLineTests.cpp)
+
+# The symmetric 3x3 eigensolver against Eigen, as an oracle. Eigen is a test-only dependency,
+# not in viz's manifest: the test is built when CMake finds it (Homebrew's eigen, a vcpkg
+# eigen3, or -DEigen3_DIR=...), and left out otherwise.
+find_package(Eigen3 CONFIG QUIET)
+if(TARGET Eigen3::Eigen)
+    visutwin_viz_add_unit_test(visutwin-viz-eigen-cross-check-tests eigen-cross-check eigenCrossCheckTests.cpp
+        LABELS oracle)
+    target_link_libraries(visutwin-viz-eigen-cross-check-tests PRIVATE Eigen3::Eigen)
+    message(STATUS "Eigen ${Eigen3_VERSION}: the eigensolver cross-check is built")
+else()
+    message(STATUS "Eigen not found: the eigensolver cross-check (eigen-cross-check) is left out")
+endif()
 visutwin_viz_add_unit_test(visutwin-viz-file-formats-tests file-formats fileFormatsTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-serialization
     snapshotSerializationTests.cpp LABELS insitu)
+# The transports and their JSON-RPC control channel (loopback TCP, POSIX shared memory).
+visutwin_viz_add_unit_test(visutwin-viz-insitu-transport-tests insitu-transport
+    insituTransportTests.cpp LABELS insitu)
+target_link_libraries(visutwin-viz-insitu-transport-tests PRIVATE visutwin::viz-insitu)
 visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component
     isosurfaceComponentTests.cpp ENGINE LABELS engine)
 visutwin_viz_add_unit_test(visutwin-viz-streamlines-component-tests streamlines-component

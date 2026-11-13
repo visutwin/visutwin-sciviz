@@ -6,6 +6,7 @@
 # (visutwin::viz-c), when installed, links canvas's C library.
 include(CMakeFindDependencyMacro)
 find_dependency(VisuTwinCanvas CONFIG)
+find_dependency(nlohmann_json CONFIG)
 find_dependency(imgui CONFIG)
 find_dependency(implot CONFIG)
 

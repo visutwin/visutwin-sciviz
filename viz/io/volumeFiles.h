@@ -9,7 +9,8 @@
 //          float sample type, raw or text encoded, either byte order, attached or in a detached
 //          data file, with spacings or axis-aligned space directions and a space origin. Written
 //          as float32, raw, little-endian, attached. Missing samples are written as NaN, and
-//          non-finite samples read back as missing.
+//          non-finite samples read back as missing. The header's `content` and `sample units`
+//          are the volume's quantity and unit, both ways.
 //   raw    a bare array whose layout the caller describes (dims, sample type, byte order, a
 //          header to skip): the commonest way scientific volumes are shared.
 //
@@ -17,6 +18,7 @@
 //
 #pragma once
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
@@ -168,6 +170,7 @@ namespace vis::io
         bool bigEndian = false, haveEndian = false;
         Vec3f spacing{1, 1, 1}, origin{0, 0, 0};
         size_t byteSkip = 0;
+        std::string content, sampleUnits;
         while (nextLine(line)) {
             if (line.empty()) break;              // the data follows
             if (line[0] == '#') continue;
@@ -214,6 +217,10 @@ namespace vis::io
                 in >> skip;
                 if (skip < 0) return R::fail("NRRD byte skip -1 (from the end) is not supported");
                 byteSkip = size_t(skip);
+            } else if (field == "content") {
+                content = value;
+            } else if (field == "sample units" || field == "sampleunits") {
+                sampleUnits = value;
             }
         }
         if (!type) return R::fail("the NRRD header has no type");
@@ -255,6 +262,8 @@ namespace vis::io
         setGeometry(*v, dims, domain);
         v->data.resize(*count);
         if (auto why = fill(*v, *data, offset, *type, bigEndian, text); !why.empty()) return R::fail(why);
+        v->quantity = content;
+        v->unit = sampleUnits;
         finish(*v);
         return {v, {}};
     }
@@ -276,7 +285,15 @@ namespace vis::io
              << "sizes: " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << '\n'
              << "space directions: (" << spacing[0] << ",0,0) (0," << spacing[1] << ",0) (0,0," << spacing[2] << ")\n"
              << "space origin: (" << v.domain.min[0] << ',' << v.domain.min[1] << ',' << v.domain.min[2] << ")\n"
-             << "encoding: raw\nendian: little\n\n";
+             << "encoding: raw\nendian: little\n";
+        // A header line ends at its newline, so one inside a name cannot be written.
+        auto oneLine = [](std::string s) {
+            std::replace_if(s.begin(), s.end(), [](const char c) { return c == '\n' || c == '\r'; }, ' ');
+            return s;
+        };
+        if (!v.quantity.empty()) head << "content: " << oneLine(v.quantity) << '\n';
+        if (!v.unit.empty()) head << "sample units: " << oneLine(v.unit) << '\n';
+        head << '\n';
         std::vector<uint8_t> body;
         body.reserve(v.data.size() * 4);
         for (size_t i = 0; i < v.data.size(); ++i) {

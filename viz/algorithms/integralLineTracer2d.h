@@ -8,7 +8,7 @@
 #include "../types/lineSet2d.h"
 #include "../types/seedSet2d.h"
 #include "../types/vectorField2d.h"
-#include "odeIntegrator2d.h"
+#include "integralLineCore.h"
 
 namespace vis
 {
@@ -34,6 +34,11 @@ namespace vis
         bool normalizeSamples = false;
         float minVelocity = 1.0e-8f;
         size_t minPoints = 2;
+        /// As in 3D (IntegralLineTrace3DParams): a step advancing less than this fraction of
+        /// stepSize ends the line (stagnation, float resolution); 0 turns it off.
+        float minProgressFraction = 1.0e-4f;
+        /// End a line that comes back to its seed there (an orbit drawn once round).
+        bool closeLoops = false;
     };
 
     class IntegralLineTracer2D
@@ -63,17 +68,10 @@ namespace vis
                     break;
                 case TraceDirection2D::Bidirectional:
                 default: {
-                    auto backward = traceOneDirection(field, seedWorld, cfg, -1.0f);
-                    auto forward = traceOneDirection(field, seedWorld, cfg, +1.0f);
-
-                    if (!backward.empty()) {
-                        std::reverse(backward.begin(), backward.end());
-                        if (!forward.empty()) {
-                            backward.pop_back();
-                        }
-                    }
-                    line.vertices = std::move(backward);
-                    line.vertices.insert(line.vertices.end(), forward.begin(), forward.end());
+                    bool closed = false;
+                    auto forward = traceOneDirection(field, seedWorld, cfg, +1.0f, &closed);
+                    line.vertices = closed ? std::move(forward)
+                                           : lines::joinHalves(traceOneDirection(field, seedWorld, cfg, -1.0f), forward);
                     break;
                 }
             }
@@ -105,63 +103,23 @@ namespace vis
         }
 
     private:
+        // One direction: the loop shared with 3D (integralLineCore.h).
         [[nodiscard]] static std::vector<LineVertex2D> traceOneDirection(
             const VectorField2D& field, const Vec2f seedWorld, const IntegralLineTrace2DParams& params,
-            const float sign)
+            const float sign, bool* closed = nullptr)
         {
-            std::vector<LineVertex2D> out;
-            if (!insideDomain(field, seedWorld)) {
-                return out;
-            }
-
-            Vec2f pos = seedWorld;
-            float t = 0.0f;
-
-            auto v = sampleVelocity(field, pos, params.normalizeSamples);
-            float speed = length(v);
-            if (speed < params.minVelocity) {
-                return out;
-            }
-
-            out.push_back(LineVertex2D{.position = pos, .velocity = v, .speed = speed, .time = t});
-
-            // Wrap bilinear field sampling (with optional normalization)
-            // as a Sampler2D for the unified IOdeIntegrator2D interface.
             const bool normalize = params.normalizeSamples;
-            const Sampler2D f = [&field, normalize](const Vec2f& p) -> Vec2f {
-                return sampleVelocity(field, p, normalize);
-            };
-
-            const EulerIntegrator2D euler;
-            const RK4Integrator2D   rk4;
-            const IOdeIntegrator2D& integrator =
-                (params.scheme == TraceIntegrationScheme2D::RK4)
-                    ? static_cast<const IOdeIntegrator2D&>(rk4)
-                    : static_cast<const IOdeIntegrator2D&>(euler);
-
-            for (int i = 0; i < params.steps; ++i) {
-                const float h = sign * params.stepSize;
-                const OdeStepResult2D r = integrator.step(f, pos, h);
-
-                if (!insideDomain(field, r.xNext)) {
-                    break;
-                }
-
-                const Vec2f nextV = sampleVelocity(field, r.xNext, params.normalizeSamples);
-                const float nextSpeed = length(nextV);
-                if (nextSpeed < params.minVelocity) {
-                    break;
-                }
-
-                // Arc-length parameter (unsigned); backward integration
-                // uses sign only to flip the step direction.
-                t += params.stepSize;
-                out.push_back(
-                    LineVertex2D{.position = r.xNext, .velocity = nextV, .speed = nextSpeed, .time = t});
-                pos = r.xNext;
-            }
-
-            return out;
+            const auto sample = [&field, normalize](const Vec2f& p) { return sampleVelocity(field, p, normalize); };
+            const auto steady = [&sample](const Vec2f& p, float) { return sample(p); };
+            const bool rk4 = params.scheme == TraceIntegrationScheme2D::RK4;
+            const lines::LoopParams loop{params.steps, params.stepSize, params.minVelocity, params.minProgressFraction,
+                params.closeLoops};
+            return lines::traceOneDirection<LineVertex2D, 2>(
+                sample,
+                [&](const Vec2f& x, const float h) {
+                    return rk4 ? lines::rk4Step<2>(steady, x, 0.0f, h) : lines::eulerStep<2>(steady, x, 0.0f, h);
+                },
+                [&field](const Vec2f& p) { return insideDomain(field, p); }, seedWorld, loop, sign, closed);
         }
 
         [[nodiscard]] static Vec2f dataToWorld(const VectorField2D& field, const Vec2f data)

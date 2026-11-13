@@ -24,14 +24,16 @@ endfunction()
 
 # ── In-situ coupling API (header-only, no renderer dependency) ─────────
 #
-# viz/insitu and viz/types use nothing but the standard library and POSIX, so a
-# simulation can push timesteps into the visualization pipeline without linking
-# canvas, ImGui or the rest of viz. Exported on its own for exactly that reason;
+# viz/insitu and viz/types use nothing but the standard library, POSIX and the
+# header-only nlohmann-json (the JSON-RPC control channel), so a simulation can push
+# timesteps into the visualization pipeline without linking canvas, ImGui or the
+# rest of viz. Exported on its own for exactly that reason;
 # visutwin-viz below builds on it.
 add_library(visutwin-viz-insitu INTERFACE)
 add_library(visutwin::viz-insitu ALIAS visutwin-viz-insitu)
 set_target_properties(visutwin-viz-insitu PROPERTIES EXPORT_NAME viz-insitu)
 target_compile_features(visutwin-viz-insitu INTERFACE cxx_std_23)
+target_link_libraries(visutwin-viz-insitu INTERFACE nlohmann_json::nlohmann_json)
 target_include_directories(visutwin-viz-insitu
     INTERFACE
         $<BUILD_INTERFACE:${VISUTWIN_VIZ_ROOT_DIR}>

@@ -191,16 +191,25 @@ namespace vis::vecmath
         const double l1 = 3.0 * q - l0 - l2;
         out.values = {float(l0), float(l1), float(l2)};
 
-        // The eigenvector of `lambda`: the largest cross product of two rows of A - lambda I.
+        // The eigenvector of `lambda`: the largest cross product of two rows of A - lambda I. In
+        // double, of the matrix scaled by p (its spread), so the products stay near 1 whatever
+        // its size: in float, unscaled, a tensor of entries near 1e-6 (a strain rate in SI units)
+        // gave products near 1e-12, under normalize()'s threshold, and zero eigenvectors.
         auto eigenvector = [&](const double lambda) {
-            const Vec3f r0{float(a00 - lambda), a01, a02}, r1{a01, float(a11 - lambda), a12}, r2{a02, a12, float(a22 - lambda)};
-            Vec3f best = cross(r0, r1);
-            for (const Vec3f& c : {cross(r0, r2), cross(r1, r2)}) {
-                if (dot(c, c) > dot(best, best)) {
-                    best = c;
-                }
+            using D3 = std::array<double, 3>;
+            const D3 r0{(a00 - lambda) / p, a01 / p, a02 / p}, r1{a01 / p, (a11 - lambda) / p, a12 / p},
+                r2{a02 / p, a12 / p, (a22 - lambda) / p};
+            auto crossD = [](const D3& a, const D3& b) {
+                return D3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+            };
+            auto norm2 = [](const D3& a) { return a[0] * a[0] + a[1] * a[1] + a[2] * a[2]; };
+            D3 best = crossD(r0, r1);
+            for (const D3& c : {crossD(r0, r2), crossD(r1, r2)}) {
+                if (norm2(c) > norm2(best)) best = c;
             }
-            return normalize(best);
+            const double length = std::sqrt(norm2(best));
+            if (!(length > 0.0)) return Vec3f{1, 0, 0};   // not reached: A is no multiple of I here
+            return Vec3f{float(best[0] / length), float(best[1] / length), float(best[2] / length)};
         };
         // Isolate the eigenvalue farthest from the other two, then solve the 2x2 rest.
         const bool topIsolated = (l0 - l1) >= (l1 - l2);

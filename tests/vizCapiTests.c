@@ -228,9 +228,39 @@ int main(void)
         strstr(text, "isosurface.isovalue = 0.5") && strstr(text, "isosurface.algorithm = marchingCubes"),
         "vt_entity_describe lists it like any component");
 
+    printf("\nquantities and units\n");
+    {
+        char small[4];
+        memset(text, 'x', 16);
+        check(vtv_data_get_quantity(engine, volume, text, sizeof(text), &length) == VT_OK && length == 0 && text[0] == 0 &&
+            vtv_data_get_unit(engine, volume, text, sizeof(text), &length) == VT_OK && length == 0,
+            "an uploaded volume starts with no quantity and no unit");
+        check(vtv_data_set_quantity(engine, volume, "distance", "m") == VT_OK &&
+            vtv_data_get_quantity(engine, volume, text, sizeof(text), &length) == VT_OK && strcmp(text, "distance") == 0 &&
+            length == 8 && vtv_data_get_unit(engine, volume, text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "m") == 0 && length == 1, "vtv_data_set_quantity names both, and they read back");
+        check(vtv_data_get_quantity(engine, volume, NULL, 0, &length) == VT_OK && length == 8,
+            "no buffer only reports the length");
+        check(vtv_data_get_quantity(engine, volume, small, sizeof(small), &length) == VT_ERROR_BUFFER_TOO_SMALL &&
+            length == 8 && strcmp(small, "dis") == 0, "a buffer too small is said so, with what fits and the length it needs");
+        check(vtv_data_set_quantity(engine, volume, NULL, "km") == VT_OK &&
+            vtv_data_get_quantity(engine, volume, text, sizeof(text), &length) == VT_OK && strcmp(text, "distance") == 0 &&
+            vtv_data_get_unit(engine, volume, text, sizeof(text), &length) == VT_OK && strcmp(text, "km") == 0,
+            "NULL leaves the quantity as it is while the unit changes");
+        check(vtv_data_set_quantity(engine, volume, "distance", "") == VT_OK &&
+            vtv_data_get_unit(engine, volume, text, sizeof(text), &length) == VT_OK && length == 0, "\"\" clears the unit");
+        check(vtv_data_set_quantity(engine, 999999, "x", "y") == VT_ERROR_NOT_FOUND &&
+            vtv_data_get_unit(engine, 999999, text, sizeof(text), &length) == VT_ERROR_NOT_FOUND,
+            "an id that is no volume or field is VT_ERROR_NOT_FOUND");
+        check(vtv_data_set_quantity(engine, volume, "distance", "m") == VT_OK, "(named again for what follows)");
+    }
+
     printf("\nnew data, release, removal\n");
     distance(data, 2.0f);
     check(vtv_volume_update(engine, volume, &vdesc) == VT_OK, "vtv_volume_update replaces the samples");
+    check(vtv_data_get_quantity(engine, volume, text, sizeof(text), &length) == VT_OK && strcmp(text, "distance") == 0 &&
+        vtv_data_get_unit(engine, volume, text, sizeof(text), &length) == VT_OK && strcmp(text, "m") == 0,
+        "and leaves its quantity and unit");
     check(vt_update(engine, dt) == VT_OK && isSphere(engine, iso, 0.25f),
         "and the next update draws the new surface (radius 0.25 at the same isovalue)");
     {
@@ -298,7 +328,7 @@ int main(void)
         check(f != NULL, "a NRRD file is written");
         if (f) {
             fprintf(f, "NRRD0004\ntype: float\ndimension: 3\nsizes: 4 3 2\nspacings: 0.5 1 2\n"
-                       "space origin: (1,2,3)\nencoding: raw\nendian: %s\n\n",
+                       "space origin: (1,2,3)\ncontent: air temperature\nsample units: K\nencoding: raw\nendian: %s\n\n",
                 *(const uint8_t*)&probe ? "little" : "big");
             fwrite(samples, sizeof(float), 24, f);
             fclose(f);
@@ -314,6 +344,9 @@ int main(void)
             "its box is the origin plus spacing times (dims - 1)");
         check(vinfo.value_min == 0.0f && vinfo.value_max == 22.0f && vinfo.missing_count == 1,
             "the NaN is missing and left out of the range");
+        check(vtv_data_get_quantity(engine, loaded, text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "air temperature") == 0 && vtv_data_get_unit(engine, loaded, text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "K") == 0, "its quantity and unit are the file's content and sample units");
         check(vt_component_add(engine, plain, "isosurface") == VT_OK &&
             vtv_isosurface_set_volume(engine, plain, loaded) == VT_OK && vtv_volume_release(engine, loaded) == VT_OK,
             "a loaded volume is attached and released like an uploaded one");
@@ -369,9 +402,13 @@ int main(void)
             "along it the speed is the radius");
 
         rotation(vectors, 2.0f, 2.0f);
+        check(vtv_data_set_quantity(engine, swirl, "velocity", "m/s") == VT_OK, "a vector field is named as a volume is");
         check(vtv_vector_field_update(engine, swirl, &fdesc) == VT_OK && vt_update(engine, dt) == VT_OK &&
             fabsf(floatProperty(engine, lines, "streamlines.lineSpeedMax") - 1.0f) < 0.02f,
             "vtv_vector_field_update retraces: twice the speed");
+        check(vtv_data_get_quantity(engine, swirl, text, sizeof(text), &length) == VT_OK && strcmp(text, "velocity") == 0 &&
+            vtv_data_get_unit(engine, swirl, text, sizeof(text), &length) == VT_OK && strcmp(text, "m/s") == 0,
+            "and keeps its quantity and unit through the update");
         check(vt_set_float(engine, lines, property("streamlines.radius"), 0.02f) == VT_OK &&
             vt_set_text(engine, lines, property("streamlines.colorBy"), "solid") == VT_OK &&
             vt_set_text(engine, lines, property("streamlines.transferFunction"), "plasma") == VT_OK &&

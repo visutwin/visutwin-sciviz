@@ -123,6 +123,16 @@ int main()
             solves = solves && vecmath::length(vecmath::sub(Ax, vecmath::scale(x, g.values[k]))) < 1e-4f;
         }
         check(solves, "a general matrix: A v = lambda v for each pair, descending");
+        // A tensor of entries near 1e-6 (a strain rate in SI units): its eigenvectors used to come
+        // out zero (cross products under normalize()'s threshold). Found by the Eigen cross-check.
+        const float s = 1e-6f;
+        const auto tiny = vecmath::symmetricEigen(a00 * s, a11 * s, a22 * s, a01 * s, a02 * s, a12 * s);
+        bool unit = true;
+        for (int k = 0; k < 3; ++k) {
+            unit = unit && near(vecmath::length(tiny.vectors[k]), 1, 1e-5f) &&
+                   near(std::abs(vecmath::dot(tiny.vectors[k], g.vectors[k])), 1, 1e-4f);
+        }
+        check(unit, "the same matrix times 1e-6: the same unit eigenvectors, not zero ones");
     }
 
     std::cout << "\nstream surfaces\n";

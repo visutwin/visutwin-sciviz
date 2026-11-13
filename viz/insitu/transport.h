@@ -1,90 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Abstract transport interface for inter-process in-situ coupling.
 //
-// Defines the communication channel between a simulation process (writer)
-// and a visualization process (reader).  Concrete implementations:
+// The channel between a simulation process (the writer) and a visualization process (the
+// reader). Concrete implementations:
 //   - SharedMemoryTransport — POSIX shm_open + mmap (same machine)
-//   - NetworkServerTransport / NetworkClientTransport — TCP sockets (remote)
+//   - NetworkServerTransport / NetworkClientTransport — TCP (same machine or across machines)
 //
-// The transport is bidirectional:
-//   - Primary flow (sim → viz): serialized Snapshot messages
-//   - Control flow (viz → sim): RequestSnapshot, Pause, Resume
+// A message is one of two kinds:
+//   - Binary: a serialized snapshot (snapshotSerialization.h), simulation to visualization.
+//   - Json: a JSON-RPC 2.0 message (rpc.h), either way: the visualization's requests and
+//     notifications (requestSnapshot, pause, status, the simulation's own methods) and the
+//     simulation's responses.
 //
-// Both directions use the same send()/receive() interface.  The caller
-// is responsible for distinguishing message types (snapshot vs control)
-// via the serialization layer (snapshotSerialization.h).
+// Thread use: one thread may send while another receives; sends from several threads are
+// serialized by the transport. interrupt() may be called from any thread to wake a blocked
+// open() or receive() so its thread can be joined; close() then releases everything, from the
+// thread that owns the transport, after that thread has stopped using it.
 //
 
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace vis
 {
-    // ── Transport message ────────────────────────────────────────────
+    /// What a message carries.
+    enum class MessageKind : uint8_t
+    {
+        Binary = 1,   ///< A serialized snapshot.
+        Json = 2,     ///< A JSON-RPC 2.0 message (UTF-8 text).
+    };
 
-    /// Opaque byte buffer passed through a transport channel.
-    /// Owns its memory.  Movable, not copyable (large payloads).
+    /// One message through a transport. Owns its bytes; move it, large payloads are not copied.
     struct TransportMessage
     {
+        MessageKind kind = MessageKind::Binary;
         std::vector<uint8_t> data;
 
         [[nodiscard]] bool empty() const { return data.empty(); }
         [[nodiscard]] size_t size() const { return data.size(); }
+
+        [[nodiscard]] static TransportMessage text(const std::string& s)
+        {
+            return {MessageKind::Json, std::vector<uint8_t>(s.begin(), s.end())};
+        }
+        [[nodiscard]] std::string asText() const { return {data.begin(), data.end()}; }
     };
 
-    // ── Transport status ─────────────────────────────────────────────
-
-    /// Result of a send() or receive() operation.
+    /// Result of a send() or receive().
     enum class TransportStatus : uint8_t
     {
-        Ok,           ///< Operation completed successfully.
-        WouldBlock,   ///< Non-blocking: no data available yet.
-        Disconnected, ///< Peer has disconnected.
-        Error         ///< Unrecoverable error (see errno / logs).
+        Ok,           ///< Done.
+        WouldBlock,   ///< Nothing to receive yet (or, for a send, no room yet): try again.
+        Disconnected, ///< The peer went away (or a stalled peer timed out).
+        Error         ///< Not open, a message too large, or a protocol violation; see lastError().
     };
 
-    // ── Control message types ────────────────────────────────────────
-
-    /// Control messages sent from visualization (reader) to simulation (writer).
-    enum class TransportControlType : uint8_t
-    {
-        RequestSnapshot = 1,  ///< On-demand: viz requests an immediate snapshot.
-        Pause           = 2,  ///< Pause periodic publishing.
-        Resume          = 3,  ///< Resume periodic publishing.
-    };
-
-    // ── Abstract transport ───────────────────────────────────────────
-
-    /// Abstract bidirectional transport channel for inter-process coupling.
-    ///
-    /// Implementations must be thread-safe for the intended usage pattern:
-    /// one thread calls send(), a different thread may call receive().
+    /// A bidirectional channel between the two processes.
     class Transport
     {
     public:
         virtual ~Transport() = default;
 
-        /// Open the transport channel.
-        /// For SharedMemory: creates or opens the shared memory region.
-        /// For Network: connects (client) or accepts (server).
-        /// @returns true on success.
+        /// Opens the channel: creates or attaches the shared region, or connects (client) or
+        /// accepts a client (server). False on failure, with lastError() saying why.
         virtual bool open() = 0;
 
-        /// Close the transport channel and release resources.
+        /// Releases the channel. Call it from the thread that owns the transport, once no other
+        /// thread is inside it (interrupt() first, then join that thread).
         virtual void close() = 0;
 
-        /// Check if the transport is currently open.
+        /// Wakes a thread blocked in open() or receive() on this transport, from any thread;
+        /// they return as if disconnected. The transport is then closed for use.
+        virtual void interrupt() {}
+
         [[nodiscard]] virtual bool isOpen() const = 0;
 
-        /// Send a message through the transport.
-        /// Non-blocking for SharedMemory; may block briefly for Network.
+        /// Sends a message. May block briefly (TCP); never raises a signal.
         virtual TransportStatus send(TransportMessage message) = 0;
 
-        /// Receive a message from the transport (non-blocking).
-        /// Returns WouldBlock if no message is available.
+        /// Receives the next message without waiting: WouldBlock when there is none.
         virtual TransportStatus receive(TransportMessage& out) = 0;
+
+        /// Why the last open, send or receive failed (empty when nothing has).
+        [[nodiscard]] virtual std::string lastError() const { return {}; }
     };
 
 }  // namespace vis

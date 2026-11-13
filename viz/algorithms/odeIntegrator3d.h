@@ -23,6 +23,7 @@
 #include <functional>
 
 #include "../types/vectorTypes.h"
+#include "integralLineCore.h"
 
 namespace vis
 {
@@ -100,9 +101,8 @@ namespace vis
             const Vec3f& x, const float t, const float h,
             const OdeStepParams3D& /*params*/) const override
         {
-            const Vec3f k1 = f(x, t);
             OdeStepResult3D r;
-            r.xNext = {x[0] + h * k1[0], x[1] + h * k1[1], x[2] + h * k1[2]};
+            r.xNext = lines::eulerStep<3>(f, x, t, h);
             r.tNext = t + h;
             r.hNext = h;
             return r;
@@ -120,13 +120,8 @@ namespace vis
             const Vec3f& x, const float t, const float h,
             const OdeStepParams3D& /*params*/) const override
         {
-            const float h2 = h * 0.5f;
-            const Vec3f k1 = f(x, t);
-            const Vec3f mid{x[0] + h2 * k1[0], x[1] + h2 * k1[1], x[2] + h2 * k1[2]};
-            const Vec3f k2 = f(mid, t + h2);
-
             OdeStepResult3D r;
-            r.xNext = {x[0] + h * k2[0], x[1] + h * k2[1], x[2] + h * k2[2]};
+            r.xNext = lines::midpointStep<3>(f, x, t, h);
             r.tNext = t + h;
             r.hNext = h;
             return r;
@@ -150,25 +145,8 @@ namespace vis
             const Vec3f& x, const float t, const float h,
             const OdeStepParams3D& /*params*/) const override
         {
-            const float h2 = h * 0.5f;
-
-            const Vec3f k1 = f(x, t);
-            const Vec3f p1{x[0] + k1[0] * h2, x[1] + k1[1] * h2, x[2] + k1[2] * h2};
-
-            const Vec3f k2 = f(p1, t + h2);
-            const Vec3f p2{x[0] + k2[0] * h2, x[1] + k2[1] * h2, x[2] + k2[2] * h2};
-
-            const Vec3f k3 = f(p2, t + h2);
-            const Vec3f p3{x[0] + k3[0] * h, x[1] + k3[1] * h, x[2] + k3[2] * h};
-
-            const Vec3f k4 = f(p3, t + h);
-
             OdeStepResult3D r;
-            r.xNext = {
-                x[0] + (k1[0] + 2.0f * (k2[0] + k3[0]) + k4[0]) * h / 6.0f,
-                x[1] + (k1[1] + 2.0f * (k2[1] + k3[1]) + k4[1]) * h / 6.0f,
-                x[2] + (k1[2] + 2.0f * (k2[2] + k3[2]) + k4[2]) * h / 6.0f,
-            };
+            r.xNext = lines::rk4Step<3>(f, x, t, h);
             r.tNext = t + h;
             r.hNext = h;
             return r;

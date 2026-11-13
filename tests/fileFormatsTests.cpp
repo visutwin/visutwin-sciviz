@@ -101,6 +101,16 @@ int main()
         const bool written = writeNrrd(file("v.nrrd"), v, &error);
         const auto back = readNrrd(file("v.nrrd"));
         check(written && back && sameVolume(v, *back.value), "a volume survives a write and a read: dims, box, values, missing samples");
+        check(back && back.value->quantity.empty() && back.value->unit.empty(), "one with no quantity or unit reads back with none");
+    }
+    {
+        Volume3D v = sampleVolume();
+        v.quantity = "air temperature";
+        v.unit = "K";
+        const bool written = writeNrrd(file("q.nrrd"), v);
+        const auto back = readNrrd(file("q.nrrd"));
+        check(written && back && sameVolume(v, *back.value) && back.value->quantity == "air temperature" && back.value->unit == "K",
+            "its quantity and unit go through the header's content and sample units");
     }
     {
         write("u16.nrrd", "NRRD0004\n# comment\ntype: unsigned short\ndimension: 3\nsizes: 2 2 1\nencoding: raw\nendian: big\n"
@@ -166,6 +176,19 @@ int main()
         f.domain = {{0, 0, 0}, {2, 1, 1}};
         f.resize({3, 2, 2});
         for (size_t i = 0; i < f.values.size(); ++i) f.values[i] = {float(i), -float(i), 0.5f};
+        check(r && r.value->volume && r.value->volume->quantity == "density", "the scalars' name is the volume's quantity" + mode);
+        {
+            Volume3D named = sampleVolume();
+            named.quantity = "wind speed";
+            writeVtk(file("n.vtk"), named, binary);
+            const auto rn = readVtk(file("n.vtk"));
+            check(rn && rn.value->volume && rn.value->scalarName == "wind_speed" && rn.value->volume->quantity == "wind_speed",
+                "written with no name, a volume's quantity names its scalars (one token: spaces as '_')" + mode);
+            writeVtk(file("u.vtk"), sampleVolume(), binary);
+            const auto ru = readVtk(file("u.vtk"));
+            check(ru && ru.value->volume && ru.value->scalarName == "scalars" && ru.value->volume->quantity.empty(),
+                "and one with none is written as \"scalars\", which reads back as no quantity" + mode);
+        }
         writeVtk(file("f.vtk"), f, binary);
         const auto rf = readVtk(file("f.vtk"));
         check(rf && rf.value->vectorField && rf.value->vectorField->values == f.values && rf.value->vectorField->dims == f.dims,

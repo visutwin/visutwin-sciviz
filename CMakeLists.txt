@@ -23,6 +23,8 @@ find_package(VisuTwinCanvas CONFIG REQUIRED)
 message(STATUS "visutwin-canvas: ${VisuTwinCanvas_DIR} (shared=${VISUTWIN_CANVAS_SHARED})")
 
 # ── ImGui / ImPlot (viz's own deps, not in canvas) ────────────────────
+# JSON-RPC for the in-situ control channel (viz/insitu/rpc.h).
+find_package(nlohmann_json CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(implot CONFIG REQUIRED)
 

@@ -15,10 +15,13 @@
 //
 // The first SCALARS (one component) and the first VECTORS of the POINT_DATA are read; either
 // may be missing. Written: Volume3D, VectorField3D and the unstructured scalar field, with
-// missing samples as NaN.
+// missing samples as NaN. A Volume3D's or VectorField3D's quantity is its array's name, both ways
+// (the format has nowhere to put a unit).
 //
 #pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -179,6 +182,27 @@ namespace vis::io
         }
     }
 
+    namespace detail_vtk
+    {
+        /// A field's quantity from its array name: the name as the file has it, or nothing for
+        /// the placeholders the writers here give an unnamed field, which say nothing about it.
+        inline std::string quantityOf(const std::string& name)
+        {
+            return name == "scalars" || name == "vectors" ? std::string{} : name;
+        }
+
+        /// The array name a field is written under: `name` when given, else its quantity as one
+        /// token, else `fallback`.
+        inline std::string arrayName(const std::string& name, std::string quantity, const char* fallback)
+        {
+            if (!name.empty()) return name;
+            for (auto& c : quantity) {
+                if (std::isspace(static_cast<unsigned char>(c))) c = '_';
+            }
+            return quantity.empty() ? std::string(fallback) : quantity;
+        }
+    }
+
     [[nodiscard]] inline Result<VtkData> readVtk(const std::string& path)
     {
         using namespace detail_vtk;
@@ -311,6 +335,7 @@ namespace vis::io
                 v->data.resize(scalars.size());
                 for (size_t i = 0; i < scalars.size(); ++i) v->data[i] = float(scalars[i]);
                 v->markMissing([](const float x) { return !std::isfinite(x); });
+                v->quantity = quantityOf(out->scalarName);
                 v->touch();
                 out->volume = v;
             }
@@ -319,6 +344,7 @@ namespace vis::io
                 f->domain = domain;
                 f->resize(d);
                 for (size_t i = 0; i < f->values.size(); ++i) f->values[i] = {float(vectors[3 * i]), float(vectors[3 * i + 1]), float(vectors[3 * i + 2])};
+                f->quantity = quantityOf(out->vectorName);
                 out->vectorField = f;
             }
         } else if (out->dataset == "RECTILINEAR_GRID") {
@@ -462,9 +488,10 @@ namespace vis::io
         }
     }
 
-    /// STRUCTURED_POINTS with point SCALARS `name`.
+    /// STRUCTURED_POINTS with point SCALARS `name`; left empty, the volume's quantity (spaces
+    /// as '_'), or "scalars" when it has none.
     inline bool writeVtk(const std::string& path, const Volume3D& v, const bool binary = true,
-        const std::string& name = "scalars", std::string* error = nullptr)
+        const std::string& name = {}, std::string* error = nullptr)
     {
         using namespace detail_vtk;
         if (!v.valid()) { if (error) *error = "the volume is not valid"; return false; }
@@ -474,16 +501,18 @@ namespace vis::io
         h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << "\nORIGIN "
           << v.domain.min[0] << ' ' << v.domain.min[1] << ' ' << v.domain.min[2] << "\nSPACING ";
         for (int a = 0; a < 3; ++a) h << (v.domain.max[a] - v.domain.min[a]) / float(std::max(v.dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
-        h << "POINT_DATA " << v.data.size() << "\nSCALARS " << name << " float 1\nLOOKUP_TABLE default\n";
+        h << "POINT_DATA " << v.data.size() << "\nSCALARS " << arrayName(name, v.quantity, "scalars")
+          << " float 1\nLOOKUP_TABLE default\n";
         line(body, h.str());
         std::string unused;
         floats(unused, body, binary, withNaN(v));
         return writeFile(path, header("visutwin-viz volume", binary), body, error);
     }
 
-    /// STRUCTURED_POINTS with point VECTORS `name`.
+    /// STRUCTURED_POINTS with point VECTORS `name`; left empty, the field's quantity (spaces as
+    /// '_'), or "vectors" when it has none.
     inline bool writeVtk(const std::string& path, const VectorField3D& f, const bool binary = true,
-        const std::string& name = "vectors", std::string* error = nullptr)
+        const std::string& name = {}, std::string* error = nullptr)
     {
         using namespace detail_vtk;
         if (!f.valid()) { if (error) *error = "the field is not valid"; return false; }
@@ -493,7 +522,7 @@ namespace vis::io
         h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << f.dims[0] << ' ' << f.dims[1] << ' ' << f.dims[2] << "\nORIGIN "
           << f.domain.min[0] << ' ' << f.domain.min[1] << ' ' << f.domain.min[2] << "\nSPACING ";
         for (int a = 0; a < 3; ++a) h << (f.domain.max[a] - f.domain.min[a]) / float(std::max(f.dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
-        h << "POINT_DATA " << f.values.size() << "\nVECTORS " << name << " float\n";
+        h << "POINT_DATA " << f.values.size() << "\nVECTORS " << arrayName(name, f.quantity, "vectors") << " float\n";
         line(body, h.str());
         std::vector<float> flat;
         flat.reserve(f.values.size() * 3);

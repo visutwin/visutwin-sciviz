@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "fieldInterface3d.h"
@@ -32,6 +33,10 @@ namespace vis
         Vec3i dims{0, 0, 0};
         Domain3D domain{};
         std::vector<Vec3f> values{};
+        /// What the vectors measure ("velocity") and the unit they are in ("m/s"); either may be
+        /// empty. Carried, never interpreted (see Volume3D::quantity).
+        std::string quantity;
+        std::string unit;
         /// Identifies the contents for caches (traced lines, a GPU texture). touch() stamps a value
         /// no field in the process has had, so a cache keyed on it never mistakes one field for
         /// another; 0 means "never stamped". Call touch() after changing dims, domain or values.

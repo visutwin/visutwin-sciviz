@@ -21,6 +21,7 @@
     { "name": "libwebp",        "default-features": false },
     { "name": "assimp" },
     { "name": "boost-core" },
+    { "name": "nlohmann-json" },
     {
       "name": "imgui",
       "default-features": false,

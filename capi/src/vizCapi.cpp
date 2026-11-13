@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cctype>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <limits>
@@ -219,6 +220,53 @@ namespace
         return VT_OK;
     }
 
+    // The quantity and unit of a volume or a vector field of this engine (ids are unique across
+    // both kinds), or a status. The pointers are into the object `keep` holds.
+    vt_status quantityOf(vt_engine* engine, const uint64_t data, std::shared_ptr<void>& keep, std::string*& quantity,
+        std::string*& unit)
+    {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (const auto it = volumes->volumes.find(data); it != volumes->volumes.end()) {
+            keep = it->second;
+            quantity = &it->second->quantity;
+            unit = &it->second->unit;
+            return VT_OK;
+        }
+        if (const auto it = volumes->fields.find(data); it != volumes->fields.end()) {
+            keep = it->second;
+            quantity = &it->second->quantity;
+            unit = &it->second->unit;
+            return VT_OK;
+        }
+        return fail(VT_ERROR_NOT_FOUND, "no volume or vector field " + std::to_string(data) + " in this engine");
+    }
+
+    // Writes `text` as the canvas library writes a string (the two-call pattern): no buffer only
+    // reports the length.
+    vt_status writeString(const std::string& text, char* buffer, const size_t capacity, size_t* length)
+    {
+        if (length) {
+            *length = text.size();
+        }
+        if (!buffer) {
+            return VT_OK;
+        }
+        if (capacity == 0) {
+            return fail(VT_ERROR_BUFFER_TOO_SMALL, "a buffer of capacity 0");
+        }
+        const size_t copied = std::min(text.size(), capacity - 1);
+        std::memcpy(buffer, text.data(), copied);
+        buffer[copied] = '\0';
+        if (copied < text.size()) {
+            return fail(VT_ERROR_BUFFER_TOO_SMALL, "the text needs " + std::to_string(text.size() + 1) + " bytes");
+        }
+        return VT_OK;
+    }
+
     // The entity of an engine by id, or a status.
     vt_status entityOf(vt_engine* engine, const vt_entity entity, Entity*& out)
     {
@@ -327,7 +375,10 @@ vt_status vtv_volume_update(vt_engine* engine, const vtv_volume volume, const vt
             return status;
         }
         // In place: the isosurfaces extracting from it hold this same object, and its new
-        // version (volumeFrom touched it) tells them to re-extract.
+        // version (volumeFrom touched it) tells them to re-extract. What it measures is not the
+        // desc's to say, so it stays.
+        replacement.quantity = std::move(target->quantity);
+        replacement.unit = std::move(target->unit);
         *target = std::move(replacement);
         return VT_OK;
     });
@@ -539,6 +590,8 @@ vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field fiel
         if (const vt_status status = fieldFrom(desc, replacement); status != VT_OK) {
             return status;
         }
+        replacement.quantity = std::move(target->quantity);   // not the desc's to say: they stay
+        replacement.unit = std::move(target->unit);
         *target = std::move(replacement);
         return VT_OK;
     });
@@ -727,5 +780,49 @@ vt_status vtv_entity_set_seeds(vt_engine* engine, const vt_entity entity, const 
         if (paths) paths->setSeeds(points);
         if (surface) surface->setSeeds(points);
         return VT_OK;
+    });
+}
+
+// ---- Quantities and units ---------------------------------------------------------------------
+
+vt_status vtv_data_set_quantity(vt_engine* engine, const uint64_t data, const char* quantity, const char* unit)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<void> keep;
+        std::string* q = nullptr;
+        std::string* u = nullptr;
+        if (const vt_status status = quantityOf(engine, data, keep, q, u); status != VT_OK) {
+            return status;
+        }
+        if (quantity) *q = quantity;
+        if (unit) *u = unit;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_data_get_quantity(vt_engine* engine, const uint64_t data, char* buffer, const size_t capacity,
+    size_t* length)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<void> keep;
+        std::string* q = nullptr;
+        std::string* u = nullptr;
+        if (const vt_status status = quantityOf(engine, data, keep, q, u); status != VT_OK) {
+            return status;
+        }
+        return writeString(*q, buffer, capacity, length);
+    });
+}
+
+vt_status vtv_data_get_unit(vt_engine* engine, const uint64_t data, char* buffer, const size_t capacity, size_t* length)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<void> keep;
+        std::string* q = nullptr;
+        std::string* u = nullptr;
+        if (const vt_status status = quantityOf(engine, data, keep, q, u); status != VT_OK) {
+            return status;
+        }
+        return writeString(*u, buffer, capacity, length);
     });
 }
