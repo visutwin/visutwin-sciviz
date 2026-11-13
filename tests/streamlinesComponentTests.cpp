@@ -236,12 +236,38 @@ int main()
         }
         check(perLine, "each line's values are its own radius");
 
+        std::cout << "\nthe value window\n";
+        const ColorScale follows = lines->colorScale();
+        check(follows.valid && follows.quantity == "temperature" && follows.unit == "K" && near(follows.min, 0.25f, 0.01f) &&
+                  near(follows.max, 0.75f, 0.01f) && lines->valueAutoRange(),
+            "by default the colours span what the lines meet, and colorScale says so, with the quantity and unit");
+        engine->update(frame);
+        check(lines->buildCount() == builds + 1, "following the lines costs no second build");
+        check(write(*e, "streamlines.valueMax", 2.0f) && !lines->valueAutoRange() && near(lines->valueMin(), 0.25f, 0.01f),
+            "setting one end turns that off, keeping the other where it was");
+        check(write(*e, "streamlines.valueMin", 0.0f), "(and the other end)");
+        engine->update(frame);
+        const ColorScale held = lines->colorScale();
+        check(lines->traceCount() == traces && lines->buildCount() == builds + 2 && held.min == 0.0f && held.max == 2.0f &&
+                  near(lines->lineValueMin(), 0.25f, 0.01f),
+            "the window holds at what was set, rebuilding without retracing; what the lines meet is still reported");
+        lines->setSeeds({{0.5f, 0.0f, 0.0f}});
+        engine->update(frame);
+        check(near(lines->lineValueMax(), 0.5f, 0.01f) && lines->colorScale().max == 2.0f,
+            "other lines meet other values, and the window stays: a colour keeps its value");
+        check(write(*e, "streamlines.valueAutoRange", true) && near(lines->valueMax(), 0.5f, 0.01f), "set back to follow, it follows");
+        lines->setSeeds({{0.25f, 0.0f, 0.0f}, {0.75f, 0.0f, 0.3f}});
+        engine->update(frame);
+        const auto tracesNow = lines->traceCount();
+        const auto buildsNow = lines->buildCount();
+
         radius->touch();
         engine->update(frame);
-        check(lines->traceCount() == traces && lines->buildCount() == builds + 2, "the volume touched in place rebuilds again");
+        check(lines->traceCount() == tracesNow && lines->buildCount() == buildsNow + 1, "the volume touched in place rebuilds again");
         lines->setColorVolume(nullptr);
         engine->update(frame);
-        check(drawnMesh(*e) != nullptr && lines->buildCount() == builds + 3, "and taken away, the lines are drawn solid again");
+        check(drawnMesh(*e) != nullptr && lines->buildCount() == buildsNow + 2 && !lines->colorScale().valid,
+            "and taken away, the lines are drawn solid again, with no colour scale to show");
     }
 
     std::cout << "\nremoved\n";

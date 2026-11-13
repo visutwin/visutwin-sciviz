@@ -61,6 +61,10 @@ namespace vis
         [[nodiscard]] bool fieldChanged() override;
         [[nodiscard]] Polyline3D traceSeed(const Vec3f& seed, size_t index) const override;
         void forgetField() override { _hasKey = false; }
+        [[nodiscard]] std::string fieldUnit() const override
+        {
+            return _fields.empty() || !_fields.front() ? std::string{} : _fields.front()->unit;
+        }
 
     private:
         [[nodiscard]] Vec3f sample(const Vec3f& p, float t) const;

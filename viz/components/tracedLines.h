@@ -17,18 +17,21 @@
 // Colour: by speed (the field's, through a transfer function over a window that follows the
 // lines unless set), by time along the line (arc length for a streamline, physical time for a
 // pathline, over the lines' own span), by a scalar volume sampled along the lines (temperature
-// along streamlines: setColorVolume, over the sampled values' own range), or one colour.
+// along streamlines: setColorVolume, over a value window that follows what the lines meet unless
+// set), or one colour.
 //
 #pragma once
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "core/math/color.h"
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "../data/colorScale.h"
 #include "../types/lineSet3d.h"
 #include "../types/vectorTypes.h"
 
@@ -113,11 +116,26 @@ namespace vis
 
         /// The scalar volume the lines are coloured by when colorBy is Volume: sampled at every
         /// vertex and kept as a channel of lines() under the volume's quantity ("value" when it
-        /// has none), mapped through the transfer function over the sampled values' range. It is
-        /// sampled where the lines are, so its box must be in the field's own coordinates. With
-        /// none set, colorBy Volume draws the solid colour.
+        /// has none), mapped through the transfer function over the value window. It is sampled
+        /// where the lines are, so its box must be in the field's own coordinates. With none
+        /// set, colorBy Volume draws the solid colour.
         void setColorVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& colorVolume() const { return _colorVolume; }
+
+        /// The value window (colorBy Volume) follows the values the lines meet; off, valueMin and
+        /// valueMax hold, so a colour keeps its value from one set of lines, or one time step,
+        /// to the next. Setting an end turns it off, the other end staying where it was shown.
+        [[nodiscard]] bool valueAutoRange() const { return _valueAutoRange; }
+        void setValueAutoRange(bool value);
+        [[nodiscard]] float valueMin() const;
+        void setValueMin(float value);
+        [[nodiscard]] float valueMax() const;
+        void setValueMax(float value);
+
+        /// What the lines' colours mean now: the transfer function and the values at its ends,
+        /// for speed (in the field's unit), time, or the colour volume's quantity. Not valid
+        /// when the lines are one colour, or there are none.
+        [[nodiscard]] ColorScale colorScale() const;
 
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
@@ -156,6 +174,8 @@ namespace vis
         /// One line from a seed in the field's coordinates; each vertex's speed is the field's.
         /// Called in parallel, from several threads at once.
         [[nodiscard]] virtual Polyline3D traceSeed(const Vec3f& seed, size_t index) const = 0;
+        /// The unit of the field's vectors (and so of a speed), when it says; empty otherwise.
+        [[nodiscard]] virtual std::string fieldUnit() const { return {}; }
         /// Forgets what fieldChanged() remembered, so the next call reports a change.
         virtual void forgetField() = 0;
 
@@ -184,6 +204,9 @@ namespace vis
         float _speedMin = 0.0f;
         float _speedMax = 1.0f;
         std::shared_ptr<const Volume3D> _colorVolume;
+        bool _valueAutoRange = true;
+        float _valueMin = 0.0f;
+        float _valueMax = 1.0f;
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
 
@@ -208,6 +231,11 @@ namespace vis
             float speedMax = 0.0f;
             const Volume3D* colorVolume = nullptr;
             uint64_t colorVolumeVersion = 0;
+            // The window as set, not as it works out: what the lines meet is known only once
+            // they are built, and must not ask for a second build.
+            bool valueAutoRange = true;
+            float valueMin = 0.0f;
+            float valueMax = 0.0f;
             bool operator==(const BuildKey&) const = default;
         };
         SeedKey _seeded;

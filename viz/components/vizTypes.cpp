@@ -15,6 +15,9 @@
 #include "framework/properties/propertyTable.h"
 #include "framework/script/scriptRegistry.h"
 
+#include "framework/components/screen/screenComponent.h"
+
+#include "colorLegend.h"
 #include "isosurface.h"
 #include "pathlines.h"
 #include "streamSurface.h"
@@ -260,7 +263,8 @@ namespace vis
                     .options({{static_cast<int>(ColorBy::Speed), "speed"}, {static_cast<int>(ColorBy::Solid), "solid"},
                         {static_cast<int>(ColorBy::Time), "time"}, {static_cast<int>(ColorBy::Volume), "volume"}})
                     .describe("Speed over the speed window, time along the line over its span, a scalar volume's "
-                        "value along the line over its span (the colour volume, set from C++ or the C API), or one colour.")
+                        "value along the line over the value window (the colour volume, set from C++ or the C API), "
+                        "or one colour.")
                 .property("transferFunction", [](const T& s) { return PresetIndex(s.transferFunction()); },
                     [](T& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
                     .options(transferOptions())
@@ -273,6 +277,13 @@ namespace vis
                     .describe("The speed mapped to the transfer function's start (sets autoRange off).")
                 .property("speedMax", &T::speedMax, &T::setSpeedMax)
                     .describe("The speed mapped to its end (sets autoRange off).")
+                .property("valueAutoRange", &T::valueAutoRange, &T::setValueAutoRange)
+                    .describe("The value window (colorBy volume) is the range the lines meet; off, valueMin and "
+                        "valueMax hold, so a colour keeps its value from one time step to the next.")
+                .property("valueMin", &T::valueMin, &T::setValueMin)
+                    .describe("The colour volume's value mapped to the transfer function's start (sets valueAutoRange off).")
+                .property("valueMax", &T::valueMax, &T::setValueMax)
+                    .describe("The value mapped to its end (sets valueAutoRange off).")
                 .property("gloss", &T::gloss, &T::setGloss)
                     .range(0.0f, 1.0f, 0.01f)
                 .property("lineCount", &T::lineCount)
@@ -379,6 +390,82 @@ namespace vis
         }
     }
 
+    namespace
+    {
+        bool removeColorLegend(Entity& entity)
+        {
+            auto* legend = scriptOf<ColorLegend>(entity);
+            if (!legend) {
+                return false;
+            }
+            const bool ownsScreen = legend->ownsScreenComponent();
+            legend->clear();   // the elements it drew, while it is still there to say which
+            if (!entity.removeComponent<ScriptComponent>()) {
+                return false;
+            }
+            if (ownsScreen) {
+                entity.removeComponent<ScreenComponent>();
+            }
+            return true;
+        }
+
+        void registerColorLegend(PropertyRegistry& registry)
+        {
+            using L = ColorLegend;
+            auto type = registry.registerType<L>("colorLegend",
+                "A colour legend in a corner of the screen for another entity's volumeRender, streamlines or "
+                "pathlines (source): their colours as a bar between the values at its ends, ticked at round numbers "
+                "and titled with the quantity and unit. A script on an entity of its own, which it makes a screen "
+                "(a screen component, added when the entity has none); removing it removes what it drew. Its text "
+                "needs a font file (fontFile); without one the bar and ticks are drawn alone.",
+                [](Entity& entity) { return scriptOf<L>(entity); });
+            type.component(addScript<L>, removeColorLegend);
+            type.property("enabled", [](const L& s) { return s.enabled(); }, [](L& s, const bool value) { s.setEnabled(value); })
+                .property("source", &L::source, &L::setSource)
+                    .describe("The entity whose colours it explains; none draws nothing.")
+                .property("title", [](const L& s) { return std::string(s.title()); },
+                    [](L& s, const std::string& value) { s.setTitle(value); })
+                    .describe("In place of the source's quantity; empty for the source's own.")
+                .property("fontFile", [](const L& s) { return std::string(s.fontFile()); },
+                    [](L& s, const std::string& value) { s.setFontFile(value); })
+                    .describe("The font the text is drawn with: a file in canvas's JSON font format. Empty for no text.")
+                .property("fontSize", &L::fontSize, &L::setFontSize)
+                    .range(4.0f, 64.0f, 1.0f)
+                .property("tickCount", &L::tickCount, &L::setTickCount)
+                    .range(2.0f, 20.0f, 1.0f)
+                    .describe("About how many ticks; they fall on round numbers.")
+                .property("corner", &L::corner, &L::setCorner)
+                    .options({{static_cast<int>(L::Corner::BottomRight), "bottomRight"}, {static_cast<int>(L::Corner::TopRight), "topRight"},
+                        {static_cast<int>(L::Corner::BottomLeft), "bottomLeft"}, {static_cast<int>(L::Corner::TopLeft), "topLeft"}})
+                    .describe("The corner of the screen it sits in.")
+                .property("barWidth", &L::barWidth, &L::setBarWidth)
+                    .range(1.0f, 100.0f, 1.0f)
+                    .describe("The bar's width, in the screen's pixels.")
+                .property("barLength", &L::barLength, &L::setBarLength)
+                    .range(8.0f, 1000.0f, 1.0f)
+                    .describe("Its length.")
+                .property("margin", &L::margin, &L::setMargin)
+                    .range(0.0f, 200.0f, 1.0f)
+                    .describe("Its distance from the screen's edges.")
+                .property("textColor", &L::textColor, &L::setTextColor)
+                    .describe("The colour of the text and the tick marks.")
+                .property("shown", &L::shown)
+                    .describe("Whether a legend is drawn now: the source colours by a value.")
+                .property("rangeMin", &L::rangeMin)
+                    .describe("The value at the bar's start.")
+                .property("rangeMax", &L::rangeMax)
+                    .describe("The value at its end.")
+                .property("caption", [](const L& s) { return std::string(s.caption()); })
+                    .describe("The title as drawn: the quantity, then the labels' common exponent and the unit.")
+                .property("tickLabels", [](const L& s) { return std::string(s.tickLabels()); })
+                    .describe("The ticks' labels from the bar's start, joined by spaces.")
+                .property("ticks", &L::ticks)
+                    .describe("How many ticks the bar has.")
+                .property("hasText", &L::hasText)
+                    .describe("Whether the labels and the title are drawn: a font is there.");
+        }
+    }
+
     void registerVizTypes()
     {
         static std::once_flag once;
@@ -398,6 +485,9 @@ namespace vis
             }
             if (!registry.type("streamSurface")) {
                 registerStreamSurface(registry);
+            }
+            if (!registry.type("colorLegend")) {
+                registerColorLegend(registry);
             }
         });
     }

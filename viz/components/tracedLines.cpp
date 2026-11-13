@@ -88,6 +88,23 @@ namespace vis
 
     void TracedLines::setColor(const Color& value) { _color = value; }
     void TracedLines::setColorVolume(std::shared_ptr<const Volume3D> volume) { _colorVolume = std::move(volume); }
+    void TracedLines::setValueAutoRange(const bool value) { _valueAutoRange = value; }
+
+    float TracedLines::valueMin() const { return _valueAutoRange ? _lineValueMin : _valueMin; }
+    void TracedLines::setValueMin(const float value)
+    {
+        if (_valueAutoRange) _valueMax = _lineValueMax;   // the other end stays where it was shown
+        _valueMin = value;
+        _valueAutoRange = false;
+    }
+
+    float TracedLines::valueMax() const { return _valueAutoRange ? _lineValueMax : _valueMax; }
+    void TracedLines::setValueMax(const float value)
+    {
+        if (_valueAutoRange) _valueMin = _lineValueMin;
+        _valueMax = value;
+        _valueAutoRange = false;
+    }
     void TracedLines::setAutoRange(const bool value) { _autoRange = value; }
 
     float TracedLines::speedMin() const { return _autoRange ? _lineSpeedMin : _speedMin; }
@@ -104,6 +121,42 @@ namespace vis
         if (_autoRange) _speedMin = _lineSpeedMin;
         _speedMax = value;
         _autoRange = false;
+    }
+
+    ColorScale TracedLines::colorScale() const
+    {
+        ColorScale scale;
+        if (_lines.empty() || _colorBy == ColorBy::Solid) {
+            return scale;
+        }
+        const auto names = presets::names();
+        scale.colors = presets::byName(names[static_cast<size_t>(_transferFunction)]);
+        switch (_colorBy) {
+            case ColorBy::Speed:
+                scale.min = speedMin();
+                scale.max = speedMax();
+                scale.quantity = "speed";
+                scale.unit = fieldUnit();
+                break;
+            case ColorBy::Time:
+                scale.min = _lineTimeMin;
+                scale.max = _lineTimeMax;
+                scale.quantity = "time";
+                break;
+            case ColorBy::Volume:
+                if (!_colorVolume || !_colorVolume->valid()) {
+                    return scale;   // drawn in the solid colour
+                }
+                scale.min = valueMin();
+                scale.max = valueMax();
+                scale.quantity = _colorVolume->quantity.empty() ? std::string("value") : _colorVolume->quantity;
+                scale.unit = _colorVolume->unit;
+                break;
+            case ColorBy::Solid:
+                return scale;
+        }
+        scale.valid = true;
+        return scale;
     }
 
     float TracedLines::gloss() const { return _material->gloss(); }
@@ -137,7 +190,8 @@ namespace vis
             trace();
         }
         const BuildKey buildKey{_traceCount, _radius, _colorBy, _transferFunction, _color.r, _color.g, _color.b,
-            _color.a, speedMin(), speedMax(), _colorVolume.get(), _colorVolume ? _colorVolume->version : 0};
+            _color.a, speedMin(), speedMax(), _colorVolume.get(), _colorVolume ? _colorVolume->version : 0,
+            _valueAutoRange, _valueAutoRange ? 0.0f : _valueMin, _valueAutoRange ? 0.0f : _valueMax};
         if (!_hasBuilt || !(buildKey == _built)) {
             _built = buildKey;
             _hasBuilt = true;
@@ -257,8 +311,8 @@ namespace vis
             source = &recoloured;
             _lineValueMin = channel.min;
             _lineValueMax = channel.max;
-            params.speedMin = channel.min;
-            params.speedMax = std::max(channel.max, channel.min + 1.0e-20f);
+            params.speedMin = valueMin();
+            params.speedMax = std::max(valueMax(), params.speedMin + 1.0e-20f);
         } else {
             params.speedMin = speedMin();
             params.speedMax = std::max(speedMax(), params.speedMin + 1.0e-20f);

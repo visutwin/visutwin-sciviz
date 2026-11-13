@@ -57,8 +57,8 @@ extern "C" {
 VTV_API uint32_t vtv_api_version(void);
 
 /** Registers viz's component types with the shared property table: "isosurface",
- *  "volumeRender" (direct volume rendering), (0.4) "streamlines" and (0.5) "pathlines" and
- *  "streamSurface". Call it once
+ *  "volumeRender" (direct volume rendering), (0.4) "streamlines", (0.5) "pathlines" and
+ *  "streamSurface" and (0.6) "colorLegend". Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -215,12 +215,27 @@ VTV_API vt_status vtv_data_get_unit(vt_engine* engine, uint64_t data, char* buff
 
 /** The scalar volume an entity's traced lines (its streamlines, its pathlines, or both) are
  *  coloured by when their colorBy is "volume" ("streamlines.colorBy"): its value at each point of
- *  a line, through the transfer function, over the range the lines meet
- *  ("streamlines.lineValueMin" / "lineValueMax"). The volume is sampled where the lines are, so
+ *  a line, through the transfer function, over the value window: the range the lines meet
+ *  ("streamlines.lineValueMin" / "lineValueMax") unless "streamlines.valueMin" / "valueMax" set
+ *  one that holds from one time step to the next. The volume is sampled where the lines are, so
  *  its box is in the vector field's coordinates. 0 for none, which draws the solid colour. The
  *  lines keep the volume alive after vtv_volume_release. VT_ERROR_NO_TARGET when the entity has
  *  neither. */
 VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
+
+/* ---- Colour legends (0.6) -------------------------------------------------------------------- */
+
+/* A colour legend needs no call of its own: it is the component "colorLegend" on an entity of its
+ * own, pointed at the entity whose colours it explains, and everything about it is a property:
+ *
+ *     vt_entity_create(engine, 0, "Legend", &legend);
+ *     vt_component_add(engine, legend, "colorLegend");
+ *     vt_set_entity(engine, legend, source, cloud);        (vt_property_find("colorLegend.source"))
+ *     vt_set_string(engine, legend, fontFile, "fonts/roboto-regular.json");
+ *
+ * Its title is the quantity and unit of what the source shows (vtv_data_set_quantity). The font
+ * file is in the canvas library's JSON font format; neither library installs one, and without it
+ * the legend is its bar and ticks alone. */
 
 /* ---- Transfer functions given by hand (0.6) ------------------------------------------------- */
 

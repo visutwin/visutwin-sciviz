@@ -377,9 +377,156 @@ static void modes(void)
     free(image);
 }
 
+/* A legend for a volume drawn in greys over the window 0 to 1, bottom left. A legend is measured
+ * in the screen's pixels, the window's 320 by 240, and the frame read back is that screen at 200
+ * by 150: five frame pixels to eight of the screen's. So the bar is asked for at 48 by 160, 17 in
+ * from the corner, to be 30 by 100 in the frame, a little over 10 in: columns 10 to 40 and (rows
+ * counted from the top) rows 40 to 140, give or take one, dark at the bottom. Its ticks are every
+ * 0.2, to the bar's right. One is a screen pixel thick, less than a frame pixel, and is seen in
+ * the frame only where it lies over a pixel's centre, which the 17 puts the one at 0.4 over: 40
+ * frame pixels up the bar, row 99. */
+static int red(const uint8_t* image, const int x, const int y)
+{
+    return image[((size_t)y * WIDTH + (size_t)x) * 4];
+}
+
+/* Whether anything brighter than `level` is drawn in the columns x0 to x1 of the rows y0 to y1. */
+static int anyAbove(const uint8_t* image, const int level, const int x0, const int x1, const int y0, const int y1)
+{
+    int x, y;
+    for (y = y0; y <= y1; ++y) {
+        for (x = x0; x <= x1; ++x) {
+            if (red(image, x, y) > level) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void legend(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity cloud = 0, camera = 0, key = 0;
+    vtv_volume field = 0;
+    vtv_volume_desc vdesc;
+    float* data = (float*)malloc(sizeof(float) * DIM * DIM * DIM);
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    char text[256];
+    size_t length = 0;
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, flag = 0;
+    int i;
+
+    printf("\na colour legend\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(image);
+        return;
+    }
+    for (i = 0; i < DIM * DIM * DIM; ++i) {
+        data[i] = 1.0f;
+    }
+    memset(&vdesc, 0, sizeof(vdesc));
+    vdesc.size = sizeof(vdesc);
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = DIM;
+    vdesc.data = data;
+    vdesc.count = DIM * DIM * DIM;
+    vdesc.domain_min = (vt_vec3){-1, -1, -1};
+    vdesc.domain_max = (vt_vec3){1, 1, 1};
+    vtv_volume_create(engine, &vdesc, &field);
+    vt_entity_create(engine, 0, "Cloud", &cloud);
+    vt_component_add(engine, cloud, "volumeRender");
+    vtv_entity_set_volume(engine, cloud, field);
+    vt_set_text(engine, cloud, property("volumeRender.transferFunction"), "grayscale");
+    vt_set_float(engine, cloud, property("volumeRender.density"), 0.0f);   /* the volume itself unseen */
+    vt_set_bool(engine, cloud, property("volumeRender.autoWindow"), 0);
+    vt_set_float(engine, cloud, property("volumeRender.windowMin"), 0.0f);
+    vt_set_float(engine, cloud, property("volumeRender.windowMax"), 1.0f);
+    vt_entity_create(engine, 0, "Camera", &camera);
+    vt_component_add(engine, camera, "camera");
+    vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0.5f, 1});
+    vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4});
+    vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT);
+
+    check(vt_entity_create(engine, 0, "Legend", &key) == VT_OK && vt_component_add(engine, key, "colorLegend") == VT_OK &&
+        vt_set_entity(engine, key, property("colorLegend.source"), cloud) == VT_OK &&
+        vt_set_text(engine, key, property("colorLegend.corner"), "bottomLeft") == VT_OK &&
+        vt_set_float(engine, key, property("colorLegend.barWidth"), 48.0f) == VT_OK &&
+        vt_set_float(engine, key, property("colorLegend.barLength"), 160.0f) == VT_OK &&
+        vt_set_float(engine, key, property("colorLegend.margin"), 17.0f) == VT_OK &&
+        vt_set_int(engine, key, property("colorLegend.fontSize"), 24) == VT_OK, "a legend for the volume, bottom left");
+    for (i = 0; i < 6; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    check(vt_get_bool(engine, key, property("colorLegend.shown"), &flag) == VT_OK && flag == 1 &&
+        vt_get_bool(engine, key, property("colorLegend.hasText"), &flag) == VT_OK && flag == 0,
+        "it is shown, without text: no font was given");
+    check(vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h) == VT_OK, "the frame is read back");
+    printf("  bar, bottom to top: %d %d %d; beside it %d\n", red(image, 25, 135), red(image, 25, 90), red(image, 25, 45),
+        red(image, 60, 90));
+    check(red(image, 25, 135) < 40 && red(image, 25, 45) > 215 && red(image, 25, 90) > 100 && red(image, 25, 90) < 160,
+        "the bar is the transfer function, its start at the bottom: dark, mid grey, light");
+    check(red(image, 5, 90) < 40 && red(image, 25, 147) < 40 && red(image, 25, 30) < 40,
+        "it sits a margin in from the corner, and is as long as asked");
+    check(anyAbove(image, 40, 42, 43, 98, 100) && !anyAbove(image, 40, 42, 43, 86, 94) && !anyAbove(image, 40, 42, 43, 104, 112),
+        "a tick mark stands beside it at 0.4, and none between the ticks");
+    check(!anyAbove(image, 40, 48, 150, 30, 148), "and nothing else is drawn: no labels");
+
+#ifdef VTV_TEST_FONT
+    check(vt_set_string(engine, key, property("colorLegend.fontFile"), VTV_TEST_FONT) == VT_OK, "given a font file");
+    for (i = 0; i < 4; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    check(vt_get_bool(engine, key, property("colorLegend.hasText"), &flag) == VT_OK && flag == 1, "it has text");
+    check(anyAbove(image, 150, 48, 90, 95, 105), "a label is drawn beside the tick at 0.4");
+    check(anyAbove(image, 150, 48, 90, 35, 45) && anyAbove(image, 150, 48, 90, 135, 145), "and beside the ticks at the bar's two ends");
+    check(red(image, 25, 135) < 40 && red(image, 25, 45) > 215, "the bar stays where it was");
+    check(vt_set_string(engine, key, property("colorLegend.fontFile"), "no-such-font.json") == VT_OK, "a font file that is not there");
+    for (i = 0; i < 4; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    check(vt_get_bool(engine, key, property("colorLegend.hasText"), &flag) == VT_OK && flag == 0 &&
+        !anyAbove(image, 40, 48, 150, 30, 148) && red(image, 25, 45) > 215, "leaves the bar and ticks, without text");
+#else
+    printf("  (no font file found beside this checkout: the labels are not drawn)\n");
+#endif
+
+    check(vt_get_string(engine, key, property("colorLegend.tickLabels"), text, sizeof(text), &length) == VT_OK &&
+        strcmp(text, "0.0 0.2 0.4 0.6 0.8 1.0") == 0, "its ticks are the round numbers of the window");
+    check(vt_set_text(engine, key, property("colorLegend.corner"), "topRight") == VT_OK, "moved to the top right");
+    for (i = 0; i < 4; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    check(red(image, 25, 90) < 40 && anyAbove(image, 150, 150, 190, 10, 30),
+        "the bottom left is clear and the bar is at the top right");
+    check(vt_component_remove(engine, key, "colorLegend") == VT_OK, "removed");
+    for (i = 0; i < 3; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    check(!anyAbove(image, 40, 0, WIDTH - 1, 0, HEIGHT - 1), "nothing of it is left on screen");
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(image);
+}
+
 int main(void)
 {
     vtv_register_types();
+    legend();
     modes();
     missingAndStops();
     run(0, "multisampled (the window's 4x)");

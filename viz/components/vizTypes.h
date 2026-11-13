@@ -12,6 +12,7 @@
 //
 //   isosurface     vis::Isosurface: the surface where a scalar volume crosses a value
 //   volumeRender   vis::VolumeRender: direct volume rendering through a transfer function
+//   colorLegend    vis::ColorLegend: what another entity's colours mean, in a corner of the screen
 //
 #pragma once
 

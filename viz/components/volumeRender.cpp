@@ -163,6 +163,39 @@ namespace vis
         ++_transferVersion;
     }
 
+    TransferFunction1D VolumeRender::transferFunctionInUse() const
+    {
+        if (_stops.empty()) {
+            const auto names = presets::names();
+            return presets::byName(names[static_cast<size_t>(_transferFunction)]);
+        }
+        // The table runs from 0 to 1: stops across the window as they are, stops at data values
+        // over their own span (which is then the window).
+        std::vector<TFStop> placed = _stops;
+        const float lo = _stops.front().position;
+        const float span = _stops.back().position - lo;
+        for (auto& stop : placed) {
+            stop.position = _stopSpace == StopSpace::Values ? (span > 0.0f ? (stop.position - lo) / span : 0.0f)
+                                                             : std::clamp(stop.position, 0.0f, 1.0f);
+        }
+        return TransferFunction1D(std::move(placed), "custom");
+    }
+
+    ColorScale VolumeRender::colorScale() const
+    {
+        ColorScale scale;
+        if (!_volume || !_volume->valid()) {
+            return scale;
+        }
+        scale.colors = transferFunctionInUse();
+        scale.min = effectiveWindowMin();
+        scale.max = effectiveWindowMax();
+        scale.quantity = _volume->quantity;
+        scale.unit = _volume->unit;
+        scale.valid = true;
+        return scale;
+    }
+
     float VolumeRender::effectiveWindowMin() const
     {
         if (!_stops.empty() && _stopSpace == StopSpace::Values) return _stops.front().position;
@@ -307,23 +340,7 @@ namespace vis
             std::tie(_valueMin, _valueMax) = _volume->valueRange();
         }
         if (_uploadedTransfer != _transferVersion) {
-            TransferFunction1D function;
-            if (_stops.empty()) {
-                const auto names = presets::names();
-                function = presets::byName(names[static_cast<size_t>(_transferFunction)]);
-            } else {
-                // The table runs from 0 to 1: stops across the window as they are, stops at data
-                // values over their own span (which postUpdate makes the window).
-                std::vector<TFStop> placed = _stops;
-                const float lo = _stops.front().position;
-                const float span = _stops.back().position - lo;
-                for (auto& stop : placed) {
-                    stop.position = _stopSpace == StopSpace::Values ? (span > 0.0f ? (stop.position - lo) / span : 0.0f)
-                                                                     : std::clamp(stop.position, 0.0f, 1.0f);
-                }
-                function = TransferFunction1D(std::move(placed), "custom");
-            }
-            auto tf = TransferFunctionTexture::create(function, device, 256);
+            auto tf = TransferFunctionTexture::create(transferFunctionInUse(), device, 256);
             _transferTexture = tf ? tf->texture : nullptr;
             if (_transferTexture) {
                 _transferTexture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);

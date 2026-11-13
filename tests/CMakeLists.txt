@@ -39,6 +39,7 @@ visutwin_viz_add_unit_test(visutwin-viz-data-model-tests data-model dataModelTes
 visutwin_viz_add_unit_test(visutwin-viz-unstructured-contour-tests unstructured-contour unstructuredContourTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-flow-features-tests flow-features flowFeaturesTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-integral-line-tests integral-lines integralLineTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-axis-ticks-tests axis-ticks axisTicksTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-shader-composer-tests volume-shader-composer
     volumeShaderComposerTests.cpp)
 
@@ -85,6 +86,13 @@ if(APPLE)
         add_executable(visutwin-viz-capi-gpu-tests vizCapiGpuTests.c)
         set_target_properties(visutwin-viz-capi-gpu-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         target_link_libraries(visutwin-viz-capi-gpu-tests PRIVATE visutwin-viz-c)
+        # The colour legend's text needs a font file, which neither library installs: canvas's
+        # Roboto, when a canvas checkout sits beside this one. Without it the labels go untested.
+        set(_vizTestFont "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-canvas/assets/fonts/roboto-regular.json")
+        if(EXISTS "${_vizTestFont}")
+            get_filename_component(_vizTestFont "${_vizTestFont}" ABSOLUTE)
+            target_compile_definitions(visutwin-viz-capi-gpu-tests PRIVATE VTV_TEST_FONT="${_vizTestFont}")
+        endif()
         add_test(NAME viz-capi-gpu COMMAND visutwin-viz-capi-gpu-tests)
         set_tests_properties(viz-capi-gpu PROPERTIES LABELS gpu)
     endif()

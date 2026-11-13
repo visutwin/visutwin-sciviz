@@ -51,6 +51,7 @@
 #include "framework/entityId.h"
 #include "framework/script/script.h"
 
+#include "../data/colorScale.h"
 #include "../data/transferFunction.h"
 #include "../volume.h"
 
@@ -112,6 +113,11 @@ namespace vis
         void setTransferStops(std::vector<TFStop> stops, StopSpace space = StopSpace::Window);
         [[nodiscard]] const std::vector<TFStop>& transferStops() const { return _stops; }
         [[nodiscard]] StopSpace transferStopSpace() const { return _stopSpace; }
+
+        /// What the colours mean now: the transfer function in use (the stops given by hand, or
+        /// the preset), the window it spans, and the volume's quantity and unit. Not valid with
+        /// no volume.
+        [[nodiscard]] ColorScale colorScale() const;
 
         /// Where a sample's opacity comes from.
         [[nodiscard]] OpacityFrom opacityFrom() const { return _opacityFrom; }
@@ -197,6 +203,7 @@ namespace vis
         void syncTextures();
         void ensureDrawn();
         [[nodiscard]] std::string wantedVariant() const;
+        [[nodiscard]] TransferFunction1D transferFunctionInUse() const;
         void releaseDepthRequest();
         visutwin::canvas::Entity* findCamera() const;
 

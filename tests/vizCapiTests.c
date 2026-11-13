@@ -374,6 +374,59 @@ int main(void)
         remove("viz-capi-bad.nrrd");
     }
 
+    printf("\na colour legend\n");
+    {
+        /* On the null backend nothing is drawn; what the legend works out is still there to read. */
+        vt_entity haze = 0, key = 0;
+        vtv_volume pressure = 0;
+        vtv_volume_desc pdesc;
+        vt_type legendType = 0;
+        int32_t shown = -1, ticks = -1, has = -1;
+        float lo = -1.0f, hi = -1.0f;
+        distance(data, 1.0f);
+        pdesc = volumeDesc(data);
+        check(vt_type_find("colorLegend", &legendType) == VT_OK, "canvas's schema lists colorLegend");
+        check(vtv_volume_create(engine, &pdesc, &pressure) == VT_OK &&
+            vtv_data_set_quantity(engine, pressure, "pressure", "Pa") == VT_OK &&
+            vt_entity_create(engine, 0, "Haze", &haze) == VT_OK && vt_component_add(engine, haze, "volumeRender") == VT_OK &&
+            vtv_entity_set_volume(engine, haze, pressure) == VT_OK &&
+            vt_set_bool(engine, haze, property("volumeRender.autoWindow"), 0) == VT_OK &&
+            vt_set_float(engine, haze, property("volumeRender.windowMin"), 0.0f) == VT_OK &&
+            vt_set_float(engine, haze, property("volumeRender.windowMax"), 250000.0f) == VT_OK,
+            "a volume of pressure in Pa, rendered over the window 0 to 250000");
+        check(vt_entity_create(engine, 0, "Legend", &key) == VT_OK && vt_component_add(engine, key, "colorLegend") == VT_OK &&
+            vt_update(engine, dt) == VT_OK && vt_get_bool(engine, key, property("colorLegend.shown"), &shown) == VT_OK &&
+            shown == 0, "a legend with no source shows nothing");
+        check(vt_set_entity(engine, key, property("colorLegend.source"), haze) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_update(engine, dt) == VT_OK && vt_get_bool(engine, key, property("colorLegend.shown"), &shown) == VT_OK &&
+            shown == 1, "pointed at the volume's entity, it is shown");
+        check(vt_get_float(engine, key, property("colorLegend.rangeMin"), &lo) == VT_OK &&
+            vt_get_float(engine, key, property("colorLegend.rangeMax"), &hi) == VT_OK && lo == 0.0f && hi == 250000.0f,
+            "its range is the volume's window");
+        check(vt_get_string(engine, key, property("colorLegend.caption"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "pressure (x10^3 Pa)") == 0, "its title is the quantity, the labels' common exponent and the unit");
+        check(vt_get_string(engine, key, property("colorLegend.tickLabels"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "0 50 100 150 200 250") == 0 && vt_get_int(engine, key, property("colorLegend.ticks"), &ticks) == VT_OK &&
+            ticks == 6, "its ticks are round numbers, in thousands");
+        check(vt_get_bool(engine, key, property("colorLegend.hasText"), &has) == VT_OK && has == 0, "with no font it has no text");
+        check(vt_set_string(engine, key, property("colorLegend.title"), "p") == VT_OK &&
+            vt_set_float(engine, haze, property("volumeRender.windowMax"), 2.0f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_update(engine, dt) == VT_OK &&
+            vt_get_string(engine, key, property("colorLegend.caption"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "p (Pa)") == 0 &&
+            vt_get_string(engine, key, property("colorLegend.tickLabels"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "0.0 0.5 1.0 1.5 2.0") == 0, "a title of its own and a new window: it follows its source");
+        check(vt_set_entity(engine, key, property("colorLegend.source"), plain) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_bool(engine, key, property("colorLegend.shown"), &shown) == VT_OK && shown == 0,
+            "pointed at an entity that colours nothing, it is hidden");
+        check(vt_component_has(engine, key, "screen", &has) == VT_OK && has == 1 &&
+            vt_component_remove(engine, key, "colorLegend") == VT_OK &&
+            vt_component_has(engine, key, "screen", &has) == VT_OK && has == 0,
+            "it made its entity a screen, and its removal takes the screen component with it");
+        vt_component_remove(engine, haze, "volumeRender");
+        vtv_volume_release(engine, pressure);
+    }
+
     printf("\nvector fields and streamlines\n");
     {
         float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);
@@ -409,6 +462,29 @@ int main(void)
         check(vtv_data_get_quantity(engine, swirl, text, sizeof(text), &length) == VT_OK && strcmp(text, "velocity") == 0 &&
             vtv_data_get_unit(engine, swirl, text, sizeof(text), &length) == VT_OK && strcmp(text, "m/s") == 0,
             "and keeps its quantity and unit through the update");
+        {
+            vt_entity key = 0;
+            int32_t shown = -1;
+            float hi = -1.0f;
+            check(vt_entity_create(engine, 0, "LineLegend", &key) == VT_OK &&
+                vt_component_add(engine, key, "colorLegend") == VT_OK &&
+                vt_set_entity(engine, key, property("colorLegend.source"), lines) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_update(engine, dt) == VT_OK &&
+                vt_get_string(engine, key, property("colorLegend.caption"), text, sizeof(text), &length) == VT_OK &&
+                strcmp(text, "speed (m/s)") == 0 &&
+                vt_get_float(engine, key, property("colorLegend.rangeMax"), &hi) == VT_OK && fabsf(hi - 1.0f) < 0.02f,
+                "a legend for the streamlines: speed, in the field's unit, up to the lines' fastest");
+            check(vt_set_text(engine, lines, property("streamlines.colorBy"), "time") == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_update(engine, dt) == VT_OK &&
+                vt_get_string(engine, key, property("colorLegend.caption"), text, sizeof(text), &length) == VT_OK &&
+                strcmp(text, "time") == 0, "coloured by time, it says time");
+            check(vt_set_text(engine, lines, property("streamlines.colorBy"), "solid") == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_update(engine, dt) == VT_OK && vt_get_bool(engine, key, property("colorLegend.shown"), &shown) == VT_OK &&
+                shown == 0, "and lines in one colour need no legend");
+            check(vt_set_text(engine, lines, property("streamlines.colorBy"), "speed") == VT_OK &&
+                vt_entity_destroy(engine, key) == VT_OK && vt_update(engine, dt) == VT_OK,
+                "(the legend's entity destroyed, with what it drew)");
+        }
         check(vt_set_float(engine, lines, property("streamlines.radius"), 0.02f) == VT_OK &&
             vt_set_text(engine, lines, property("streamlines.colorBy"), "solid") == VT_OK &&
             vt_set_text(engine, lines, property("streamlines.transferFunction"), "plasma") == VT_OK &&

@@ -44,6 +44,7 @@ namespace vis
         [[nodiscard]] bool fieldChanged() override;
         [[nodiscard]] Polyline3D traceSeed(const Vec3f& seed, size_t index) const override;
         void forgetField() override { _hasKey = false; }
+        [[nodiscard]] std::string fieldUnit() const override { return _field ? _field->unit : std::string{}; }
 
     private:
         std::shared_ptr<const VectorField3D> _field;
