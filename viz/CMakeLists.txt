@@ -69,7 +69,10 @@ target_link_libraries(visutwin-viz-overlay
 add_library(visutwin-viz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/rendering/volumeShaderComposer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/isosurface.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/pathlines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/streamlines.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/streamSurface.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/tracedLines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/volumeRender.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/vizTypes.cpp
 )

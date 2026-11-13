@@ -16,6 +16,8 @@
 #include "framework/script/scriptRegistry.h"
 
 #include "isosurface.h"
+#include "pathlines.h"
+#include "streamSurface.h"
 #include "streamlines.h"
 #include "volumeRender.h"
 #include "../data/transferFunctionPresets.h"
@@ -189,71 +191,156 @@ namespace vis
 
     namespace
     {
-        void registerStreamlines(PropertyRegistry& registry)
+        std::vector<EnumOption> transferOptions()
         {
-            auto type = registry.registerType<Streamlines>("streamlines",
-                "Streamlines of a vector field: from seeds spread through a box (or given), the lines a "
-                "massless particle follows, drawn as tubes coloured by the field's speed. Drawn by the "
-                "entity's render component (added when it has none); a script on its script component, "
-                "removed as the isosurface is. The field is set from C++ (Streamlines::setField) or "
-                "uploaded through the C API.",
-                [](Entity& entity) { return scriptOf<Streamlines>(entity); });
-            type.component(addScript<Streamlines>, removeScript<Streamlines>);
             std::vector<EnumOption> transfer;
             const auto names = presets::names();
             for (size_t i = 0; i < names.size(); ++i) {
                 transfer.push_back({static_cast<int>(i), names[i]});
             }
-            type.property("enabled", [](const Streamlines& s) { return s.enabled(); },
-                    [](Streamlines& s, const bool value) { s.setEnabled(value); })
-                .property("seedCount", &Streamlines::seedCount, &Streamlines::setSeedCount)
+            return transfer;
+        }
+
+        /// What streamlines and pathlines share (TracedLines): seeding, drawing, colouring and
+        /// what was traced.
+        template <class T>
+        void addTracedLineProperties(TypeBuilder<T>& type)
+        {
+            using Direction = TracedLines::Direction;
+            using ColorBy = TracedLines::ColorBy;
+            type.property("enabled", [](const T& s) { return s.enabled(); }, [](T& s, const bool value) { s.setEnabled(value); })
+                .property("seedCount", &T::seedCount, &T::setSeedCount)
                     .range(1.0f, 4096.0f, 1.0f)
                     .describe("Seeds spread evenly through the seed box (ignored while seeds are given).")
-                .property("seedMin", &Streamlines::seedMin, &Streamlines::setSeedMin)
+                .property("seedMin", &T::seedMin, &T::setSeedMin)
                     .describe("The seed box's low corner, as fractions (0 to 1) of the field's box.")
-                .property("seedMax", &Streamlines::seedMax, &Streamlines::setSeedMax)
+                .property("seedMax", &T::seedMax, &T::setSeedMax)
                     .describe("Its high corner; equal to seedMin on an axis, the seeds lie in a plane.")
-                .property("direction", &Streamlines::direction, &Streamlines::setDirection)
-                    .options({{static_cast<int>(Streamlines::Direction::Forward), "forward"},
-                        {static_cast<int>(Streamlines::Direction::Backward), "backward"},
-                        {static_cast<int>(Streamlines::Direction::Both), "both"}})
+                .property("direction", &T::direction, &T::setDirection)
+                    .options({{static_cast<int>(Direction::Forward), "forward"},
+                        {static_cast<int>(Direction::Backward), "backward"}, {static_cast<int>(Direction::Both), "both"}})
                     .describe("Traced along the flow, against it, or both ways from each seed.")
-                .property("stepSize", &Streamlines::stepSize, &Streamlines::setStepSize)
-                    .range(0.0005f, 0.05f, 0.0005f)
-                    .describe("One step's length, as a fraction of the field's longest side.")
-                .property("maxSteps", &Streamlines::maxSteps, &Streamlines::setMaxSteps)
+                .property("maxSteps", &T::maxSteps, &T::setMaxSteps)
                     .range(10.0f, 10000.0f, 10.0f)
-                    .describe("Steps each way, at most; a line also ends where it leaves the box or "
-                              "the field vanishes.")
-                .property("radius", &Streamlines::radius, &Streamlines::setRadius)
+                    .describe("Steps each way, at most.")
+                .property("radius", &T::radius, &T::setRadius)
                     .range(0.0f, 0.05f, 0.0005f)
                     .describe("The tubes' radius, as a fraction of the field's longest side.")
-                .property("colorBy", &Streamlines::colorBy, &Streamlines::setColorBy)
-                    .options({{static_cast<int>(Streamlines::ColorBy::Speed), "speed"},
-                        {static_cast<int>(Streamlines::ColorBy::Solid), "solid"}})
-                    .describe("Speed through the transfer function, or one colour.")
-                .property("transferFunction", [](const Streamlines& s) { return PresetIndex(s.transferFunction()); },
-                    [](Streamlines& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
-                    .options(transfer)
-                    .describe("The colours speeds map to, over the speed window.")
-                .property("color", &Streamlines::color, &Streamlines::setColor)
+                .property("colorBy", &T::colorBy, &T::setColorBy)
+                    .options({{static_cast<int>(ColorBy::Speed), "speed"}, {static_cast<int>(ColorBy::Solid), "solid"},
+                        {static_cast<int>(ColorBy::Time), "time"}})
+                    .describe("Speed over the speed window, time along the line over its span, or one colour.")
+                .property("transferFunction", [](const T& s) { return PresetIndex(s.transferFunction()); },
+                    [](T& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                    .describe("The colours speeds (or times) map to.")
+                .property("color", &T::color, &T::setColor)
                     .describe("Every line's colour when colorBy is solid (sRGB).")
-                .property("autoRange", &Streamlines::autoRange, &Streamlines::setAutoRange)
+                .property("autoRange", &T::autoRange, &T::setAutoRange)
                     .describe("The speed window is the traced lines' range; off, speedMin and speedMax hold.")
-                .property("speedMin", &Streamlines::speedMin, &Streamlines::setSpeedMin)
+                .property("speedMin", &T::speedMin, &T::setSpeedMin)
                     .describe("The speed mapped to the transfer function's start (sets autoRange off).")
-                .property("speedMax", &Streamlines::speedMax, &Streamlines::setSpeedMax)
+                .property("speedMax", &T::speedMax, &T::setSpeedMax)
                     .describe("The speed mapped to its end (sets autoRange off).")
-                .property("gloss", &Streamlines::gloss, &Streamlines::setGloss)
+                .property("gloss", &T::gloss, &T::setGloss)
                     .range(0.0f, 1.0f, 0.01f)
-                .property("lineCount", &Streamlines::lineCount)
+                .property("lineCount", &T::lineCount)
                     .describe("Lines traced (seeds outside the box, or where the field vanishes, give none).")
-                .property("vertexCount", &Streamlines::vertexCount)
+                .property("vertexCount", &T::vertexCount)
                     .describe("Points along all the lines.")
-                .property("lineSpeedMin", &Streamlines::lineSpeedMin)
+                .property("lineSpeedMin", &T::lineSpeedMin)
                     .describe("The lowest speed along the lines.")
-                .property("lineSpeedMax", &Streamlines::lineSpeedMax)
-                    .describe("The highest speed along the lines.");
+                .property("lineSpeedMax", &T::lineSpeedMax)
+                    .describe("The highest speed along the lines.")
+                .property("lineTimeMin", &T::lineTimeMin)
+                    .describe("The earliest time along the lines (arc length for streamlines).")
+                .property("lineTimeMax", &T::lineTimeMax)
+                    .describe("The latest.");
+        }
+
+        void registerStreamlines(PropertyRegistry& registry)
+        {
+            auto type = registry.registerType<Streamlines>("streamlines",
+                "Streamlines of a vector field: from seeds spread through a box (or given), the lines a "
+                "massless particle follows with the field frozen, drawn as tubes coloured by the field's "
+                "speed. Drawn by the entity's render component (added when it has none); a script on its "
+                "script component, removed as the isosurface is. The field is set from C++ "
+                "(Streamlines::setField) or uploaded through the C API.",
+                [](Entity& entity) { return scriptOf<Streamlines>(entity); });
+            type.component(addScript<Streamlines>, removeScript<Streamlines>);
+            addTracedLineProperties(type);
+            type.property("stepSize", &Streamlines::stepSize, &Streamlines::setStepSize)
+                .range(0.0005f, 0.05f, 0.0005f)
+                .describe("One step's length, as a fraction of the field's longest side.");
+        }
+
+        void registerPathlines(PropertyRegistry& registry)
+        {
+            auto type = registry.registerType<Pathlines>("pathlines",
+                "Pathlines of a vector field that changes in time: particles released at startTime from "
+                "seeds spread through a box (or given), followed through a series of snapshots "
+                "interpolated in time, drawn as tubes coloured by speed or by time. Ends where the "
+                "series does. Drawn by the entity's render component; a script on its script component. "
+                "The series is set from C++ (Pathlines::setFields) or uploaded through the C API.",
+                [](Entity& entity) { return scriptOf<Pathlines>(entity); });
+            type.component(addScript<Pathlines>, removeScript<Pathlines>);
+            addTracedLineProperties(type);
+            type.property("startTime", &Pathlines::startTime, &Pathlines::setStartTime)
+                    .describe("When the particles are released, in the series' time (clamped into it).")
+                .property("duration", &Pathlines::duration, &Pathlines::setDuration)
+                    .describe("How long they are followed; 0 for as far as the series goes.")
+                .property("stepSize", &Pathlines::stepSize, &Pathlines::setStepSize)
+                    .range(0.0005f, 0.05f, 0.0005f)
+                    .describe("One step, as a fraction of the series' time span.")
+                .property("timeMin", &Pathlines::timeMin)
+                    .describe("The series' first time.")
+                .property("timeMax", &Pathlines::timeMax)
+                    .describe("Its last.");
+        }
+
+        void registerStreamSurface(PropertyRegistry& registry)
+        {
+            using S = StreamSurfaceComponent;
+            auto type = registry.registerType<S>("streamSurface",
+                "A stream surface: the surface a line of seeds sweeps through a steady vector field, "
+                "grown as an advancing front and refined where it spreads; it tears where the flow "
+                "leaves the box or stops. Coloured by time from the seed line, or one colour. Drawn by "
+                "the entity's render component; a script on its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("seedStart", &S::seedStart, &S::setSeedStart)
+                    .describe("The seed line's start, as fractions (0 to 1) of the field's box.")
+                .property("seedEnd", &S::seedEnd, &S::setSeedEnd)
+                    .describe("Its end.")
+                .property("seedCount", &S::seedCount, &S::setSeedCount)
+                    .range(2.0f, 1024.0f, 1.0f)
+                    .describe("Points along the seed line at the start.")
+                .property("steps", &S::steps, &S::setSteps)
+                    .range(1.0f, 5000.0f, 1.0f)
+                    .describe("Front advances.")
+                .property("stepSize", &S::stepSize, &S::setStepSize)
+                    .range(0.0005f, 0.05f, 0.0005f)
+                    .describe("One advance, as a fraction of the field's longest side.")
+                .property("maxGap", &S::maxGap, &S::setMaxGap)
+                    .range(0.001f, 0.1f, 0.001f)
+                    .describe("Neighbours farther apart than this (a fraction of the longest side) get a point between.")
+                .property("colorBy", &S::colorBy, &S::setColorBy)
+                    .options({{static_cast<int>(S::ColorBy::Time), "time"}, {static_cast<int>(S::ColorBy::Solid), "solid"}})
+                    .describe("Time from the seed line through the transfer function, or one colour.")
+                .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
+                    [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                .property("color", &S::color, &S::setColor)
+                    .describe("The surface's colour when colorBy is solid (sRGB).")
+                .property("opacity", &S::opacity, &S::setOpacity)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("gloss", &S::gloss, &S::setGloss)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("twoSided", &S::twoSided, &S::setTwoSided)
+                    .describe("Draw and light both faces (on by default).")
+                .property("vertexCount", &S::vertexCount)
+                .property("triangleCount", &S::triangleCount);
         }
     }
 
@@ -270,6 +357,12 @@ namespace vis
             }
             if (!registry.type("streamlines")) {
                 registerStreamlines(registry);
+            }
+            if (!registry.type("pathlines")) {
+                registerPathlines(registry);
+            }
+            if (!registry.type("streamSurface")) {
+                registerStreamSurface(registry);
             }
         });
     }

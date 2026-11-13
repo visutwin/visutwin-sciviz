@@ -24,12 +24,16 @@
 #include <unordered_map>
 #include <utility>
 
+#include "core/math/matrix4.h"
+#include "core/math/vector3.h"
 #include "framework/components/script/scriptComponent.h"
 #include "framework/engine.h"
 #include "framework/entity.h"
 #include "framework/entityId.h"
 
 #include "viz/components/isosurface.h"
+#include "viz/components/pathlines.h"
+#include "viz/components/streamSurface.h"
 #include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
 #include "viz/components/vizTypes.h"
@@ -233,6 +237,29 @@ namespace
     {
         auto* scripts = entity.script();
         return scripts ? dynamic_cast<vis::Streamlines*>(scripts->get(vis::Streamlines::scriptName())) : nullptr;
+    }
+
+    template <class S>
+    S* viz(Entity& entity)
+    {
+        auto* scripts = entity.script();
+        return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
+    }
+
+    // A field of this engine by id (0: none), or a status.
+    vt_status fieldOf(EngineVolumes& volumes, const vtv_vector_field field, std::shared_ptr<vis::VectorField3D>& out)
+    {
+        out.reset();
+        if (field == 0) {
+            return VT_OK;
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes.fields.find(field);
+        if (it == volumes.fields.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no vector field " + std::to_string(field) + " in this engine");
+        }
+        out = it->second;
+        return VT_OK;
     }
 
     vis::Isosurface* isosurfaceOf(Entity& entity)
@@ -585,6 +612,120 @@ vt_status vtv_streamlines_set_seeds(vt_engine* engine, const vt_entity entity, c
             points.push_back({seeds[i].x, seeds[i].y, seeds[i].z});
         }
         lines->setSeeds(std::move(points));
+        return VT_OK;
+    });
+}
+
+// ---- Pathlines, stream surfaces and seeds ------------------------------------------------------
+
+vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity, const vtv_vector_field field)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::Streamlines>(*e);
+        auto* surface = viz<vis::StreamSurfaceComponent>(*e);
+        if (!lines && !surface) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or streamSurface" +
+                (viz<vis::Pathlines>(*e) ? " (pathlines take a series: vtv_pathlines_set_fields)" : ""));
+        }
+        std::shared_ptr<vis::VectorField3D> source;
+        if (const vt_status status = fieldOf(*volumes, field, source); status != VT_OK) {
+            return status;
+        }
+        if (lines) lines->setField(source);
+        if (surface) surface->setField(source);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_pathlines_set_fields(vt_engine* engine, const vt_entity entity, const vtv_vector_field* fields,
+    const float* times, const size_t count)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* paths = viz<vis::Pathlines>(*e);
+        if (!paths) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) +
+                " has no pathlines (vt_component_add(engine, entity, \"pathlines\"))");
+        }
+        if (count > 0 && (!fields || !times)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no fields or no times");
+        }
+        std::vector<std::shared_ptr<const vis::VectorField3D>> series;
+        std::vector<float> at;
+        for (size_t i = 0; i < count; ++i) {
+            std::shared_ptr<vis::VectorField3D> f;
+            if (const vt_status status = fieldOf(*volumes, fields[i], f); status != VT_OK) {
+                return status;
+            }
+            if (!f) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "field " + std::to_string(i) + " of the series is 0");
+            }
+            series.push_back(std::move(f));
+            at.push_back(times[i]);
+        }
+        if (!paths->setFields(std::move(series), std::move(at))) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the series' times must be finite and strictly increasing");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_seeds(vt_engine* engine, const vt_entity entity, const vt_vec3* seeds, const size_t count,
+    const vtv_seed_space space)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::Streamlines>(*e);
+        auto* paths = viz<vis::Pathlines>(*e);
+        auto* surface = viz<vis::StreamSurfaceComponent>(*e);
+        if (!lines && !paths && !surface) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) +
+                " has no streamlines, pathlines or streamSurface");
+        }
+        if (count > 0 && !seeds) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no seeds");
+        }
+        if (space != VTV_SEEDS_FIELD && space != VTV_SEEDS_WORLD) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown seed space " + std::to_string(static_cast<int>(space)));
+        }
+        if (surface && count == 1) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "a stream surface's seed curve needs two points at least");
+        }
+        // World points into the entity's own space, through its transform as it is now.
+        const Matrix4 toLocal = space == VTV_SEEDS_WORLD ? e->worldTransform().inverse() : Matrix4();
+        std::vector<vis::Vec3f> points;
+        points.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(seeds[i].x) || !std::isfinite(seeds[i].y) || !std::isfinite(seeds[i].z)) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "seed " + std::to_string(i) + " is not a finite point");
+            }
+            Vector3 p(seeds[i].x, seeds[i].y, seeds[i].z);
+            if (space == VTV_SEEDS_WORLD) {
+                p = toLocal.transformPoint(p);
+            }
+            points.push_back({p.getX(), p.getY(), p.getZ()});
+        }
+        if (lines) lines->setSeeds(points);
+        if (paths) paths->setSeeds(points);
+        if (surface) surface->setSeeds(points);
         return VT_OK;
     });
 }

@@ -28,6 +28,7 @@
 #include "../types/seedSet3d.h"
 #include "../types/timeVaryingSampler3d.h"
 #include "../types/vectorTypes.h"
+#include "integralLineTracer3d.h"   // TraceDirection3D
 #include "odeIntegrator3d.h"
 
 namespace vis

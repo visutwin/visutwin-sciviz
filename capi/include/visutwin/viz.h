@@ -21,7 +21,8 @@
  *     vtv_isosurface_set_volume(engine, entity, volume);
  *     vt_set_float(engine, entity, isovalueProperty, 0.4f);   (from vt_property_find("isosurface.isovalue"))
  *
- * What this API adds is what the property table cannot carry: the data. A volume is a 3D grid
+ * What this API adds is what the property table cannot carry: the data (volumes, vector fields
+ * and series of them) and seeds placed by hand. A volume is a 3D grid
  * of float samples uploaded from an array, named by a vtv_volume id that is unique in the
  * process and never reused. It lives until vtv_volume_release and, after that, for as long as
  * an isosurface still extracts from it; destroying the engine frees them all.
@@ -49,13 +50,14 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 4
+#define VTV_API_VERSION_MINOR 5
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
 
 /** Registers viz's component types with the shared property table: "isosurface",
- *  "volumeRender" (direct volume rendering) and (0.4) "streamlines". Call it once
+ *  "volumeRender" (direct volume rendering), (0.4) "streamlines" and (0.5) "pathlines" and
+ *  "streamSurface". Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -156,6 +158,34 @@ VTV_API vt_status vtv_streamlines_set_field(vt_engine* engine, vt_entity entity,
  *  seed box; a count of 0 goes back to the box. */
 VTV_API vt_status vtv_streamlines_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds,
     size_t count);
+
+/* ---- Pathlines, stream surfaces and seeds (0.5) -------------------------------------------- */
+
+/** The field every viz component of the entity that traces one uses: its streamlines, its
+ *  streamSurface, or both; 0 for none. VT_ERROR_NO_TARGET when it has neither. */
+VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entity, vtv_vector_field field);
+
+/** The series of fields an entity's pathlines (vt_component_add(..., "pathlines")) trace
+ *  through: `count` fields (uploaded with vtv_vector_field_create, all over the same box) and the
+ *  time each holds, strictly increasing. Between two the field is interpolated linearly in time;
+ *  a line ends where the series does. A count of 0 clears it. VT_ERROR_NO_TARGET when the entity
+ *  has no pathlines. */
+VTV_API vt_status vtv_pathlines_set_fields(vt_engine* engine, vt_entity entity, const vtv_vector_field* fields,
+    const float* times, size_t count);
+
+typedef enum vtv_seed_space
+{
+    VTV_SEEDS_FIELD = 0,    /* the field's own coordinates (the entity's local space) */
+    VTV_SEEDS_WORLD = 1     /* world coordinates, as vt_pick reports a point: carried into the
+                               entity's space through its current transform */
+} vtv_seed_space;
+
+/** Seeds for every seeded viz component of the entity (copied): its streamlines and pathlines
+ *  start a line at each point, its streamSurface sweeps the polyline through them (two at
+ *  least). They replace the components' own seeding (the seed box, the seed line) until a call
+ *  with a count of 0. VT_ERROR_NO_TARGET when the entity has none of the three. */
+VTV_API vt_status vtv_entity_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds, size_t count,
+    vtv_seed_space space);
 
 #ifdef __cplusplus
 }

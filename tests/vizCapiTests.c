@@ -119,6 +119,17 @@ static vtv_vector_field_desc fieldDesc(const float* data)
     return desc;
 }
 
+/* A uniform field (vx, vy, 0) on an N^3 grid over [-1, 1]^3. */
+static void uniform(float* data, const float vx, const float vy)
+{
+    size_t i;
+    for (i = 0; i < (size_t)N * N * N; ++i) {
+        data[3 * i] = vx;
+        data[3 * i + 1] = vy;
+        data[3 * i + 2] = 0.0f;
+    }
+}
+
 static int intProperty(vt_engine* engine, const vt_entity e, const char* name)
 {
     int32_t value = -1;
@@ -402,6 +413,85 @@ int main(void)
             intProperty(engine, lines, "streamlines.lineCount") == 0, "no field draws nothing");
         check(vt_component_remove(engine, lines, "streamlines") == VT_OK, "streamlines are removed by name");
         check(vtv_vector_field_release(engine, swirl) == VT_OK, "and the field released");
+        free(vectors);
+    }
+
+    printf("\npathlines, stream surfaces and seeds\n");
+    {
+        float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);
+        vt_entity paths = 0, sheet = 0, moved = 0;
+        vtv_vector_field east = 0, north = 0, swirl = 0, series[2];
+        vtv_vector_field_desc fdesc = fieldDesc(vectors);
+        const float times[2] = {0.0f, 1.0f};
+        const float badTimes[2] = {1.0f, 0.0f};
+        const vt_vec3 start = {-0.5f, -0.5f, 0.0f};
+        vt_vec3 c, h;
+        float lo, hi;
+
+        /* The field turns from +x at t = 0 to +y at t = 1: v(t) = (1 - t, t, 0). From (-0.5, -0.5)
+         * the particle is at (-0.5 + t - t^2/2, -0.5 + t^2/2): at the origin at t = 1. */
+        uniform(vectors, 1.0f, 0.0f);
+        check(vtv_vector_field_create(engine, &fdesc, &east) == VT_OK, "a field blowing east (t = 0)");
+        uniform(vectors, 0.0f, 1.0f);
+        check(vtv_vector_field_create(engine, &fdesc, &north) == VT_OK, "and one blowing north (t = 1)");
+        series[0] = east;
+        series[1] = north;
+        check(vt_type_find("pathlines", &type) == VT_OK && vt_type_find("streamSurface", &type) == VT_OK,
+            "canvas's schema lists pathlines and streamSurface");
+        check(vt_entity_create(engine, 0, "Paths", &paths) == VT_OK && vt_component_add(engine, paths, "pathlines") == VT_OK &&
+            vtv_pathlines_set_fields(engine, paths, series, times, 2) == VT_OK, "pathlines get the two as a series");
+        check(vtv_entity_set_seeds(engine, paths, &start, 1, VTV_SEEDS_FIELD) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, paths, "pathlines.lineCount") == 1, "one seed traces one pathline");
+        check(vt_entity_bounds(engine, paths, &c, &h) == VT_OK && fabsf((c.x + h.x) - 0.0f) < 0.02f &&
+            fabsf((c.y + h.y) - 0.0f) < 0.02f && fabsf((c.x - h.x) + 0.5f) < 0.02f && fabsf((c.y - h.y) + 0.5f) < 0.02f,
+            "it curves from (-0.5, -0.5) to the origin, as the field turns under it");
+        lo = floatProperty(engine, paths, "pathlines.lineTimeMin");
+        hi = floatProperty(engine, paths, "pathlines.lineTimeMax");
+        check(fabsf(lo) < 1e-5f && fabsf(hi - 1.0f) < 1e-4f, "over the series' whole time, 0 to 1, and no further");
+        check(fabsf(floatProperty(engine, paths, "pathlines.lineSpeedMin") - sqrtf(0.5f)) < 0.01f &&
+            fabsf(floatProperty(engine, paths, "pathlines.lineSpeedMax") - 1.0f) < 0.01f,
+            "its speed the interpolated field's: 1 at the ends, 1/sqrt(2) halfway");
+        check(vt_set_float(engine, paths, property("pathlines.duration"), 0.5f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            fabsf(floatProperty(engine, paths, "pathlines.lineTimeMax") - 0.5f) < 1e-4f &&
+            vt_entity_bounds(engine, paths, &c, &h) == VT_OK && fabsf((c.x + h.x) + 0.125f) < 0.02f &&
+            fabsf((c.y + h.y) + 0.375f) < 0.02f, "a duration of 0.5 stops it at (-0.125, -0.375)");
+        check(vt_set_text(engine, paths, property("pathlines.colorBy"), "time") == VT_OK && vt_update(engine, dt) == VT_OK,
+            "and it is coloured by time");
+        check(vtv_pathlines_set_fields(engine, paths, series, badTimes, 2) == VT_ERROR_INVALID_ARGUMENT,
+            "times that do not increase are refused");
+        check(vtv_entity_set_vector_field(engine, paths, swirl) == VT_ERROR_NO_TARGET,
+            "pathlines take a series, not one field");
+
+        /* The rotation (-y, x, 0): a segment along x at z = 0 sweeps a flat annulus about z. */
+        rotation(vectors, 1.0f, 2.0f);
+        check(vtv_vector_field_create(engine, &fdesc, &swirl) == VT_OK && vt_entity_create(engine, 0, "Sheet", &sheet) == VT_OK &&
+            vt_component_add(engine, sheet, "streamSurface") == VT_OK &&
+            vtv_entity_set_vector_field(engine, sheet, swirl) == VT_OK, "a stream surface in the rotation");
+        check(vt_set_vec3(engine, sheet, property("streamSurface.seedStart"), (vt_vec3){0.6f, 0.5f, 0.5f}) == VT_OK &&
+            vt_set_vec3(engine, sheet, property("streamSurface.seedEnd"), (vt_vec3){0.8f, 0.5f, 0.5f}) == VT_OK &&
+            vt_set_int(engine, sheet, property("streamSurface.steps"), 400) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, sheet, "streamSurface.triangleCount") > 100, "seeded on a segment from x = 0.2 to 0.6");
+        check(vt_entity_bounds(engine, sheet, &c, &h) == VT_OK && fabsf(h.x - 0.6f) < 0.03f && fabsf(h.y - 0.6f) < 0.03f &&
+            h.z < 0.01f, "sweeps the annulus out to radius 0.6, flat in z");
+
+        /* World seeds on a moved entity land through its transform. */
+        check(vt_entity_create(engine, 0, "Moved", &moved) == VT_OK && vt_component_add(engine, moved, "streamlines") == VT_OK &&
+            vtv_entity_set_vector_field(engine, moved, swirl) == VT_OK &&
+            vt_set_vec3(engine, moved, property("node.position"), (vt_vec3){10.0f, 0.0f, 0.0f}) == VT_OK,
+            "streamlines on an entity moved to x = 10");
+        {
+            const vt_vec3 world = {10.5f, 0.0f, 0.0f};
+            check(vt_update(engine, dt) == VT_OK && vtv_entity_set_seeds(engine, moved, &world, 1, VTV_SEEDS_WORLD) == VT_OK &&
+                vt_update(engine, dt) == VT_OK && vt_entity_bounds(engine, moved, &c, &h) == VT_OK &&
+                fabsf(c.x - 10.0f) < 0.02f && fabsf(h.x - 0.5f) < 0.02f,
+                "a world seed at x = 10.5 is the field's (0.5, 0, 0): the circle of radius 0.5 about the moved axis");
+        }
+        check(vtv_entity_set_seeds(engine, sheet, &start, 1, VTV_SEEDS_FIELD) == VT_ERROR_INVALID_ARGUMENT,
+            "a stream surface's seed curve of one point is refused");
+        check(vtv_entity_set_seeds(engine, plain, &start, 1, VTV_SEEDS_FIELD) == VT_ERROR_NO_TARGET,
+            "an entity with nothing seeded is told so");
+        check(vtv_vector_field_release(engine, east) == VT_OK && vtv_vector_field_release(engine, north) == VT_OK &&
+            vtv_vector_field_release(engine, swirl) == VT_OK, "the fields are released (the components keep theirs)");
         free(vectors);
     }
 
