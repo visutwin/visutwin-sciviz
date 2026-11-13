@@ -6,6 +6,7 @@
 #include "isosurface.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <limits>
 #include <tuple>
@@ -66,6 +67,48 @@ namespace vis
         _flipNormals = value;
     }
 
+    void Isosurface::setClipMin(const Vector3& value)
+    {
+        _clipMin = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f),
+            std::clamp(value.getZ(), 0.0f, 1.0f)};
+    }
+
+    void Isosurface::setClipMax(const Vector3& value)
+    {
+        _clipMax = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f),
+            std::clamp(value.getZ(), 0.0f, 1.0f)};
+    }
+
+    namespace
+    {
+        /// The surface with only the triangles wholly inside `box`, its vertices renumbered.
+        IsosurfaceMesh clipped(const IsosurfaceMesh& surface, const Domain3D& box)
+        {
+            const auto inside = [&](const Vec3f& p) {
+                return p[0] >= box.min[0] && p[0] <= box.max[0] && p[1] >= box.min[1] && p[1] <= box.max[1] &&
+                       p[2] >= box.min[2] && p[2] <= box.max[2];
+            };
+            IsosurfaceMesh out;
+            std::vector<uint32_t> remap(surface.vertices.size(), UINT32_MAX);
+            for (size_t t = 0; t + 2 < surface.indices.size(); t += 3) {
+                const uint32_t* tri = &surface.indices[t];
+                if (!inside(surface.vertices[tri[0]].position) || !inside(surface.vertices[tri[1]].position) ||
+                    !inside(surface.vertices[tri[2]].position)) {
+                    continue;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t& index = remap[tri[k]];
+                    if (index == UINT32_MAX) {
+                        index = static_cast<uint32_t>(out.vertices.size());
+                        out.vertices.push_back(surface.vertices[tri[k]]);
+                    }
+                    out.indices.push_back(index);
+                }
+            }
+            return out;
+        }
+    }
+
     // ── How it looks ───────────────────────────────────────────────────
 
     Color Isosurface::color() const { return _material->diffuse(); }
@@ -123,7 +166,7 @@ namespace vis
         if (_rangeVolume != _volume.get() || _rangeVersion != _volume->version) {
             updateValueRange();
         }
-        const Key key{_volume.get(), _volume->version, _isovalue, _algorithm, _flipNormals};
+        const Key key{_volume.get(), _volume->version, _isovalue, _algorithm, _flipNormals, _clipMin, _clipMax};
         if (_hasExtracted && key == _extracted) {
             return;
         }
@@ -142,9 +185,19 @@ namespace vis
         // The extractors turn normals and triangle fronts together: toward lower values, toward
         // higher ones when flipped.
         params.flipNormals = _flipNormals;
-        const IsosurfaceMesh surface = _algorithm == Algorithm::MarchingCubes
+        IsosurfaceMesh surface = _algorithm == Algorithm::MarchingCubes
             ? MarchingCubes::extract(*_volume, params)
             : FlyingEdges::extract(*_volume, params);
+        if (_clipMin != Vec3f{0.0f, 0.0f, 0.0f} || _clipMax != Vec3f{1.0f, 1.0f, 1.0f}) {
+            const Domain3D& d = _volume->domain;
+            Domain3D box = d;
+            for (int a = 0; a < 3; ++a) {
+                const float size = d.max[a] - d.min[a];
+                box.min[a] = d.min[a] + size * std::min(_clipMin[a], _clipMax[a]);
+                box.max[a] = d.min[a] + size * std::max(_clipMin[a], _clipMax[a]);
+            }
+            surface = clipped(surface, box);
+        }
 
         _vertexCount = static_cast<int>(surface.vertexCount());
         _triangleCount = static_cast<int>(surface.triangleCount());

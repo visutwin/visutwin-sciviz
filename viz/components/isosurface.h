@@ -16,7 +16,7 @@
 // The surface is extracted on the CPU (marching cubes or flying edges), in the volume's own
 // coordinates, which the entity's transform then places. It is re-extracted in the script's
 // update, and only when something that shapes it changed: another volume, a new version of
-// the volume (Volume3D::touch), the isovalue, the algorithm or the normal orientation. The
+// the volume (Volume3D::touch), the isovalue, the algorithm, the normal orientation or the clip. The
 // material properties change the material alone.
 //
 #pragma once
@@ -25,6 +25,7 @@
 #include <memory>
 
 #include "core/math/color.h"
+#include "core/math/vector3.h"
 #include "framework/script/script.h"
 
 #include "../volume.h"
@@ -70,6 +71,14 @@ namespace vis
         /// surface's inside (a distance) wants it flipped.
         [[nodiscard]] bool flipNormals() const { return _flipNormals; }
         void setFlipNormals(bool value);
+
+        /// The part of the volume's box the surface is kept in, as fractions (0 to 1) of it on
+        /// each axis: triangles outside are dropped. Trims slices that hold artefacts (a weather
+        /// model's boundary zone) or cuts the surface open; the same as volumeRender's clip.
+        [[nodiscard]] visutwin::canvas::Vector3 clipMin() const { return {_clipMin[0], _clipMin[1], _clipMin[2]}; }
+        void setClipMin(const visutwin::canvas::Vector3& value);
+        [[nodiscard]] visutwin::canvas::Vector3 clipMax() const { return {_clipMax[0], _clipMax[1], _clipMax[2]}; }
+        void setClipMax(const visutwin::canvas::Vector3& value);
 
         // ── How it looks ───────────────────────────────────────────────
 
@@ -125,6 +134,8 @@ namespace vis
         float _isovalue = 0.5f;
         Algorithm _algorithm = Algorithm::FlyingEdges;
         bool _flipNormals = false;
+        Vec3f _clipMin{0.0f, 0.0f, 0.0f};
+        Vec3f _clipMax{1.0f, 1.0f, 1.0f};
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
 
@@ -136,6 +147,8 @@ namespace vis
             float isovalue = 0.0f;
             Algorithm algorithm = Algorithm::FlyingEdges;
             bool flipNormals = false;
+            Vec3f clipMin{};
+            Vec3f clipMax{};
             bool operator==(const Key&) const = default;
         };
         Key _extracted;

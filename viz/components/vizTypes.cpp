@@ -104,6 +104,10 @@ namespace vis
                 .property("flipNormals", &Isosurface::flipNormals, &Isosurface::setFlipNormals)
                     .describe("The surface faces toward higher values instead of lower ones (by "
                               "default it faces out of where the field is high, as for a density).")
+                .property("clipMin", &Isosurface::clipMin, &Isosurface::setClipMin)
+                    .describe("The kept part's low corner, as fractions (0 to 1) of the volume's box.")
+                .property("clipMax", &Isosurface::clipMax, &Isosurface::setClipMax)
+                    .describe("Its high corner: triangles outside the two are dropped.")
                 .property("color", &Isosurface::color, &Isosurface::setColor)
                     .describe("The surface colour (sRGB).")
                 .property("opacity", &Isosurface::opacity, &Isosurface::setOpacity)

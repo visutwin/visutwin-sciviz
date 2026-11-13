@@ -302,6 +302,24 @@ int main()
     engine->update(frame);
     check(isSphere(*e, 0.375f), "and comes back with an isovalue inside it");
 
+    std::cout << "\nclipped\n";
+    {
+        const int whole = read<int>(*e, "isosurface.triangleCount");
+        const uint64_t before = iso->extractionCount();
+        check(write(*e, "isosurface.clipMin", Vector3(0.5f, 0.0f, 0.0f)), "isosurface.clipMin is set by name");
+        engine->update(frame);
+        const Mesh* mesh = drawnMesh(*e);
+        const auto box = mesh ? mesh->aabb() : BoundingBox{};
+        const float minX = box.center().getX() - box.halfExtents().getX();
+        check(iso->extractionCount() == before + 1 && mesh && minX >= -1e-4f && near(box.halfExtents().getY(), 0.375f, 0.02f),
+            "keeps the half of the sphere in the box's upper half in x (re-extracted)");
+        const int half = read<int>(*e, "isosurface.triangleCount");
+        check(half > whole / 3 && half < whole * 2 / 3, "about half its triangles");
+        check(write(*e, "isosurface.clipMin", Vector3(0.0f, 0.0f, 0.0f)), "and set back");
+        engine->update(frame);
+        check(isSphere(*e, 0.375f) && read<int>(*e, "isosurface.triangleCount") == whole, "the whole sphere again");
+    }
+
     std::cout << "\ndescribed and removed\n";
     const std::string text = describeEntityProperties(*e);
     check(text.find("isosurface.isovalue = 0.75") != std::string::npos &&
