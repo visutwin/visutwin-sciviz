@@ -50,6 +50,9 @@ struct VolumeData
     float4 viewPosition;    // xyz: the camera, w: steps
     float4 cameraForward;   // xyz, w: threshold
     float4 cameraParams;    // x: near clip, y: far clip, z: window min, w: 1 / window width
+    float4 volumeDims;      // xyz: samples along each axis
+    float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space
+    float4 clipMax;
 };
 VT_DECLARE_MATERIAL_UNIFORMS(VolumeData, volumeData)
 // base colour lane: the volume (one float per voxel); emissive lane: the transfer function
@@ -100,8 +103,8 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     const float3 origin = mul(float4(eye, 1.0), volumeData.worldToLocal).xyz;
     const float3 dir = mul(float4(rayDir, 0.0), volumeData.worldToLocal).xyz;
     const float3 invDir = 1.0 / dir;
-    const float3 t0 = (volumeData.boxMin.xyz - origin) * invDir;
-    const float3 t1 = (volumeData.boxMax.xyz - origin) * invDir;
+    const float3 t0 = (volumeData.clipMin.xyz - origin) * invDir;
+    const float3 t1 = (volumeData.clipMax.xyz - origin) * invDir;
     const float3 tMin = min(t0, t1);
     const float3 tMax = max(t0, t1);
     const float tEnter = max(max(max(tMin.x, tMin.y), tMin.z), 0.0);
@@ -121,7 +124,10 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     float transmittance = 1.0;
     for (int i = 0; i < steps; i++) {
         const float t = tEnter + (float(i) + jitter) * stepLength;
-        const float3 uvw = (origin + dir * t - volumeData.boxMin.xyz) / boxSize;
+        // The box runs from the first sample's centre to the last's; texture coordinates 0 and
+        // 1 are the outer faces of the first and last voxels, half a voxel further out.
+        const float3 f = (origin + dir * t - volumeData.boxMin.xyz) / boxSize;
+        const float3 uvw = (f * (volumeData.volumeDims.xyz - 1.0) + 0.5) / volumeData.volumeDims.xyz;
         const float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
         const float s = saturate((value - volumeData.cameraParams.z) * volumeData.cameraParams.w);
         const float opacity = density * max(s - threshold, 0.0) / (1.0 - threshold);
@@ -158,6 +164,9 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
             float viewPosition[4] = {0, 0, 0, 128};
             float cameraForward[4] = {0, 0, -1, 0};
             float cameraParams[4] = {0.1f, 1000.0f, 0.0f, 1.0f};
+            float volumeDims[4] = {2, 2, 2, 0};
+            float clipMin[4] = {0, 0, 0, 0};
+            float clipMax[4] = {1, 1, 1, 0};
         };
 
         Data& data()
@@ -211,6 +220,20 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     void VolumeRender::setAutoWindow(const bool value)
     {
         _autoWindow = value;
+    }
+
+    void VolumeRender::setClipMin(const Vector3& value)
+    {
+        _clipMin[0] = std::clamp(value.getX(), 0.0f, 1.0f);
+        _clipMin[1] = std::clamp(value.getY(), 0.0f, 1.0f);
+        _clipMin[2] = std::clamp(value.getZ(), 0.0f, 1.0f);
+    }
+
+    void VolumeRender::setClipMax(const Vector3& value)
+    {
+        _clipMax[0] = std::clamp(value.getX(), 0.0f, 1.0f);
+        _clipMax[1] = std::clamp(value.getY(), 0.0f, 1.0f);
+        _clipMax[2] = std::clamp(value.getZ(), 0.0f, 1.0f);
     }
 
     void VolumeRender::initialize()
@@ -369,19 +392,25 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         invViewProjection.store(d.invViewProjection);
         entity()->worldTransform().inverse().store(d.worldToLocal);
         const Domain3D box = _volume ? _volume->domain : Domain3D{{0, 0, 0}, {1, 1, 1}};
+        Domain3D clipped = box;
         for (int a = 0; a < 3; ++a) {
             d.boxMin[a] = box.min[a];
             d.boxMax[a] = box.max[a];
+            const float size = box.max[a] - box.min[a];
+            clipped.min[a] = box.min[a] + size * std::min(_clipMin[a], _clipMax[a]);
+            clipped.max[a] = box.min[a] + size * std::max(_clipMin[a], _clipMax[a]);
+            d.clipMin[a] = clipped.min[a];
+            d.clipMax[a] = clipped.max[a];
         }
         // The quad covers the screen, so its own bounds say nothing: it reports the volume's box
         // (in the entity's space, carried to the world every frame as the entity moves), which is
         // what framing and the C API's bounds should see.
         if (auto* render = entity()->findComponent<RenderComponent>()) {
             BoundingBox local;
-            local.setCenter(Vector3((box.min[0] + box.max[0]) * 0.5f, (box.min[1] + box.max[1]) * 0.5f,
-                (box.min[2] + box.max[2]) * 0.5f));
-            local.setHalfExtents((box.max[0] - box.min[0]) * 0.5f, (box.max[1] - box.min[1]) * 0.5f,
-                (box.max[2] - box.min[2]) * 0.5f);
+            local.setCenter(Vector3((clipped.min[0] + clipped.max[0]) * 0.5f, (clipped.min[1] + clipped.max[1]) * 0.5f,
+                (clipped.min[2] + clipped.max[2]) * 0.5f));
+            local.setHalfExtents((clipped.max[0] - clipped.min[0]) * 0.5f, (clipped.max[1] - clipped.min[1]) * 0.5f,
+                (clipped.max[2] - clipped.min[2]) * 0.5f);
             BoundingBox worldBox;
             worldBox.setFromTransformedAabb(local, entity()->worldTransform());
             for (MeshInstance* instance : render->meshInstances()) {
@@ -389,6 +418,9 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
                     instance->setCustomAabb(worldBox);
                 }
             }
+        }
+        for (int a = 0; a < 3; ++a) {
+            d.volumeDims[a] = _volume && _volume->valid() ? static_cast<float>(std::max(_volume->dims[a], 2)) : 2.0f;
         }
         d.boxMin[3] = _volume && _volume->valid() ? _density : 0.0f;   // no volume: nothing visible
         d.boxMax[3] = _brightness;

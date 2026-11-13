@@ -28,6 +28,8 @@
 #include <memory>
 #include <string>
 
+#include "core/math/vector3.h"
+
 #include "framework/entityId.h"
 #include "framework/script/script.h"
 
@@ -82,6 +84,14 @@ namespace vis
         [[nodiscard]] float windowMax() const { return _windowMax; }
         void setWindowMax(float value) { _windowMax = value; _autoWindow = false; }
 
+        /// The part of the box drawn, as fractions (0 to 1) of it on each axis: rays march only
+        /// between clipMin and clipMax. Cuts a volume open, or trims slices that hold artefacts
+        /// (a weather model's boundary zone).
+        [[nodiscard]] visutwin::canvas::Vector3 clipMin() const { return {_clipMin[0], _clipMin[1], _clipMin[2]}; }
+        void setClipMin(const visutwin::canvas::Vector3& value);
+        [[nodiscard]] visutwin::canvas::Vector3 clipMax() const { return {_clipMax[0], _clipMax[1], _clipMax[2]}; }
+        void setClipMax(const visutwin::canvas::Vector3& value);
+
         [[nodiscard]] float valueMin() const { return _valueMin; }
         [[nodiscard]] float valueMax() const { return _valueMax; }
 
@@ -109,6 +119,8 @@ namespace vis
         bool _autoWindow = true;
         float _windowMin = 0.0f, _windowMax = 1.0f;
         float _valueMin = 0.0f, _valueMax = 0.0f;
+        float _clipMin[3] = {0.0f, 0.0f, 0.0f};
+        float _clipMax[3] = {1.0f, 1.0f, 1.0f};
         visutwin::canvas::EntityId _cameraChoice{};
 
         std::shared_ptr<VolumeRenderMaterial> _material;

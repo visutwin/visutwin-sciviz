@@ -17,8 +17,8 @@
 // or the points setSeeds gives, in the field's own coordinates, which replace them until
 // cleared. Lines are traced on the CPU, in parallel over the seeds, with RK4 steps of even
 // length (`stepSize`, a fraction of the box's longest side), up to `maxSteps` each way, until
-// they leave the box or reach a point where the field vanishes (or holds no number: missing
-// data stops a line). Tracing reruns only when the field, the seeds or the tracing change;
+// they leave the box, reach a point where the field vanishes (or holds no number: missing
+// data stops a line), or come back to their seed (an orbit ends where it closes). Tracing reruns only when the field, the seeds or the tracing change;
 // the radius and colouring rebuild the tubes from the lines already traced, and gloss changes
 // the material alone.
 //

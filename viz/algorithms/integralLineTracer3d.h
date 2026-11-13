@@ -63,6 +63,12 @@ namespace vis
         /// field drops below 1e-4 of the step scale, which is where a line
         /// stops being geometry and becomes a pile of duplicate points.
         float minProgressFraction = 1.0e-4f;
+
+        /// End a line that comes back to its seed: once it has gone more than a few steps away,
+        /// a step that lands within a step's length of the seed closes it there (the seed is its
+        /// last point) instead of going round again until `steps` runs out. A closed line traced
+        /// both ways is the forward loop alone. Off by default.
+        bool closeLoops = false;
     };
 
     /// Generic 3D sampler function type.
@@ -96,8 +102,13 @@ namespace vis
                     break;
                 case TraceDirection3D::Bidirectional:
                 default: {
+                    bool closed = false;
+                    auto forward = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f, &closed);
+                    if (closed) {
+                        line.vertices = std::move(forward);   // the loop: the backward trace would retrace it
+                        break;
+                    }
                     auto backward = traceOneDirection(sampler, domain, seedWorld, cfg, -1.0f);
-                    auto forward = traceOneDirection(sampler, domain, seedWorld, cfg, +1.0f);
 
                     if (!backward.empty()) {
                         std::reverse(backward.begin(), backward.end());
@@ -226,8 +237,11 @@ namespace vis
         [[nodiscard]] static std::vector<LineVertex3D> traceOneDirection(
             const VelocitySampler3D& sampler, const Domain3D& domain,
             const Vec3f& seedWorld, const IntegralLineTrace3DParams& params,
-            const float sign)
+            const float sign, bool* closed = nullptr)
         {
+            if (closed) {
+                *closed = false;
+            }
             std::vector<LineVertex3D> out;
             if (!domain.contains(seedWorld)) {
                 return out;
@@ -266,6 +280,8 @@ namespace vis
             // Absolute world-space distance a step must cover to count as
             // progress. Measured on the integrator output, so it also traps
             // steps that round away entirely in float.
+            float farthest = 0.0f;   // from the seed, for closeLoops
+
             const float minProgress =
                 std::max(params.minProgressFraction, 0.0f) * params.stepSize;
 
@@ -296,6 +312,22 @@ namespace vis
                 // For streamlines `t` is arc-length (distance along the
                 // line), not physical time — accumulate magnitude, not
                 // the signed step used for backward integration.
+                if (params.closeLoops) {
+                    const float stepLength = length(Vec3f{r.xNext[0] - pos[0], r.xNext[1] - pos[1], r.xNext[2] - pos[2]});
+                    const float toSeed = length(Vec3f{r.xNext[0] - seedWorld[0], r.xNext[1] - seedWorld[1],
+                        r.xNext[2] - seedWorld[2]});
+                    farthest = std::max(farthest, toSeed);
+                    if (farthest > 4.0f * stepLength && toSeed <= stepLength) {
+                        // Back at the seed: the loop is closed there.
+                        out.push_back(LineVertex3D{.position = seedWorld, .velocity = out.front().velocity,
+                            .speed = out.front().speed, .time = t + toSeed});
+                        if (closed) {
+                            *closed = true;
+                        }
+                        break;
+                    }
+                }
+
                 t += params.stepSize;
                 out.push_back(
                     LineVertex3D{.position = r.xNext, .velocity = nextV, .speed = nextSpeed, .time = t});

@@ -194,6 +194,7 @@ namespace vis
             : _direction == Direction::Backward ? TraceDirection3D::Backward : TraceDirection3D::Bidirectional;
         params.minVelocity = 0.5f;   // the samples are unit length, or zero where the field vanishes
         params.minPoints = 2;
+        params.closeLoops = true;   // an orbit ends where it started, not after maxSteps of going round
 
         // Even steps: the direction of the field, its length dropped. A sample with no number
         // (missing data) or no length stops the line.

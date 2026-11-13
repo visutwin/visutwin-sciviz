@@ -134,6 +134,21 @@ int main()
         }
     }
     check(circles, "each a circle about the z axis, at the seed's radius, its speed the radius");
+    {
+        // The small circle closes where it started, once round: its circumference over the step
+        // (0.004 of the box's longest side, 2), about 196 points, not 500 steps each way. The
+        // large one needs 589 steps to go round, more than maxSteps (500) each way, so it never
+        // reaches its seed: 500 steps both ways.
+        const Polyline3D* small = nullptr;
+        const Polyline3D* large = nullptr;
+        for (const auto& line : lines->lines().lines) {
+            (line.seedIndex == 0 ? small : large) = &line;
+        }
+        const bool closed = small && small->vertices.front().position == small->vertices.back().position &&
+                            std::abs(static_cast<float>(small->vertices.size()) - 2.0f * 3.14159265f * 0.25f / 0.008f) < 3.0f;
+        check(closed, "a circle closes where it started, going round once");
+        check(large && large->vertices.size() == 1001, "one longer than maxSteps runs to maxSteps both ways");
+    }
     check(near(lines->lineSpeedMin(), 0.25f, 0.01f) && near(lines->lineSpeedMax(), 0.75f, 0.01f),
         "the speed range spans both");
     check(drawnMesh(*e) != nullptr && lines->ownsRenderComponent(), "drawn as tubes through a render component it added");
