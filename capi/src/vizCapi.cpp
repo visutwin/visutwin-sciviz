@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -52,6 +53,7 @@ namespace
     {
         std::unordered_map<vtv_volume, std::shared_ptr<vis::Volume3D>> volumes;
         std::unordered_map<vtv_vector_field, std::shared_ptr<vis::VectorField3D>> fields;
+        std::unordered_map<vtv_selection, std::shared_ptr<vis::Selection>> selections;
     };
 
     // Per engine handle; an entry goes when its engine is destroyed (onEngineDestroyed). Only
@@ -264,6 +266,22 @@ namespace
         if (copied < text.size()) {
             return fail(VT_ERROR_BUFFER_TOO_SMALL, "the text needs " + std::to_string(text.size() + 1) + " bytes");
         }
+        return VT_OK;
+    }
+
+    // A selection of this engine by id, or a status.
+    vt_status selectionOf(vt_engine* engine, const vtv_selection selection, std::shared_ptr<vis::Selection>& out)
+    {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes->selections.find(selection);
+        if (it == volumes->selections.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no selection " + std::to_string(selection) + " in this engine");
+        }
+        out = it->second;
         return VT_OK;
     }
 
@@ -892,6 +910,172 @@ vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, const vt_en
         }
         render->setTransferStops(std::move(placed), space == VTV_STOPS_VALUES ? vis::VolumeRender::StopSpace::Values
                                                                                : vis::VolumeRender::StopSpace::Window);
+        return VT_OK;
+    });
+}
+
+// ---- Selections -------------------------------------------------------------------------------
+
+vt_status vtv_selection_create(vt_engine* engine, vtv_selection* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        const vtv_selection id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->selections.emplace(id, std::make_shared<vis::Selection>());
+        *out = id;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_selection_release(vt_engine* engine, const vtv_selection selection)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->selections.erase(selection) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no selection " + std::to_string(selection) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_selection_set(vt_engine* engine, const vtv_selection selection, const vtv_selection_kind kind,
+    const uint32_t* indices, const size_t count)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::Selection> target;
+        if (const vt_status status = selectionOf(engine, selection, target); status != VT_OK) {
+            return status;
+        }
+        if (count > 0 && !indices) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no indices");
+        }
+        const std::span<const uint32_t> given(indices, count);
+        if (kind == VTV_SELECTED) {
+            target->select(given);
+        } else if (kind == VTV_HIGHLIGHTED) {
+            target->highlight(given);
+        } else if (kind == VTV_FILTERED) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "what is filtered is set a source at a time: vtv_selection_set_filter");
+        } else {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown selection kind " + std::to_string(static_cast<int>(kind)));
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_selection_set_filter(vt_engine* engine, const vtv_selection selection, const uint64_t source,
+    const uint32_t* indices, const size_t count)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::Selection> target;
+        if (const vt_status status = selectionOf(engine, selection, target); status != VT_OK) {
+            return status;
+        }
+        if (count > 0 && !indices) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no indices");
+        }
+        target->setFilter(source, std::span<const uint32_t>(indices, count));
+        return VT_OK;
+    });
+}
+
+vt_status vtv_selection_get(vt_engine* engine, const vtv_selection selection, const vtv_selection_kind kind,
+    uint32_t* buffer, const size_t capacity, size_t* count)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::Selection> target;
+        if (const vt_status status = selectionOf(engine, selection, target); status != VT_OK) {
+            return status;
+        }
+        if (kind != VTV_SELECTED && kind != VTV_HIGHLIGHTED && kind != VTV_FILTERED) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown selection kind " + std::to_string(static_cast<int>(kind)));
+        }
+        const std::vector<uint32_t> indices =
+            (kind == VTV_SELECTED ? target->selected() : kind == VTV_HIGHLIGHTED ? target->highlighted() : target->filtered())
+                .indices();
+        if (count) {
+            *count = indices.size();
+        }
+        if (!buffer) {
+            return VT_OK;
+        }
+        const size_t written = std::min(indices.size(), capacity);
+        std::copy_n(indices.begin(), written, buffer);
+        if (written < indices.size()) {
+            return fail(VT_ERROR_BUFFER_TOO_SMALL, "the selection holds " + std::to_string(indices.size()) + " indices");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_selection(vt_engine* engine, const vt_entity entity, const vtv_selection selection)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::Streamlines>(*e);
+        auto* paths = viz<vis::Pathlines>(*e);
+        if (!lines && !paths) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+        }
+        std::shared_ptr<vis::Selection> source;
+        if (selection != 0) {
+            if (const vt_status status = selectionOf(engine, selection, source); status != VT_OK) {
+                return status;
+            }
+        }
+        if (lines) lines->setSelection(source);
+        if (paths) paths->setSelection(source);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_line_at(vt_engine* engine, const vt_entity entity, const vt_vec3 point, int32_t* found, uint32_t* index)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::Streamlines>(*e);
+        auto* paths = viz<vis::Pathlines>(*e);
+        if (!lines && !paths) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+        }
+        if (!found || !index) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the point is not finite");
+        }
+        // The lines are in the entity's own space: the point goes there through its transform.
+        const Vector3 local = e->worldTransform().inverse().transformPoint(Vector3(point.x, point.y, point.z));
+        const vis::Vec3f p{local.getX(), local.getY(), local.getZ()};
+        // The nearer of the two kinds' nearest, when the entity has both.
+        float best = std::numeric_limits<float>::max();
+        *found = 0;
+        for (const vis::TracedLines* traced : {static_cast<const vis::TracedLines*>(lines), static_cast<const vis::TracedLines*>(paths)}) {
+            uint32_t seed = 0;
+            float distance = 0.0f;
+            if (traced && traced->nearestLine(p, seed, &distance) && distance < best) {
+                best = distance;
+                *index = seed;
+                *found = 1;
+            }
+        }
         return VT_OK;
     });
 }

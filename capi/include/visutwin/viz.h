@@ -237,6 +237,60 @@ VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entit
  * file is in the canvas library's JSON font format; neither library installs one, and without it
  * the legend is its bar and ticks alone. */
 
+/* ---- Selections (0.6) ------------------------------------------------------------------------ */
+
+/* A selection says which of a set of numbered things are selected, highlighted, or filtered out.
+ * Every entity given the same selection shows the same state: that is how views are linked. For
+ * an entity's traced lines the numbers are the seeds' (the order of vtv_entity_set_seeds, or of
+ * the seed box): filtered lines are not drawn, highlighted ones are drawn thicker
+ * ("streamlines.highlightScale"), and while any line is selected the others take one muted colour
+ * ("streamlines.mutedColor"). A selection lives as a volume does: until vtv_selection_release
+ * and, after that, for as long as an entity still draws by it. */
+typedef uint64_t vtv_selection;
+
+typedef enum vtv_selection_kind
+{
+    VTV_SELECTED = 0,       /* chosen, and staying so */
+    VTV_HIGHLIGHTED = 1,    /* pointed at for the moment (under the cursor) */
+    VTV_FILTERED = 2        /* taken out, by any source (read only: see vtv_selection_set_filter) */
+} vtv_selection_kind;
+
+/** A selection with nothing selected, highlighted or filtered. */
+VTV_API vt_status vtv_selection_create(vt_engine* engine, vtv_selection* out);
+
+/** Gives up the caller's reference; entities drawing by it keep it alive. */
+VTV_API vt_status vtv_selection_release(vt_engine* engine, vtv_selection selection);
+
+/** Selects (VTV_SELECTED) or highlights (VTV_HIGHLIGHTED) these indices and no others (copied); a
+ *  count of 0 clears that kind. VT_ERROR_INVALID_ARGUMENT for VTV_FILTERED, which is set a source
+ *  at a time. */
+VTV_API vt_status vtv_selection_set(vt_engine* engine, vtv_selection selection, vtv_selection_kind kind,
+    const uint32_t* indices, size_t count);
+
+/** What `source` filters out, in place of what it filtered before (copied); a count of 0
+ *  withdraws its filter. `source` is any number the caller keeps for one thing that filters (a
+ *  view, a slider, a query): a thing is filtered while any source filters it, so each changes its
+ *  own filter without undoing the others'. */
+VTV_API vt_status vtv_selection_set_filter(vt_engine* engine, vtv_selection selection, uint64_t source,
+    const uint32_t* indices, size_t count);
+
+/** The indices of one kind, in order: *count is always how many there are; up to `capacity` are
+ *  written, and VT_ERROR_BUFFER_TOO_SMALL says some were left out. A NULL buffer only counts. */
+VTV_API vt_status vtv_selection_get(vt_engine* engine, vtv_selection selection, vtv_selection_kind kind,
+    uint32_t* buffer, size_t capacity, size_t* count);
+
+/** The selection an entity's traced lines (its streamlines, its pathlines, or both) are drawn by;
+ *  0 for none. VT_ERROR_NO_TARGET when the entity has neither. */
+VTV_API vt_status vtv_entity_set_selection(vt_engine* engine, vt_entity entity, vtv_selection selection);
+
+/** Which of an entity's traced lines passes nearest a world-space point, as vt_pick reports the
+ *  point it hit: *found is 1 and *index the line's seed index, or *found 0 when the entity draws
+ *  no line. From a click: vt_pick gives the entity and the point, this the line, and
+ *  vtv_selection_set selects it. VT_ERROR_NO_TARGET when the entity has no streamlines or
+ *  pathlines. */
+VTV_API vt_status vtv_entity_line_at(vt_engine* engine, vt_entity entity, vt_vec3 point, int32_t* found,
+    uint32_t* index);
+
 /* ---- Transfer functions given by hand (0.6) ------------------------------------------------- */
 
 /* One stop of a transfer function: the colour, and the alpha, at a position. Between two stops

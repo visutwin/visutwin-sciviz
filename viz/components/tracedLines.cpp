@@ -89,6 +89,40 @@ namespace vis
     void TracedLines::setColor(const Color& value) { _color = value; }
     void TracedLines::setColorVolume(std::shared_ptr<const Volume3D> volume) { _colorVolume = std::move(volume); }
     void TracedLines::setValueAutoRange(const bool value) { _valueAutoRange = value; }
+    void TracedLines::setHighlightScale(const float value) { _highlightScale = std::clamp(value, 1.0f, 20.0f); }
+
+    bool TracedLines::nearestLine(const Vec3f& point, uint32_t& seedIndex, float* distance) const
+    {
+        float best = std::numeric_limits<float>::max();
+        bool found = false;
+        for (const auto& line : _lines.lines) {
+            const auto index = static_cast<uint32_t>(line.seedIndex);
+            if (_selection && _selection->isFiltered(index)) {
+                continue;   // not drawn, so not there to be picked
+            }
+            for (size_t i = 0; i + 1 < line.vertices.size(); ++i) {
+                // The point's distance from the segment between two vertices.
+                const Vec3f& a = line.vertices[i].position;
+                const Vec3f& b = line.vertices[i + 1].position;
+                const Vec3f ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+                const Vec3f ap{point[0] - a[0], point[1] - a[1], point[2] - a[2]};
+                const float length2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                const float t = length2 > 0.0f
+                    ? std::clamp((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length2, 0.0f, 1.0f) : 0.0f;
+                const float dx = ap[0] - t * ab[0], dy = ap[1] - t * ab[1], dz = ap[2] - t * ab[2];
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best) {
+                    best = d2;
+                    seedIndex = index;
+                    found = true;
+                }
+            }
+        }
+        if (found && distance) {
+            *distance = std::sqrt(best);
+        }
+        return found;
+    }
 
     float TracedLines::valueMin() const { return _valueAutoRange ? _lineValueMin : _valueMin; }
     void TracedLines::setValueMin(const float value)
@@ -191,7 +225,9 @@ namespace vis
         }
         const BuildKey buildKey{_traceCount, _radius, _colorBy, _transferFunction, _color.r, _color.g, _color.b,
             _color.a, speedMin(), speedMax(), _colorVolume.get(), _colorVolume ? _colorVolume->version : 0,
-            _valueAutoRange, _valueAutoRange ? 0.0f : _valueMin, _valueAutoRange ? 0.0f : _valueMax};
+            _valueAutoRange, _valueAutoRange ? 0.0f : _valueMin, _valueAutoRange ? 0.0f : _valueMax,
+            _selection.get(), _selection ? _selection->version() : 0, _mutedColor.r, _mutedColor.g, _mutedColor.b,
+            _highlightScale};
         if (!_hasBuilt || !(buildKey == _built)) {
             _built = buildKey;
             _hasBuilt = true;
@@ -254,6 +290,10 @@ namespace vis
     void TracedLines::build()
     {
         ++_buildCount;
+        _drawnLineCount = 0;
+        for (const auto& line : _lines.lines) {
+            if (!_selection || !_selection->isFiltered(static_cast<uint32_t>(line.seedIndex))) ++_drawnLineCount;
+        }
         if (_lines.empty() || _radius <= 0.0f) {
             show(nullptr);
             return;
@@ -318,7 +358,43 @@ namespace vis
             params.speedMax = std::max(speedMax(), params.speedMin + 1.0e-20f);
         }
 
-        const TubeMesh tubes = TubeMeshGenerator{}.generate(*source, params);
+        TubeMesh tubes;
+        if (!_selection) {
+            tubes = TubeMeshGenerator{}.generate(*source, params);
+        } else {
+            // By the selection: filtered lines left out; the rest in up to four lots, each drawn
+            // its own way (as it is or muted, at the radius or thicker) and joined into one mesh.
+            const bool muting = _selection->hasSelection();
+            LineSet3D lots[4];   // bit 0: muted, bit 1: highlighted
+            for (const auto& line : source->lines) {
+                const auto index = static_cast<uint32_t>(line.seedIndex);
+                if (_selection->isFiltered(index)) {
+                    continue;
+                }
+                const int lot = (muting && !_selection->isSelected(index) ? 1 : 0) | (_selection->isHighlighted(index) ? 2 : 0);
+                lots[lot].lines.push_back(line);
+            }
+            for (int lot = 0; lot < 4; ++lot) {
+                if (lots[lot].lines.empty()) {
+                    continue;
+                }
+                TubeMeshParams drawn = params;
+                if (lot & 1) {
+                    const Vec4f c{_mutedColor.r, _mutedColor.g, _mutedColor.b, 1.0f};
+                    drawn.transferFn = TransferFunction1D{};
+                    drawn.transferFn.addStop(0.0f, c);
+                    drawn.transferFn.addStop(1.0f, c);
+                }
+                if (lot & 2) {
+                    drawn.radius *= _highlightScale;
+                }
+                const TubeMesh part = TubeMeshGenerator{}.generate(lots[lot], drawn);
+                const auto base = static_cast<uint32_t>(tubes.vertices.size());
+                tubes.vertices.insert(tubes.vertices.end(), part.vertices.begin(), part.vertices.end());
+                tubes.indices.reserve(tubes.indices.size() + part.indices.size());
+                for (const uint32_t i : part.indices) tubes.indices.push_back(base + i);
+            }
+        }
         if (tubes.empty()) {
             show(nullptr);
             return;
@@ -361,6 +437,7 @@ namespace vis
         _vertexCount = 0;
         _lineSpeedMin = _lineSpeedMax = _lineTimeMin = _lineTimeMax = 0.0f;
         _lineValueMin = _lineValueMax = 0.0f;
+        _drawnLineCount = 0;
         show(nullptr);
     }
 }

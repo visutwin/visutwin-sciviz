@@ -529,6 +529,79 @@ int main(void)
             free(xs);
         }
 
+        printf("\nselections\n");
+        {
+            /* Two circles about the z axis, radius 0.25 (seed 0) and 0.75 (seed 1), as tubes of
+             * radius 0.04 (0.02 of the box's longest side, 2). A tube is six-sided, and across z
+             * it is measured flat to flat: 0.866 of its radius, so 0.035 here. */
+            const vt_vec3 two[2] = {{0.25f, 0.0f, 0.0f}, {0.75f, 0.0f, 0.0f}};
+            const uint32_t zero = 0, one = 1;
+            const uint32_t both[2] = {1, 0};
+            vtv_selection picked = 0, unused = 0;
+            uint32_t got[4] = {9, 9, 9, 9};
+            uint32_t index = 9;
+            size_t count = 99;
+            int32_t found = -1;
+            check(vtv_streamlines_set_seeds(engine, lines, two, 2) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, lines, "streamlines.lineCount") == 2 &&
+                intProperty(engine, lines, "streamlines.drawnLineCount") == 2 &&
+                vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.x - 0.79f) < 0.02f && fabsf(h.z - 0.035f) < 0.005f,
+                "two circles, both drawn: the larger sets the bounds");
+            check(vtv_selection_create(engine, &picked) == VT_OK && picked != 0 &&
+                vtv_selection_get(engine, picked, VTV_SELECTED, NULL, 0, &count) == VT_OK && count == 0,
+                "a selection starts empty");
+            check(vtv_entity_set_selection(engine, lines, picked) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, lines, "streamlines.drawnLineCount") == 2, "given to the lines, an empty one changes nothing");
+
+            check(vtv_selection_set_filter(engine, picked, 7, &one, 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, lines, "streamlines.drawnLineCount") == 1 &&
+                intProperty(engine, lines, "streamlines.lineCount") == 2 &&
+                vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.x - 0.29f) < 0.02f,
+                "a source filters line 1 out: it is traced still, and not drawn (the bounds are the small circle's)");
+            check(vtv_selection_set_filter(engine, picked, 8, both, 2) == VT_OK &&
+                vtv_selection_set_filter(engine, picked, 8, &zero, 1) == VT_OK &&
+                vtv_selection_set_filter(engine, picked, 8, NULL, 0) == VT_OK &&
+                vtv_selection_get(engine, picked, VTV_FILTERED, got, 4, &count) == VT_OK && count == 1 && got[0] == 1,
+                "another source filters, changes and withdraws its own filter; the first one's stays");
+            check(vtv_entity_line_at(engine, lines, (vt_vec3){0.74f, 0.0f, 0.0f}, &found, &index) == VT_OK && found == 1 &&
+                index == 0, "the line nearest a point on the filtered circle is the other one: what is not drawn is not picked");
+            check(vtv_selection_set_filter(engine, picked, 7, NULL, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, lines, "streamlines.drawnLineCount") == 2 &&
+                vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.x - 0.79f) < 0.02f, "its filter withdrawn, both are drawn");
+            check(vtv_entity_line_at(engine, lines, (vt_vec3){0.74f, 0.0f, 0.0f}, &found, &index) == VT_OK && found == 1 &&
+                index == 1 && vtv_entity_line_at(engine, lines, (vt_vec3){0.0f, 0.27f, 0.3f}, &found, &index) == VT_OK &&
+                index == 0, "vtv_entity_line_at: the line passing nearest a point, by its seed's index");
+
+            check(vtv_selection_set(engine, picked, VTV_HIGHLIGHTED, &zero, 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.z - 1.8f * 0.035f) < 0.005f,
+                "a highlighted line is drawn thicker (1.8 times, by default)");
+            check(vt_set_float(engine, lines, property("streamlines.highlightScale"), 3.0f) == VT_OK &&
+                vt_update(engine, dt) == VT_OK && vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.z - 3.0f * 0.035f) < 0.005f,
+                "by highlightScale");
+            check(vtv_selection_set(engine, picked, VTV_HIGHLIGHTED, NULL, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.z - 0.035f) < 0.005f, "and as it was once the highlight goes");
+            check(vtv_selection_set(engine, picked, VTV_SELECTED, both, 2) == VT_OK &&
+                vtv_selection_get(engine, picked, VTV_SELECTED, got, 4, &count) == VT_OK && count == 2 && got[0] == 0 && got[1] == 1 &&
+                vtv_selection_get(engine, picked, VTV_SELECTED, got, 1, &count) == VT_ERROR_BUFFER_TOO_SMALL && count == 2,
+                "selected indices read back in order; a buffer too small is said so, with the count");
+            check(vtv_selection_set(engine, picked, VTV_SELECTED, &one, 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, lines, "streamlines.drawnLineCount") == 2,
+                "with one line selected the other is still drawn (muted, which the null backend cannot show)");
+
+            check(vtv_selection_set(engine, picked, VTV_FILTERED, &one, 1) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_selection_set(engine, picked, VTV_SELECTED, NULL, 2) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_selection_set(engine, 999999, VTV_SELECTED, &one, 1) == VT_ERROR_NOT_FOUND,
+                "filtered is not set whole, a count needs indices, and an unknown selection is not found");
+            check(vtv_entity_set_selection(engine, plain, picked) == VT_ERROR_NO_TARGET &&
+                vtv_entity_line_at(engine, plain, (vt_vec3){0, 0, 0}, &found, &index) == VT_ERROR_NO_TARGET,
+                "an entity with no traced lines is VT_ERROR_NO_TARGET");
+            check(vtv_selection_release(engine, picked) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vtv_selection_get(engine, picked, VTV_SELECTED, NULL, 0, &count) == VT_ERROR_NOT_FOUND &&
+                intProperty(engine, lines, "streamlines.drawnLineCount") == 2, "released, it is gone for the caller; the lines keep it");
+            check(vtv_entity_set_selection(engine, lines, 0) == VT_OK && vt_update(engine, dt) == VT_OK, "0 takes it from the lines");
+            (void)unused;
+        }
+
         check(vtv_streamlines_set_seeds(engine, lines, NULL, 0) == VT_OK &&
             vt_set_int(engine, lines, property("streamlines.seedCount"), 50) == VT_OK && vt_update(engine, dt) == VT_OK,
             "with no seeds given, seedCount seeds the box");

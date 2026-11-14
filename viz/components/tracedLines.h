@@ -20,6 +20,11 @@
 // along streamlines: setColorVolume, over a value window that follows what the lines meet unless
 // set), or one colour.
 //
+// Selection: given a Selection (data/selection.h; the lines are numbered by their seeds), the
+// lines it filters out are not drawn, the highlighted ones are drawn thicker, and once any line is
+// selected the others are drawn in one muted colour. Several components sharing one Selection
+// show the same state. It changes how the traced lines are drawn, never what is traced.
+//
 #pragma once
 
 #include <cstdint>
@@ -32,6 +37,7 @@
 #include "framework/script/script.h"
 
 #include "../data/colorScale.h"
+#include "../data/selection.h"
 #include "../types/lineSet3d.h"
 #include "../types/vectorTypes.h"
 
@@ -132,6 +138,29 @@ namespace vis
         [[nodiscard]] float valueMax() const;
         void setValueMax(float value);
 
+        // ── Selection ──────────────────────────────────────────────────
+
+        /// The selection the lines are drawn by, shared with whoever else holds it; null for
+        /// none (every line drawn as it is).
+        void setSelection(std::shared_ptr<Selection> selection) { _selection = std::move(selection); }
+        [[nodiscard]] const std::shared_ptr<Selection>& selection() const { return _selection; }
+
+        /// The colour of the lines that are not selected, while any is (sRGB).
+        [[nodiscard]] visutwin::canvas::Color mutedColor() const { return _mutedColor; }
+        void setMutedColor(const visutwin::canvas::Color& value) { _mutedColor = value; }
+
+        /// How many times thicker a highlighted line is drawn.
+        [[nodiscard]] float highlightScale() const { return _highlightScale; }
+        void setHighlightScale(float value);
+
+        /// Lines drawn: those traced, less those the selection filters out.
+        [[nodiscard]] int drawnLineCount() const { return _drawnLineCount; }
+
+        /// The traced line nearest a point (in the field's coordinates) among those drawn, by
+        /// its seed's index, and how far from the point it passes; false when no line is drawn.
+        /// What turns a picked point into the line picked.
+        [[nodiscard]] bool nearestLine(const Vec3f& point, uint32_t& seedIndex, float* distance = nullptr) const;
+
         /// What the lines' colours mean now: the transfer function and the values at its ends,
         /// for speed (in the field's unit), time, or the colour volume's quantity. Not valid
         /// when the lines are one colour, or there are none.
@@ -207,6 +236,10 @@ namespace vis
         bool _valueAutoRange = true;
         float _valueMin = 0.0f;
         float _valueMax = 1.0f;
+        std::shared_ptr<Selection> _selection;
+        visutwin::canvas::Color _mutedColor{0.35f, 0.35f, 0.38f, 1.0f};
+        float _highlightScale = 1.8f;
+        int _drawnLineCount = 0;
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
 
@@ -236,6 +269,10 @@ namespace vis
             bool valueAutoRange = true;
             float valueMin = 0.0f;
             float valueMax = 0.0f;
+            const Selection* selection = nullptr;
+            uint64_t selectionVersion = 0;
+            float mutedR = 0, mutedG = 0, mutedB = 0;
+            float highlightScale = 0.0f;
             bool operator==(const BuildKey&) const = default;
         };
         SeedKey _seeded;

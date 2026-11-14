@@ -40,6 +40,7 @@ visutwin_viz_add_unit_test(visutwin-viz-unstructured-contour-tests unstructured-
 visutwin_viz_add_unit_test(visutwin-viz-flow-features-tests flow-features flowFeaturesTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-integral-line-tests integral-lines integralLineTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-axis-ticks-tests axis-ticks axisTicksTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-selection-tests selection selectionTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-shader-composer-tests volume-shader-composer
     volumeShaderComposerTests.cpp)
 

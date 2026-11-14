@@ -523,9 +523,180 @@ static void legend(void)
     free(image);
 }
 
+/* Two streamlines of a wind blowing along x, at y = 0.4 (seed 0) and y = -0.4 (seed 1), seen from
+ * the front: two red bars across the frame, the first above the second. A click on one is turned
+ * into its seed's index, and a selection shared with the lines mutes, hides and thickens them. */
+
+/* The runs of drawn rows down the frame's middle column: where each starts and ends (rows from
+ * the top), up to `capacity` of them; returns how many. A row is drawn when it is not the clear
+ * colour (blue alone): a tube's unlit rim is black, and drawn all the same. */
+static int runsDownTheMiddle(const uint8_t* image, int* first, int* last, const int capacity)
+{
+    int y, count = 0, inside = 0;
+    for (y = 0; y < HEIGHT; ++y) {
+        const uint8_t* p = image + ((size_t)y * WIDTH + (size_t)(WIDTH / 2)) * 4;
+        const int drawn = p[0] > 40 || p[1] > 40 || p[2] < 100;
+        if (drawn && !inside && count < capacity) {
+            first[count] = y;
+        }
+        if (!drawn && inside && count < capacity) {
+            last[count++] = y - 1;
+        }
+        inside = drawn;
+    }
+    return count;
+}
+
+static const uint8_t* middleOf(const uint8_t* image, const int first, const int last)
+{
+    return image + ((size_t)((first + last) / 2) * WIDTH + (size_t)(WIDTH / 2)) * 4;
+}
+
+static void selection(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity lines = 0, camera = 0, sun = 0, hitEntity = 0;
+    vtv_vector_field wind = 0;
+    vtv_vector_field_desc fdesc;
+    vtv_selection picked = 0;
+    const vt_vec3 seeds[2] = {{0.0f, 0.4f, 0.0f}, {0.0f, -0.4f, 0.0f}};
+    const uint32_t one = 1;
+    float* data = (float*)malloc(sizeof(float) * 3 * DIM * DIM * DIM);
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0, index = 99, topIndex = 99;
+    int32_t quit = 0, hit = -1, found = -1;
+    vt_vec3 point = {0, 0, 0};
+    int first[4], last[4], runs, i, thickness;
+    const uint8_t *top, *bottom;
+
+    printf("\na selection: a line clicked, the other muted\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(image);
+        return;
+    }
+    for (i = 0; i < DIM * DIM * DIM; ++i) {
+        data[3 * i] = 1.0f;
+        data[3 * i + 1] = 0.0f;
+        data[3 * i + 2] = 0.0f;
+    }
+    memset(&fdesc, 0, sizeof(fdesc));
+    fdesc.size = sizeof(fdesc);
+    fdesc.dims[0] = fdesc.dims[1] = fdesc.dims[2] = DIM;
+    fdesc.data = data;
+    fdesc.count = (size_t)3 * DIM * DIM * DIM;
+    fdesc.domain_min = (vt_vec3){-1, -1, -1};
+    fdesc.domain_max = (vt_vec3){1, 1, 1};
+    check(vtv_vector_field_create(engine, &fdesc, &wind) == VT_OK && vt_entity_create(engine, 0, "Lines", &lines) == VT_OK &&
+        vt_component_add(engine, lines, "streamlines") == VT_OK && vtv_streamlines_set_field(engine, lines, wind) == VT_OK &&
+        vtv_streamlines_set_seeds(engine, lines, seeds, 2) == VT_OK &&
+        vt_set_text(engine, lines, property("streamlines.colorBy"), "solid") == VT_OK &&
+        vt_set_color(engine, lines, property("streamlines.color"), (vt_color){1, 0, 0, 1}) == VT_OK &&
+        vt_set_color(engine, lines, property("streamlines.mutedColor"), (vt_color){0, 1, 0, 1}) == VT_OK &&
+        vt_set_float(engine, lines, property("streamlines.radius"), 0.03f) == VT_OK,
+        "two streamlines of a wind along x, red; what is muted will be green");
+    vt_entity_create(engine, 0, "Sun", &sun);
+    vt_component_add(engine, sun, "light");
+    /* The light shines the way the camera looks, so each tube is brightest along its middle. */
+    vt_set_vec3(engine, sun, property("node.rotation"), (vt_vec3){-90, 0, 0});
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0.5f, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera looking down -z, offscreen");
+
+#define SHOOT()                                                                                    \
+    for (i = 0; i < 4; ++i) {                                                                      \
+        vt_frame(engine, 1.0f / 60.0f, &quit);                                                     \
+    }                                                                                              \
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);              \
+    runs = runsDownTheMiddle(image, first, last, 4)
+
+    SHOOT();
+    check(runs == 2, "both are drawn: two bars down the frame's middle column");
+    if (runs != 2) {
+        printf("  (%d bars; the rest of this test needs two)\n", runs);
+        vt_engine_destroy(engine);
+        free(data);
+        free(image);
+        return;
+    }
+    top = middleOf(image, first[0], last[0]);
+    bottom = middleOf(image, first[1], last[1]);
+    thickness = last[1] - first[1] + 1;
+    printf("  rows %d-%d (%d %d %d) and %d-%d (%d %d %d)\n", first[0], last[0], top[0], top[1], top[2], first[1], last[1],
+        bottom[0], bottom[1], bottom[2]);
+    check(top[0] > top[1] + 60 && bottom[0] > bottom[1] + 60, "both red");
+
+    /* A click: window points from the top left, the window 320 by 240 and the frame its picture. */
+    check(vt_pick(engine, camera, 160.0f, ((float)(first[0] + last[0]) * 0.5f + 0.5f) * 240.0f / (float)HEIGHT, &hit, &hitEntity,
+              &point) == VT_OK && hit == 1 && hitEntity == lines, "vt_pick on the upper bar hits the lines' entity");
+    printf("  picked point (%.2f %.2f %.2f)\n", point.x, point.y, point.z);
+    check(vtv_entity_line_at(engine, lines, point, &found, &topIndex) == VT_OK && found == 1 && topIndex == 0,
+        "vtv_entity_line_at turns the point hit into the line: seed 0, the one at y = 0.4");
+    check(vt_pick(engine, camera, 160.0f, ((float)(first[1] + last[1]) * 0.5f + 0.5f) * 240.0f / (float)HEIGHT, &hit, &hitEntity,
+              &point) == VT_OK && hit == 1 && vtv_entity_line_at(engine, lines, point, &found, &index) == VT_OK && found == 1 &&
+        index == 1, "and a click on the lower bar gives seed 1");
+    check(vt_pick(engine, camera, 160.0f, 120.0f, &hit, &hitEntity, &point) == VT_OK && hit == 0,
+        "between the two, nothing is hit");
+
+    check(vtv_selection_create(engine, &picked) == VT_OK && vtv_entity_set_selection(engine, lines, picked) == VT_OK &&
+        vtv_selection_set(engine, picked, VTV_SELECTED, &topIndex, 1) == VT_OK, "the clicked line is selected");
+    SHOOT();
+    check(runs == 2, "both are still drawn");
+    if (runs == 2) {
+        top = middleOf(image, first[0], last[0]);
+        bottom = middleOf(image, first[1], last[1]);
+        printf("  upper (%d %d %d), lower (%d %d %d)\n", top[0], top[1], top[2], bottom[0], bottom[1], bottom[2]);
+        check(top[0] > top[1] + 60, "the selected line keeps its colour");
+        check(bottom[1] > bottom[0] + 60, "the other takes the muted colour");
+    }
+
+    check(vtv_selection_set(engine, picked, VTV_HIGHLIGHTED, &one, 1) == VT_OK &&
+        vt_set_float(engine, lines, property("streamlines.highlightScale"), 3.0f) == VT_OK, "the lower line highlighted, three times as thick");
+    SHOOT();
+    check(runs == 2 && last[1] - first[1] + 1 > 2 * thickness && last[0] - first[0] + 1 < 2 * thickness,
+        "it is drawn thicker, the upper one as it was");
+    if (runs == 2) {
+        bottom = middleOf(image, first[1], last[1]);
+        check(bottom[1] > bottom[0] + 60, "and muted still: highlighting is apart from selecting");
+    }
+
+    check(vtv_selection_set_filter(engine, picked, 1, &topIndex, 1) == VT_OK, "the upper line filtered out");
+    SHOOT();
+    check(runs == 1 && first[0] > HEIGHT / 2, "only the lower one is drawn");
+    check(vt_pick(engine, camera, 160.0f, 240.0f * 0.38f, &hit, &hitEntity, &point) == VT_OK && hit == 0,
+        "and where the upper one was, a click hits nothing");
+
+    check(vtv_selection_set(engine, picked, VTV_SELECTED, NULL, 0) == VT_OK &&
+        vtv_selection_set(engine, picked, VTV_HIGHLIGHTED, NULL, 0) == VT_OK &&
+        vtv_selection_set_filter(engine, picked, 1, NULL, 0) == VT_OK, "nothing selected, highlighted or filtered");
+    SHOOT();
+    check(runs == 2, "both are drawn again");
+    if (runs == 2) {
+        top = middleOf(image, first[0], last[0]);
+        bottom = middleOf(image, first[1], last[1]);
+        check(top[0] > top[1] + 60 && bottom[0] > bottom[1] + 60 && last[1] - first[1] + 1 < 2 * thickness,
+            "both red, at their own thickness: with nothing selected nothing is muted");
+    }
+#undef SHOOT
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(image);
+}
+
 int main(void)
 {
     vtv_register_types();
+    selection();
     legend();
     modes();
     missingAndStops();

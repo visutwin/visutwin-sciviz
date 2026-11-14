@@ -23,7 +23,10 @@ The volume raymarch shader's composition (viz/rendering/volumeShaderComposer.h:
 pieces of shader code with priorities placed into a template), the reasons a
 traced line records for ending (viz/types/lineEnd.h) and the named scalar
 channels along lines (viz/types/lineSet3d.h) follow the design of Inviwo's
-raycasting ShaderComponents and IntegralLine; no Inviwo source code is included.
+raycasting ShaderComponents and IntegralLine; the shared selection
+(viz/data/selection.h) follows the model of its brushing and linking, and the
+axis captions (viz/data/axisTicks.h) its label scaling. No Inviwo source code
+is included.
 
 The PVM volume reader (viz/loaders/pvmLoader.h) and the DDS decompressor
 (viz/loaders/ddsDecompressor.h) read the PVM and DDS file formats defined by
