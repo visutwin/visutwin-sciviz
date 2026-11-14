@@ -9,7 +9,8 @@
 // e/Angstrom^3), drawn the way Inviwo's boron and volume-axis workspaces do: a lit direct volume
 // rendering through a transfer function given by hand, an isosurface drawn inside the same march,
 // a colour legend whose title and unit come from the file, and ticked axes along the box in the
-// file's own lengths.
+// file's own lengths. The volume is cropped along each axis, as in Inviwo's crop_volume workspace:
+// the rays march only through the part kept, whose box is drawn.
 //
 //   boron.dat -> Volume3D (values, quantity, unit, axes) -> volumeRender -> colorLegend, volumeAxes
 //
@@ -26,7 +27,9 @@
 //   M  composite / maximum intensity        L  lighting on / off
 //   I  isosurface on / off                  -  =  lower / raise the isovalue
 //   C  cycle the transfer function (by hand, then the presets)
-//   X  cut the volume open (half of it along x)
+//   1 2 3  choose the axis to crop along (x, y, z); its two faces are drawn brighter
+//   Left / Right  move that axis's low face     Down / Up  move its high face
+//   0  the whole volume again
 //   B  axes on / off                        P  axes on the outline / at the low corner
 //
 
@@ -37,6 +40,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "scene/scene.h"
 #include "exampleApp.h"
 #include "../components/colorLegend.h"
 #include "../components/volumeAxes.h"
@@ -162,11 +166,27 @@ int main(int argc, char** argv)
     // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("Volume: M mode, L lighting, I isosurface, - = isovalue, C transfer function, X cut open, B axes, P their placement");
+    spdlog::info("Volume: M mode, L lighting, I isosurface, - = isovalue, C transfer function, 1 2 3 + arrows crop (0 all), B axes, P their placement");
 
     const std::vector<std::string> presets = vis::presets::names();
     int transfer = -1;      // -1: the stops given by hand; else a preset
-    bool cut = false;
+    // The part kept, as fractions of the box on each axis, and the axis the arrows move.
+    float cropLow[3] = {0.0f, 0.0f, 0.0f}, cropHigh[3] = {1.0f, 1.0f, 1.0f};
+    int cropAxis = 0;
+    constexpr float kCropStep = 0.02f, kCropLeast = 0.04f;   // a move, and the thinnest slab left
+    static constexpr const char* kAxisNames[3] = {"x", "y", "z"};
+    const auto applyCrop = [&] {
+        render->setClipMin(Vector3(cropLow[0], cropLow[1], cropLow[2]));
+        render->setClipMax(Vector3(cropHigh[0], cropHigh[1], cropHigh[2]));
+    };
+    // The kept part along the chosen axis, in the volume's own lengths.
+    const auto sayCrop = [&] {
+        const int a = cropAxis;
+        const std::string& unit = volume->axisUnits[static_cast<size_t>(a)];
+        spdlog::info("Cropped along {}: {:.2f} to {:.2f}{}{} ({:.0f}% to {:.0f}%)", kAxisNames[a],
+            lo[a] + cropLow[a] * (hi[a] - lo[a]), lo[a] + cropHigh[a] * (hi[a] - lo[a]), unit.empty() ? "" : " ", unit,
+            cropLow[a] * 100.0f, cropHigh[a] * 100.0f);
+    };
     std::string caption, axisCaption;
 
     app->run(
@@ -207,10 +227,33 @@ int main(int argc, char** argv)
                     spdlog::info("Transfer function: {}, opacity ramp", presets[static_cast<size_t>(transfer)]);
                 }
                 return true;
-            case SDLK_X:
-                cut = !cut;
-                render->setClipMax(Vector3(cut ? 0.5f : 1.0f, 1.0f, 1.0f));
-                spdlog::info("Cut open: {}", cut ? "yes" : "no");
+            case SDLK_1:
+            case SDLK_2:
+            case SDLK_3:
+                cropAxis = event.key.key == SDLK_1 ? 0 : event.key.key == SDLK_2 ? 1 : 2;
+                spdlog::info("Cropping along {}", kAxisNames[cropAxis]);
+                return true;
+            case SDLK_LEFT:
+            case SDLK_RIGHT:
+                cropLow[cropAxis] = std::clamp(cropLow[cropAxis] + (event.key.key == SDLK_RIGHT ? kCropStep : -kCropStep), 0.0f,
+                    cropHigh[cropAxis] - kCropLeast);
+                applyCrop();
+                sayCrop();
+                return true;
+            case SDLK_DOWN:
+            case SDLK_UP:
+                cropHigh[cropAxis] = std::clamp(cropHigh[cropAxis] + (event.key.key == SDLK_UP ? kCropStep : -kCropStep),
+                    cropLow[cropAxis] + kCropLeast, 1.0f);
+                applyCrop();
+                sayCrop();
+                return true;
+            case SDLK_0:
+                for (int a = 0; a < 3; ++a) {
+                    cropLow[a] = 0.0f;
+                    cropHigh[a] = 1.0f;
+                }
+                applyCrop();
+                spdlog::info("The whole volume");
                 return true;
             case SDLK_B:
                 if (axes) {
@@ -230,6 +273,30 @@ int main(int argc, char** argv)
             }
         },
         [&](float) {
+            // The kept part's box, once anything is cut away: the chosen axis's two faces
+            // brighter, since they are what the arrows move. The volume's entity is not moved, so
+            // the volume's coordinates are the world's.
+            const bool cropped = std::any_of(cropLow, cropLow + 3, [](const float f) { return f > 0.0f; }) ||
+                                 std::any_of(cropHigh, cropHigh + 3, [](const float f) { return f < 1.0f; });
+            if (const auto& scene = app->engine().scene(); cropped && scene) {
+                const Color bright(1.0f, 0.78f, 0.25f, 1.0f), dull(0.55f, 0.40f, 0.15f, 1.0f);
+                const auto at = [&](const int axis, const bool high) {
+                    return lo[axis] + (high ? cropHigh[axis] : cropLow[axis]) * (hi[axis] - lo[axis]);
+                };
+                for (int a = 0; a < 3; ++a) {
+                    const int b = (a + 1) % 3, c = (a + 2) % 3;
+                    for (int corner = 0; corner < 4; ++corner) {
+                        float from[3], to[3];
+                        from[a] = at(a, false);
+                        to[a] = at(a, true);
+                        from[b] = to[b] = at(b, (corner & 1) != 0);
+                        from[c] = to[c] = at(c, (corner & 2) != 0);
+                        // An edge along `a` lies in the faces of the other two axes.
+                        scene->drawLine(Vector3(from[0], from[1], from[2]), Vector3(to[0], to[1], to[2]),
+                            a == cropAxis ? dull : bright);
+                    }
+                }
+            }
             if (axes && axes->caption(0) != axisCaption) {
                 axisCaption = axes->caption(0);
                 spdlog::info("Axes: {} [{}], {} [{}], {} [{}]", axes->caption(0), axes->tickLabels(0), axes->caption(1),
