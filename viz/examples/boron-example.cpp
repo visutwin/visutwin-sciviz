@@ -68,22 +68,6 @@ namespace
         return volume;
     }
 
-    /// A script of type S on a new entity below the root; `owner` is that entity.
-    template <class S>
-    S* addScripted(Entity*& owner, Engine& engine, const char* name)
-    {
-        if (!engine.scripts()->has(S::scriptName())) {
-            engine.scripts()->template registerType<S>();
-        }
-        auto* entity = new Entity();
-        entity->setEngine(&engine);
-        entity->setName(name);
-        entity->addComponent<ScriptComponent>();
-        engine.root()->addChild(entity);
-        owner = entity;
-        return entity->script()->template create<S>();
-    }
-
     /// The transfer function given by hand, over the value window: nothing where there is no
     /// charge, a blue haze around the atoms, orange toward them, white at their cores.
     std::vector<vis::TFStop> chargeStops()
@@ -118,8 +102,7 @@ int main(int argc, char** argv)
         volume->quantity.empty() ? "an unnamed quantity" : volume->quantity, volume->unit.empty() ? "no unit" : volume->unit, low, high);
 
     Entity* volumeEntity = nullptr;
-    Entity* legendEntity = nullptr;
-    auto* render = addScripted<vis::VolumeRender>(volumeEntity, app->engine(), "Charge density");
+    auto* render = vis::example::addScriptEntity<vis::VolumeRender>(app->engine(), "Charge density", &volumeEntity);
     if (!render) {
         spdlog::error("No volumeRender script");
         return 1;
@@ -146,7 +129,7 @@ int main(int argc, char** argv)
 
     // ── The legend ──────────────────────────────────────────────────────
 
-    auto* legend = addScripted<vis::ColorLegend>(legendEntity, app->engine(), "Legend");
+    auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
         legend->setSource(volumeEntity->id());
         legend->setFontFile(vis::example::canvasAsset("fonts/roboto-regular.json"));

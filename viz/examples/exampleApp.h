@@ -106,6 +106,26 @@ namespace vis::example
         return box;
     }
 
+    /// A viz script of type S (a volumeRender, streamlines, a colorLegend) on a new entity below
+    /// the engine's root; `owner`, when given, is that entity. Null when it cannot be made.
+    template <class S>
+    S* addScriptEntity(visutwin::canvas::Engine& engine, const char* name, visutwin::canvas::Entity** owner = nullptr)
+    {
+        using namespace visutwin::canvas;
+        if (!engine.scripts()->has(S::scriptName())) {
+            engine.scripts()->template registerType<S>();
+        }
+        auto* entity = new Entity();
+        entity->setEngine(&engine);
+        entity->setName(name);
+        entity->addComponent<ScriptComponent>();
+        engine.root()->addChild(entity);
+        if (owner) {
+            *owner = entity;
+        }
+        return entity->script()->template create<S>();
+    }
+
     class ExampleApp
     {
     public:
