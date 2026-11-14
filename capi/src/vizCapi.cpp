@@ -43,6 +43,7 @@
 #include "viz/data/transferFunctionPresets.h"
 #include "viz/io/volumeFiles.h"
 #include "viz/io/vtkLegacy.h"
+#include "viz/io/vtkXml.h"
 #include "viz/loaders/pvmLoader.h"
 #include "viz/volume.h"
 
@@ -520,13 +521,20 @@ vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
                 return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no structured-points scalars (it is " + r.value->dataset + ")");
             }
             volume = r.value->volume;
+        } else if (extension == ".vti") {
+            auto r = vis::io::readVtkXml(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            if (!r.value->volume) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no point scalars");
+            }
+            volume = r.value->volume;
         } else if (extension == ".pvm") {
             auto r = vis::loadPvm(file);
             if (!r.success || !r.volume) return fail(VT_ERROR_INVALID_ARGUMENT, r.error.empty() ? file + " is not a PVM volume" : r.error);
             volume = r.volume;
             volume->touch();
         } else {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .dat, .vtk, .pvm)");
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .dat, .vtk, .vti, .pvm)");
         }
         const vtv_volume id = nextVolume.fetch_add(1);
         const std::lock_guard lock(enginesMutex);

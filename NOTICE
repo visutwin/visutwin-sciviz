@@ -13,6 +13,10 @@ viz/algorithms/odeIntegrator3d.h and the surface LIC defaults in
 viz/algorithms/surfaceLIC.h follow the design of the corresponding VTK
 classes (https://vtk.org, BSD-3-Clause); no VTK source code is included.
 
+The VTK XML reader (viz/io/vtkXml.h) reads the file formats VTK defines. Its
+inflater follows the structure of Mark Adler's puff.c, zlib's reference
+decoder (zlib licence); the code is written anew.
+
 The tornado and Lorenz vector-field generators in
 viz/generators/vectorFieldGenerators3d.h port the field equations of Inviwo's
 tornadogenerator.cpp and lorenzsystem.cpp (https://inviwo.org,

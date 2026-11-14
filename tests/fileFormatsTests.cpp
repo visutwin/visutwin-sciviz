@@ -5,12 +5,16 @@
 //
 // The file readers and writers: round trips through every writer (ASCII and binary), files
 // written by hand for what the writers do not produce (other sample types and byte orders,
-// detached data, the 5.1 cell layout, rectilinear and curvilinear grids), and hostile or broken
-// files, which must give an error, not a crash or a huge allocation.
+// detached data, the 5.1 cell layout, rectilinear and curvilinear grids, the ways VTK's XML
+// files store an array), and hostile or broken files, which must give an error, not a crash or a
+// huge allocation. The zlib-compressed XML files are support/vtkXmlFixtures.h, made with
+// Python's zlib (support/makeVtkXmlFixtures.py).
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,8 +22,10 @@
 #include <string>
 
 #include "support/check.h"
+#include "support/vtkXmlFixtures.h"
 #include "viz/io/volumeFiles.h"
 #include "viz/io/vtkLegacy.h"
+#include "viz/io/vtkXml.h"
 
 using namespace vis;
 using namespace vis::io;
@@ -279,6 +285,208 @@ int main()
                          "CELLS 1 5\n4 0 1 2 9\nCELL_TYPES 1\n10\nPOINT_DATA 4\nSCALARS s float 1\nLOOKUP_TABLE default\n0 1 2 3\n");
         const auto ri = readVtk(file("idx.vtk"));
         check(!ri && ri.error.find("point 9") != std::string::npos, "a cell naming a point that is not there is refused");
+    }
+
+    std::cout << "\nVTK XML\n";
+    for (const bool binary : {false, true}) {
+        const std::string mode = binary ? " (base64)" : " (ASCII)";
+        Volume3D v = sampleVolume();
+        v.quantity = "wind speed";
+        v.unit = "m/s <gust>";
+        writeVti(file("v.vti"), v, binary);
+        const auto r = readVtkXml(file("v.vti"));
+        check(r && r.value->volume && sameVolume(v, *r.value->volume) && r.value->dataset == "ImageData",
+            "image data: a volume round trip, missing samples included" + mode);
+        check(r && r.value->volume && r.value->volume->quantity == "wind speed" && r.value->volume->unit == "m/s <gust>" &&
+                  r.value->arrays.size() == 1 && r.value->arrays[0].unit == "m/s <gust>",
+            "the array's name is the quantity, spaces and all, and its UNITS_LABEL the unit" + mode);
+
+        VectorField3D f;
+        f.domain = {{0, 0, 0}, {2, 1, 1}};
+        f.resize({3, 2, 2});
+        for (size_t i = 0; i < f.values.size(); ++i) f.values[i] = {float(i), -float(i), 0.5f};
+        writeVti(file("f.vti"), f, binary);
+        const auto rf = readVtkXml(file("f.vti"));
+        check(rf && rf.value->vectorField && !rf.value->volume && rf.value->vectorField->values == f.values &&
+                  rf.value->vectorField->dims == f.dims && rf.value->vectorField->quantity.empty(),
+            "image data: a vector field round trip" + mode);
+    }
+    {
+        // Appended raw data, big-endian, 32-bit headers; two scalar arrays, a vector array, cell
+        // data, a time, and an extent that does not start at 0.
+        std::vector<uint8_t> blob;
+        auto be = [&](const uint32_t v, const int bytes) { for (int i = bytes - 1; i >= 0; --i) blob.push_back(uint8_t(v >> (8 * i))); };
+        be(8 * 2, 4);
+        for (int i = 0; i < 8; ++i) be(uint32_t(uint16_t(int16_t(i * 100 - 300))), 2);   // "a", Int16
+        const size_t offsetB = blob.size();
+        be(8 * 4, 4);
+        for (int i = 0; i < 8; ++i) { const float x = float(i) + 0.5f; uint32_t u; std::memcpy(&u, &x, 4); be(u, 4); }   // "b", Float32
+        const size_t offsetW = blob.size();
+        be(24, 4);
+        for (int i = 0; i < 24; ++i) be(uint32_t(i), 1);   // "w", UInt8 x 3
+        std::vector<uint8_t> tail(blob);
+        const std::string closing = "\n</AppendedData>\n</VTKFile>\n";
+        tail.insert(tail.end(), closing.begin(), closing.end());
+        write("app.vti",
+            "<?xml version=\"1.0\"?>\n<!-- by hand -->\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"BigEndian\">\n"
+            "<ImageData WholeExtent=\"2 3 0 1 0 1\" Origin=\"10 0 0\" Spacing=\"2 1 1\">\n"
+            "<FieldData><DataArray type=\"Float64\" Name=\"TimeValue\" NumberOfTuples=\"1\" format=\"ascii\">1.25</DataArray></FieldData>\n"
+            "<Piece Extent=\"2 3 0 1 0 1\">\n<PointData Scalars=\"b\">\n"
+            "<DataArray type=\"Int16\" Name=\"a\" format=\"appended\" offset=\"0\"/>\n"
+            "<DataArray type=\"Float32\" Name=\"b\" format=\"appended\" offset=\"" + std::to_string(offsetB) + "\">\n"
+            "<InformationKey name=\"UNITS_LABEL\" location=\"vtkDataArray\">K</InformationKey></DataArray>\n"
+            "<DataArray type='UInt8' Name='w' NumberOfComponents='3' format='appended' offset='" + std::to_string(offsetW) + "'/>\n"
+            "</PointData>\n<CellData><DataArray type=\"Float32\" Name=\"c\" format=\"ascii\">7</DataArray></CellData>\n"
+            "</Piece>\n</ImageData>\n<AppendedData encoding=\"raw\">\n_", tail);
+        const auto r = readVtkXml(file("app.vti"));
+        check(r && r.value->volume && r.value->scalarName == "b" && r.value->volume->data[3] == 3.5f && r.value->volume->unit == "K",
+            "appended raw, big-endian: the active scalar array is the one read");
+        check(r && r.value->volume && near(r.value->volume->domain.min[0], 14.0f, 1e-6f) && near(r.value->volume->domain.max[0], 16.0f, 1e-6f),
+            "an extent that starts at 2 places the box 2 spacings from the origin");
+        check(r && r.value->vectorField && r.value->vectorField->values[7] == Vec3f{21, 22, 23}, "its vector array beside it");
+        check(r && r.value->time && *r.value->time == 1.25, "the field data's TimeValue is the file's time");
+        check(r && r.value->arrays.size() == 4 && r.value->arrays[2].components == 3 && r.value->arrays[1].unit == "K" &&
+                  r.value->arrays[3].name == "c" && !r.value->arrays[3].pointData,
+            "every array is listed, the cell array as cell data");
+        const auto ra = readVtkXml(file("app.vti"), {.scalars = "a"});
+        check(ra && ra.value->volume && ra.value->volume->data[0] == -300.0f && ra.value->volume->data[7] == 400.0f,
+            "an array asked for by name is the one read");
+        const auto rn = readVtkXml(file("app.vti"), {.scalars = "nope"});
+        check(!rn && rn.error.find("a, b, w") != std::string::npos, "one that is not there is refused, listing those that are");
+    }
+    {
+        auto pattern = [](const size_t i) { return float((i * 7) % 50) * 0.5f - 3.0f; };
+        auto holdsPattern = [&](const Result<VtkXmlData>& r) {
+            if (!r || !r.value->volume || r.value->volume->data.size() != 4096) return false;
+            for (size_t i = 0; i < 4096; ++i) if (r.value->volume->data[i] != pattern(i)) return false;
+            return true;
+        };
+        write("zi.vti", "", fixtures::zInline);
+        const auto ri = readVtkXml(file("zi.vti"));
+        check(holdsPattern(ri), "zlib, inline base64: four blocks of dynamic Huffman codes, the last one partial");
+        write("zb.vti", "", fixtures::zAppendedBase64);
+        check(holdsPattern(readVtkXml(file("zb.vti"), {.scalars = "p"})), "zlib, appended base64: the second array, at its offset");
+        const auto rm = readVtkXml(file("zb.vti"));
+        check(rm && rm.value->volume && rm.value->scalarName == "mask" && rm.value->volume->data[300] == float(300 % 251),
+            "and the first, uint8 in fixed Huffman codes");
+        write("zr.vti", "", fixtures::zAppendedRaw);
+        const auto rr = readVtkXml(file("zr.vti"));
+        check(rr && rr.value->volume && rr.value->volume->data[5] == 7.5f && rr.value->vectorField &&
+                  rr.value->vectorField->values[3] == Vec3f{3, -3, 6} && near(rr.value->volume->domain.max[2], 5.0f, 1e-6f),
+            "zlib, appended raw, big-endian with 64-bit headers: float64 scalars and stored int16 vectors");
+
+        // Damage: a flipped byte in the compressed stream, and a file cut short.
+        std::vector<uint8_t> bad = fixtures::zAppendedRaw;
+        const std::string marker = "\n_";
+        const auto at = std::search(bad.begin(), bad.end(), marker.begin(), marker.end());
+        bad[size_t(at - bad.begin()) + 2 + 4 * 8 + 6] ^= 0x55;   // inside the first block's zlib stream
+        write("zx.vti", "", bad);
+        const auto rx = readVtkXml(file("zx.vti"));
+        check(!rx && rx.error.find("zlib") != std::string::npos, "a damaged zlib block is refused, saying so");
+        std::vector<uint8_t> cut(fixtures::zInline.begin(), fixtures::zInline.begin() + 700);
+        const std::string rest = "\n</DataArray>\n</PointData>\n</Piece>\n</ImageData>\n</VTKFile>\n";
+        cut.insert(cut.end(), rest.begin(), rest.end());
+        write("zc.vti", "", cut);
+        check(!readVtkXml(file("zc.vti")), "and so is one whose base64 ends early");
+    }
+    {
+        write("rect.vtr", "<VTKFile type=\"RectilinearGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                          "<RectilinearGrid WholeExtent=\"0 1 0 2 0 0\"><Piece Extent=\"0 1 0 2 0 0\">\n"
+                          "<PointData><DataArray type=\"Float32\" Name=\"s\" format=\"ascii\">1 2 3 4 5 6</DataArray>\n"
+                          "<DataArray type=\"Float64\" Name=\"w\" NumberOfComponents=\"3\" format=\"ascii\">\n"
+                          "1 0 0 0 1 0 0 0 1 1 1 0 0 1 1 1 0 1</DataArray></PointData>\n"
+                          "<Coordinates><DataArray type=\"Float32\" Name=\"x\" format=\"ascii\">0 10</DataArray>\n"
+                          "<DataArray type=\"Float32\" Name=\"y\" format=\"ascii\">0 1 5</DataArray>\n"
+                          "<DataArray type=\"Float32\" Name=\"z\" format=\"ascii\">0</DataArray></Coordinates>\n"
+                          "</Piece></RectilinearGrid></VTKFile>\n");
+        const auto r = readVtkXml(file("rect.vtr"));
+        const auto& s = r.value ? r.value->rectilinearScalars : nullptr;
+        check(s && s->yCoords == std::vector<float>{0, 1, 5} && s->values == std::vector<float>{1, 2, 3, 4, 5, 6} &&
+                  r.value->rectilinearVectors && r.value->rectilinearVectors->values[3] == Vec3f{1, 1, 0},
+            "a rectilinear grid with scalars and vectors");
+
+        write("curv.vts", "<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                          "<StructuredGrid WholeExtent=\"0 1 0 1 0 1\"><Piece Extent=\"0 1 0 1 0 1\">\n"
+                          "<PointData Scalars=\"s\"><DataArray type=\"Int32\" Name=\"s\" format=\"ascii\">0 1 2 3 4 5 6 7</DataArray></PointData>\n"
+                          "<Points><DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"ascii\">\n"
+                          "0 0 0 1 0 0 0 1 0 1 1 0 0 0 1 1 0 1 0.2 1 1 1 1 1</DataArray></Points>\n"
+                          "</Piece></StructuredGrid></VTKFile>\n");
+        const auto rc = readVtkXml(file("curv.vts"));
+        const auto& c = rc.value ? rc.value->curvilinearScalars : nullptr;
+        check(c && c->valid() && c->dims == Vec3i{2, 2, 2} && c->positions[6] == Vec3f{0.2f, 1, 1} && c->values[7] == 7.0f,
+            "a curvilinear grid");
+
+        auto vtu = [](const std::string& connectivity, const std::string& offsets, const std::string& types, const int cells) {
+            return "<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\">\n"
+                   "<UnstructuredGrid><Piece NumberOfPoints=\"5\" NumberOfCells=\"" + std::to_string(cells) + "\">\n"
+                   "<PointData><DataArray type=\"Float32\" Name=\"t\" format=\"ascii\">0 1 2 3 4</DataArray></PointData>\n"
+                   "<Points><DataArray type=\"Float32\" Name=\"Points\" NumberOfComponents=\"3\" format=\"ascii\">\n"
+                   "0 0 0 1 0 0 0 1 0 0 0 1 1 1 1</DataArray></Points>\n"
+                   "<Cells><DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">" + connectivity + "</DataArray>\n"
+                   "<DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">" + offsets + "</DataArray>\n"
+                   "<DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">" + types + "</DataArray></Cells>\n"
+                   "</Piece></UnstructuredGrid></VTKFile>\n";
+        };
+        write("u.vtu", vtu("0 1 2 3 1 2 3 4", "4 8", "10 10", 2));
+        const auto ru = readVtkXml(file("u.vtu"));
+        const auto& u = ru.value ? ru.value->unstructuredScalars : nullptr;
+        check(u && u->valid() && u->cells.size() == 2 && u->cells[1].offset == 4 && u->connectivity[7] == 4 && u->values[4] == 4.0f,
+            "an unstructured grid: two tetrahedra, their offsets being where each one ends");
+        write("tri.vtu", vtu("0 1 2", "3", "5", 1));
+        const auto rt = readVtkXml(file("tri.vtu"));
+        check(!rt && rt.error.find("cell type 5") != std::string::npos, "a triangle cell is refused, by type");
+        write("idx.vtu", vtu("0 1 2 9", "4", "10", 1));
+        const auto ri = readVtkXml(file("idx.vtu"));
+        check(!ri && ri.error.find("point 9") != std::string::npos, "a cell naming a point that is not there is refused");
+        write("off.vtu", vtu("0 1 2 3", "4 2", "10 10", 2));
+        check(!readVtkXml(file("off.vtu")), "and so are offsets that run backwards");
+    }
+    {
+        write("series.pvd", "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\">\n<Collection>\n"
+                            "<DataSet timestep=\"0\" group=\"\" part=\"0\" file=\"steps/a.vti\"/>\n"
+                            "<DataSet timestep=\"0.5\" group=\"\" part=\"0\" file=\"steps/b.vti\"/>\n</Collection>\n</VTKFile>\n");
+        const auto r = readPvd(file("series.pvd"));
+        check(r && r.value->steps.size() == 2 && r.value->steps[1].time == 0.5 &&
+                  std::filesystem::path(r.value->steps[1].file) == dir / "steps" / "b.vti",
+            "a .pvd collection: each step's time and its file, beside the .pvd");
+        const auto rv = readVtkXml(file("series.pvd"));
+        check(!rv && rv.error.find("readPvd") != std::string::npos && !readPvd(file("u.vtu")),
+            "a collection is not a grid, nor a grid a collection");
+    }
+    {
+        auto image = [](const std::string& attributes, const std::string& extent, const std::string& array) {
+            return "<VTKFile type=\"ImageData\" " + attributes + ">\n<ImageData WholeExtent=\"" + extent + "\">\n<Piece Extent=\"" + extent +
+                   "\">\n<PointData>" + array + "</PointData>\n</Piece>\n</ImageData>\n</VTKFile>\n";
+        };
+        const std::string one = "<DataArray type=\"Float32\" Name=\"s\" format=\"ascii\">1</DataArray>";
+        write("ok.vti", image("version=\"0.1\"", "0 0 0 0 0 0", one));
+        check(bool(readVtkXml(file("ok.vti"))), "the smallest image: one sample");
+        write("huge.vti", image("version=\"0.1\"", "0 999 0 999 0 999", "<DataArray type=\"Float32\" Name=\"s\" format=\"binary\">AAAA</DataArray>"));
+        check(!readVtkXml(file("huge.vti")), "a billion declared values in a tiny file are refused before allocating");
+        write("blocks.vti", image("version=\"0.1\" compressor=\"vtkZLibDataCompressor\"", "0 99 0 99 0 99",
+                                  "<DataArray type=\"Float32\" Name=\"s\" format=\"binary\">QEIPAAQAAAAAAAAA</DataArray>"));
+        const auto rb = readVtkXml(file("blocks.vti"));
+        check(!rb, "a million declared blocks in a tiny file are refused too");
+        write("lz4.vti", image("version=\"0.1\" compressor=\"vtkLZ4DataCompressor\"", "0 0 0 0 0 0", one));
+        const auto rl = readVtkXml(file("lz4.vti"));
+        check(!rl && rl.error.find("vtkLZ4DataCompressor") != std::string::npos, "LZ4 compression is refused, by name");
+        write("short.vti", image("version=\"0.1\"", "0 1 0 0 0 0", one));
+        check(!readVtkXml(file("short.vti")), "an ASCII array with too few numbers is refused");
+        write("size.vti", image("version=\"0.1\"", "0 1 0 0 0 0", "<DataArray type=\"Float32\" Name=\"s\" format=\"binary\">BAAAAAAAgD8=</DataArray>"));
+        const auto rs = readVtkXml(file("size.vti"));
+        check(!rs && rs.error.find("4 bytes") != std::string::npos, "a binary array holding fewer bytes than its points need is refused");
+        write("par.pvti", "<VTKFile type=\"PImageData\" version=\"0.1\"><PImageData WholeExtent=\"0 0 0 0 0 0\"/></VTKFile>");
+        const auto rp = readVtkXml(file("par.pvti"));
+        check(!rp && rp.error.find("parallel") != std::string::npos, "a parallel file is refused, saying to open a piece");
+        std::string deep = "<VTKFile type=\"ImageData\">";
+        for (int i = 0; i < 100000; ++i) deep += "<a>";
+        write("deep.vti", deep);
+        check(!readVtkXml(file("deep.vti")), "elements nested a hundred thousand deep are refused");
+        write("open.vti", "<VTKFile type=\"ImageData\"><ImageData WholeExtent=\"0 0 0 0 0 0\"><Piece>");
+        write("junk.vti", "\x01\x02<<<>>>&&&\"");
+        write("legacy.vti", "# vtk DataFile Version 3.0\n");
+        check(!readVtkXml(file("open.vti")) && !readVtkXml(file("junk.vti")) && !readVtkXml(file("legacy.vti")) && !readVtkXml(file("none.vti")),
+            "unclosed elements, junk, a legacy file and no file at all are refused");
     }
 
     std::filesystem::remove_all(dir);

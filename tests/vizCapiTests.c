@@ -368,8 +368,28 @@ int main(void)
         }
         check(vtv_volume_load(engine, "viz-capi-bad.nrrd", &missing) == VT_ERROR_INVALID_ARGUMENT &&
             strstr(vt_last_error(), "shorter") != NULL, "a truncated NRRD is refused, and vt_last_error says why");
+        f = fopen("viz-capi-test.vti", "wb");
+        if (f) {
+            fputs("<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                  "<ImageData WholeExtent=\"0 1 0 1 0 1\" Origin=\"1 2 3\" Spacing=\"2 2 2\"><Piece Extent=\"0 1 0 1 0 1\">\n"
+                  "<PointData Scalars=\"pressure\"><DataArray type=\"Float32\" Name=\"pressure\" format=\"ascii\">\n"
+                  "<InformationKey name=\"UNITS_LABEL\" location=\"vtkDataArray\">Pa</InformationKey>\n"
+                  "0 1 2 3 4 5 6 7</DataArray></PointData></Piece></ImageData></VTKFile>\n", f);
+            fclose(f);
+        }
+        loaded = 0;
+        memset(&vinfo, 0, sizeof(vinfo));
+        vinfo.size = sizeof(vinfo);
+        check(vtv_volume_load(engine, "viz-capi-test.vti", &loaded) == VT_OK && vtv_volume_get_info(engine, loaded, &vinfo) == VT_OK &&
+            vinfo.dims[0] == 2 && vinfo.value_max == 7.0f && fabsf(vinfo.domain_max.z - 5.0f) < 1e-6f,
+            "vtv_volume_load reads VTK XML image data (.vti)");
+        check(vtv_data_get_quantity(engine, loaded, text, sizeof(text), &length) == VT_OK && strcmp(text, "pressure") == 0 &&
+            vtv_data_get_unit(engine, loaded, text, sizeof(text), &length) == VT_OK && strcmp(text, "Pa") == 0,
+            "its quantity is the array's name and its unit the array's UNITS_LABEL");
+        vtv_volume_release(engine, loaded);
         check(vtv_volume_get_info(engine, 999999, &vinfo) == VT_ERROR_NOT_FOUND, "no info for an unknown volume");
         remove(path);
+        remove("viz-capi-test.vti");
         remove("viz-capi-test.xyz");
         remove("viz-capi-bad.nrrd");
     }
