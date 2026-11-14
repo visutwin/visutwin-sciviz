@@ -84,6 +84,8 @@ int main()
         vol->resize({2, 2, 2});
         vol->quantity = "air temperature";
         vol->unit = "K";
+        vol->axisNames = {"longitude", "", "height"};
+        vol->axisUnits = {"deg", "deg", "km"};
         snap.volumes["t"] = vol;
         auto bare = std::make_shared<Volume3D>();
         bare->resize({2, 2, 2});
@@ -107,6 +109,8 @@ int main()
                 "a snapshot of named and unnamed data decodes")) {
             check(back->volumes.at("t")->quantity == "air temperature" && back->volumes.at("t")->unit == "K",
                 "a volume's quantity and unit arrive with it");
+            check(back->volumes.at("t")->axisNames == vol->axisNames && back->volumes.at("t")->axisUnits == vol->axisUnits &&
+                    back->volumes.at("bare")->axisNames[0].empty(), "and its axes' names and units");
             check(back->fields.at("u")->quantity == "velocity" && back->fields.at("u")->unit == "m/s", "and a vector field's");
             check(back->fields.at("onlyUnit")->quantity.empty() && back->fields.at("onlyUnit")->unit == "m/s",
                 "a unit alone arrives alone");

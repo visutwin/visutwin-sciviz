@@ -397,6 +397,8 @@ vt_status vtv_volume_update(vt_engine* engine, const vtv_volume volume, const vt
         // desc's to say, so it stays.
         replacement.quantity = std::move(target->quantity);
         replacement.unit = std::move(target->unit);
+        replacement.axisNames = std::move(target->axisNames);
+        replacement.axisUnits = std::move(target->axisUnits);
         *target = std::move(replacement);
         return VT_OK;
     });
@@ -843,6 +845,77 @@ vt_status vtv_data_get_unit(vt_engine* engine, const uint64_t data, char* buffer
         std::string* q = nullptr;
         std::string* u = nullptr;
         if (const vt_status status = quantityOf(engine, data, keep, q, u); status != VT_OK) {
+            return status;
+        }
+        return writeString(*u, buffer, capacity, length);
+    });
+}
+
+// ---- Axes of a volume's box ---------------------------------------------------------------------
+
+namespace
+{
+    // An axis's name and unit in a volume of this engine, or a status. The pointers are into the
+    // volume `keep` holds.
+    vt_status axisOf(vt_engine* engine, const vtv_volume volume, const int axis, std::shared_ptr<vis::Volume3D>& keep,
+        std::string*& name, std::string*& unit)
+    {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (axis < 0 || axis > 2) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an axis is 0, 1 or 2 (x, y, z); got " + std::to_string(axis));
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes->volumes.find(volume);
+        if (it == volumes->volumes.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
+        }
+        keep = it->second;
+        name = &keep->axisNames[static_cast<size_t>(axis)];
+        unit = &keep->axisUnits[static_cast<size_t>(axis)];
+        return VT_OK;
+    }
+}
+
+vt_status vtv_volume_set_axis(vt_engine* engine, const vtv_volume volume, const int axis, const char* name, const char* unit)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::Volume3D> keep;
+        std::string* n = nullptr;
+        std::string* u = nullptr;
+        if (const vt_status status = axisOf(engine, volume, axis, keep, n, u); status != VT_OK) {
+            return status;
+        }
+        if (name) *n = name;
+        if (unit) *u = unit;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_volume_get_axis_name(vt_engine* engine, const vtv_volume volume, const int axis, char* buffer,
+    const size_t capacity, size_t* length)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::Volume3D> keep;
+        std::string* n = nullptr;
+        std::string* u = nullptr;
+        if (const vt_status status = axisOf(engine, volume, axis, keep, n, u); status != VT_OK) {
+            return status;
+        }
+        return writeString(*n, buffer, capacity, length);
+    });
+}
+
+vt_status vtv_volume_get_axis_unit(vt_engine* engine, const vtv_volume volume, const int axis, char* buffer,
+    const size_t capacity, size_t* length)
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::Volume3D> keep;
+        std::string* n = nullptr;
+        std::string* u = nullptr;
+        if (const vt_status status = axisOf(engine, volume, axis, keep, n, u); status != VT_OK) {
             return status;
         }
         return writeString(*u, buffer, capacity, length);

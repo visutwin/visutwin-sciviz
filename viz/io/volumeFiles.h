@@ -17,7 +17,8 @@
 //   .dat   Inviwo's volume header (a text file of `Key: value` lines naming a raw file beside
 //          it): one scalar channel of any integer or float type, either byte order. The stored
 //          numbers are mapped from the header's DataRange onto its ValueRange, so the volume
-//          holds real values; ValueName and ValueUnit are its quantity and unit. The box is the
+//          holds real values; ValueName and ValueUnit are its quantity and unit, AxisNames and
+//          AxisUnits (or Axis1Name ... Axis3Unit) its axes' names and units. The box is the
 //          basis vectors' (axis-aligned ones only), centred on the origin unless Offset is given.
 //          Read only; sequences, compression and several channels are refused.
 //
@@ -26,6 +27,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
@@ -162,6 +164,7 @@ namespace vis::io
         }
 
         std::string rawFile, formatName, valueName, valueUnit;
+        std::array<std::string, 3> axisNames, axisUnits;
         long long sizes[3] = {0, 0, 0};
         bool bigEndian = false;
         long long byteOffset = 0;
@@ -228,6 +231,13 @@ namespace vis::io
                 valueName = value;
             } else if (key == "valueunit") {
                 valueUnit = value;
+            } else if (key == "axisnames") {
+                in >> axisNames[0] >> axisNames[1] >> axisNames[2];
+            } else if (key == "axisunits") {
+                in >> axisUnits[0] >> axisUnits[1] >> axisUnits[2];
+            } else if (key.size() == 9 && key.starts_with("axis") && key[4] >= '1' && key[4] <= '3' &&
+                       (key.ends_with("name") || key.ends_with("unit"))) {
+                (key.ends_with("name") ? axisNames : axisUnits)[size_t(key[4] - '1')] = value;
             }
             if (!read) return R::fail("unreadable Inviwo .dat line: " + line);
         }
@@ -300,6 +310,8 @@ namespace vis::io
         }
         v->quantity = valueName;
         v->unit = valueUnit;
+        v->axisNames = axisNames;
+        v->axisUnits = axisUnits;
         finish(*v);
         return {v, {}};
     }

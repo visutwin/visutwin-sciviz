@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -176,7 +177,8 @@ namespace vis
         enum class Section : uint8_t
         {
             Quantity = 1,   ///< Two strings: what the samples measure, and their unit.
-            Missing = 2     ///< A volume's missing samples: their count, then a bit for each sample.
+            Missing = 2,    ///< A volume's missing samples: their count, then a bit for each sample.
+            Axes = 3        ///< Six strings: the names of a volume's three axes, then their units.
         };
 
         inline void appendSection(std::vector<uint8_t>& buf, const Section tag, const std::vector<uint8_t>& payload)
@@ -193,6 +195,18 @@ namespace vis
             appendString(payload, quantity);
             appendString(payload, unit);
             appendSection(buf, Section::Quantity, payload);
+        }
+
+        inline void appendAxes(std::vector<uint8_t>& buf, const std::array<std::string, 3>& names,
+                               const std::array<std::string, 3>& units)
+        {
+            bool any = false;
+            for (int a = 0; a < 3; ++a) any = any || !names[a].empty() || !units[a].empty();
+            if (!any) return;
+            std::vector<uint8_t> payload;
+            for (const auto& name : names) appendString(payload, name);
+            for (const auto& unit : units) appendString(payload, unit);
+            appendSection(buf, Section::Axes, payload);
         }
 
         inline void appendMissing(std::vector<uint8_t>& buf, const std::vector<uint8_t>& missing)
@@ -212,6 +226,7 @@ namespace vis
         struct Sections
         {
             std::string quantity, unit;
+            std::array<std::string, 3> axisNames, axisUnits;
             std::vector<uint8_t> missing;   ///< One entry a sample (0 or 1); empty when not sent.
         };
 
@@ -228,6 +243,9 @@ namespace vis
                 const size_t end = offset + length;
                 if (tag == static_cast<uint8_t>(Section::Quantity)) {
                     if (!readString(data, end, offset, out.quantity) || !readString(data, end, offset, out.unit)) return false;
+                } else if (tag == static_cast<uint8_t>(Section::Axes)) {
+                    for (auto& name : out.axisNames) if (!readString(data, end, offset, name)) return false;
+                    for (auto& unit : out.axisUnits) if (!readString(data, end, offset, unit)) return false;
                 } else if (tag == static_cast<uint8_t>(Section::Missing)) {
                     uint32_t count = 0;
                     if (!readRaw(data, end, offset, count)) return false;
@@ -263,6 +281,7 @@ namespace vis
             appendRaw(buf, count);
             appendSpan(buf, vol.data.data(), vol.data.size());
             appendQuantity(buf, vol.quantity, vol.unit);
+            appendAxes(buf, vol.axisNames, vol.axisUnits);
             // The mask only when it fits the samples: one that does not says nothing a receiver could use.
             if (vol.missing.size() == vol.data.size()) appendMissing(buf, vol.missing);
             return buf;
@@ -646,6 +665,8 @@ namespace vis
                     }
                     vol->quantity = std::move(sections.quantity);
                     vol->unit = std::move(sections.unit);
+                    vol->axisNames = std::move(sections.axisNames);
+                    vol->axisUnits = std::move(sections.axisUnits);
                     vol->missing = std::move(sections.missing);
                     // The sender's version comes from another process's counter and could
                     // equal a stamp of a volume here, so the decoded volume gets its own.

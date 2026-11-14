@@ -51,14 +51,14 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 6
+#define VTV_API_VERSION_MINOR 7
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
 
 /** Registers viz's component types with the shared property table: "isosurface",
  *  "volumeRender" (direct volume rendering), (0.4) "streamlines", (0.5) "pathlines" and
- *  "streamSurface" and (0.6) "colorLegend". Call it once
+ *  "streamSurface", (0.6) "colorLegend" and (0.7) "volumeAxes". Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -238,6 +238,33 @@ VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entit
  * Its title is the quantity and unit of what the source shows (vtv_data_set_quantity). The font
  * file is in the canvas library's JSON font format; neither library installs one, and without it
  * the legend is its bar and ticks alone. */
+
+/* ---- Axes on a box of data (0.7) ------------------------------------------------------------- */
+
+/* Ticked axes along the edges of a volume's or a field's box are the component "volumeAxes" on an
+ * entity of its own, pointed at the entity that shows the data; everything about it is a property:
+ *
+ *     vt_entity_create(engine, 0, "Axes", &axes);
+ *     vt_component_add(engine, axes, "volumeAxes");
+ *     vt_set_entity(engine, axes, source, cloud);          (vt_property_find("volumeAxes.source"))
+ *     vt_set_string(engine, axes, fontFile, "fonts/roboto-regular.json");
+ *
+ * The ticks are in the data's own coordinates. An axis is titled with its name and unit, which a
+ * volume carries (vtv_volume_set_axis; a .dat header's AxisNames and AxisUnits), else x, y or z.
+ * The labels need the font file and a camera to be placed for (the first enabled one, or the
+ * property camera); without them the lines are drawn alone. */
+
+/** Names an axis of a volume's box (0, 1, 2 for x, y, z) and the unit of distance along it (both
+ *  copied). NULL leaves that one as it is; "" clears it. */
+VTV_API vt_status vtv_volume_set_axis(vt_engine* engine, vtv_volume volume, int axis, const char* name, const char* unit);
+
+/** The name of an axis of a volume's box, as vtv_data_get_quantity writes a string. */
+VTV_API vt_status vtv_volume_get_axis_name(vt_engine* engine, vtv_volume volume, int axis, char* buffer, size_t capacity,
+                                           size_t* length);
+
+/** The unit along an axis of a volume's box. */
+VTV_API vt_status vtv_volume_get_axis_unit(vt_engine* engine, vtv_volume volume, int axis, char* buffer, size_t capacity,
+                                           size_t* length);
 
 /* ---- Selections (0.6) ------------------------------------------------------------------------ */
 

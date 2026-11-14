@@ -427,6 +427,54 @@ int main(void)
         vtv_volume_release(engine, pressure);
     }
 
+    printf("\naxes on a volume's box\n");
+    {
+        /* On the null backend nothing is drawn; what the axes work out is still there to read. */
+        vt_entity cloud = 0, frame = 0;
+        vtv_volume density = 0;
+        vtv_volume_desc ddesc;
+        vt_type axesType = 0;
+        int32_t shown = -1, has = -1, edge = 0;
+        distance(data, 1.0f);
+        ddesc = volumeDesc(data);
+        check(vt_type_find("volumeAxes", &axesType) == VT_OK, "canvas's schema lists volumeAxes");
+        check(vtv_volume_create(engine, &ddesc, &density) == VT_OK &&
+            vtv_volume_set_axis(engine, density, 0, "x", "Angstrom") == VT_OK &&
+            vtv_volume_set_axis(engine, density, 2, NULL, "nm") == VT_OK &&
+            vtv_volume_get_axis_unit(engine, density, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "Angstrom") == 0 &&
+            vtv_volume_get_axis_name(engine, density, 2, text, sizeof(text), &length) == VT_OK && length == 0,
+            "a volume's axes are named and given units, each alone or both");
+        check(vtv_volume_set_axis(engine, density, 3, "w", "") == VT_ERROR_INVALID_ARGUMENT &&
+            vtv_volume_set_axis(engine, 987654321u, 0, "x", "") == VT_ERROR_NOT_FOUND, "a fourth axis, or no such volume, is refused");
+        check(vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK && vt_component_add(engine, cloud, "volumeRender") == VT_OK &&
+            vtv_entity_set_volume(engine, cloud, density) == VT_OK &&
+            vt_entity_create(engine, 0, "Axes", &frame) == VT_OK && vt_component_add(engine, frame, "volumeAxes") == VT_OK &&
+            vt_update(engine, dt) == VT_OK && vt_get_bool(engine, frame, property("volumeAxes.shown"), &shown) == VT_OK &&
+            shown == 0, "axes with no source show nothing");
+        check(vt_set_entity(engine, frame, property("volumeAxes.source"), cloud) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_bool(engine, frame, property("volumeAxes.shown"), &shown) == VT_OK && shown == 1, "pointed at the volume's entity, they are shown");
+        check(vt_get_string(engine, frame, property("volumeAxes.captionX"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "x (Angstrom)") == 0 &&
+            vt_get_string(engine, frame, property("volumeAxes.captionY"), text, sizeof(text), &length) == VT_OK && strcmp(text, "y") == 0 &&
+            vt_get_string(engine, frame, property("volumeAxes.captionZ"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "z (nm)") == 0, "titled with the volume's names and units, or x, y, z");
+        check(vt_get_string(engine, frame, property("volumeAxes.tickLabelsX"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "-1.0 -0.5 0.0 0.5 1.0") == 0, "ticked at round numbers of the volume's box");
+        check(vt_set_string(engine, frame, property("volumeAxes.titleY"), "depth") == VT_OK &&
+            vt_set_int(engine, frame, property("volumeAxes.tickCount"), 3) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_string(engine, frame, property("volumeAxes.captionY"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "depth") == 0 &&
+            vt_get_string(engine, frame, property("volumeAxes.tickLabelsY"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "-1 0 1") == 0, "a title of its own and fewer ticks");
+        check(vt_get_int(engine, frame, property("volumeAxes.edgeX"), &edge) == VT_OK && edge == 0 &&
+            vt_get_bool(engine, frame, property("volumeAxes.hasText"), &has) == VT_OK && has == 0,
+            "with no camera the axes are at the box's low corner; with no font there is no text");
+        check(vt_component_remove(engine, cloud, "volumeRender") == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_bool(engine, frame, property("volumeAxes.shown"), &shown) == VT_OK && shown == 0 &&
+            vt_component_remove(engine, frame, "volumeAxes") == VT_OK, "a source that lost its data has no axes");
+        vtv_volume_release(engine, density);
+    }
+
     printf("\nvector fields and streamlines\n");
     {
         float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);

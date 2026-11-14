@@ -8,6 +8,7 @@
 // detached data, the 5.1 cell layout, rectilinear and curvilinear grids), and hostile or broken
 // files, which must give an error, not a crash or a huge allocation.
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -169,16 +170,21 @@ int main()
         write("b.dat", "# a comment\nRawfile: b.raw\nResolution: 2 2 2\nFormat: UINT16\nByteOrder: BigEndian\n"
                        "DataRange: 0 1000\nValueRange: 0.0 0.5\nValueUnit: e/Angstrom^3\nValueName: Charge Density\n"
                        "BasisVector1: 4.0 0.0 0.0\nBasisVector2: 0.0 6.0 0.0\nBasisVector3: 0.0 0.0 8.0\n"
-                       "Wrapping: Repeat Repeat Repeat\n");
+                       "Wrapping: Repeat Repeat Repeat\nAxisNames: x y z\nAxisUnits: Angstrom Angstrom nm\n");
         const auto r = readInviwoDat(file("b.dat"));
+        check(r && r.value->axisNames == std::array<std::string, 3>{"x", "y", "z"} &&
+                  r.value->axisUnits == std::array<std::string, 3>{"Angstrom", "Angstrom", "nm"}, "AxisNames and AxisUnits name the axes");
         check(r && r.value->dims == Vec3i{2, 2, 2} && near(r.value->data[1], 0.05f, 1e-6f) && near(r.value->data[7], 0.5f, 1e-6f),
             "the stored numbers are mapped from the data range onto the value range");
         check(r && r.value->quantity == "Charge Density" && r.value->unit == "e/Angstrom^3", "ValueName and ValueUnit are the quantity and unit");
         check(r && near(r.value->domain.min[0], -2.0f, 1e-6f) && near(r.value->domain.max[1], 3.0f, 1e-6f) &&
                   near(r.value->domain.max[2], 4.0f, 1e-6f), "the box is the basis vectors', centred on the origin");
 
-        write("o.dat", "ObjectFileName: b.raw\nResolution: 2 2 2\nFormat: USHORT\nByteOrder: BigEndian\nSliceThickness: 1 2 3\nOffset: 10 20 30\n");
+        write("o.dat", "ObjectFileName: b.raw\nResolution: 2 2 2\nFormat: USHORT\nByteOrder: BigEndian\nSliceThickness: 1 2 3\nOffset: 10 20 30\n"
+                       "Axis2Name: depth below surface\nAxis3Unit: km\n");
         const auto o = readInviwoDat(file("o.dat"));
+        check(o && o.value->axisNames[1] == "depth below surface" && o.value->axisNames[0].empty() && o.value->axisUnits[2] == "km",
+            "an axis named or given a unit alone (Axis2Name, Axis3Unit)");
         check(o && o.value->data[7] == 1000.0f && o.value->quantity.empty(), "with no value range the samples are as stored (older key names read too)");
         check(o && near(o.value->domain.min[0], 10.0f, 1e-6f) && near(o.value->domain.max[0], 12.0f, 1e-6f) &&
                   near(o.value->domain.max[2], 36.0f, 1e-6f), "an offset places the box's corner; spacing times resolution is its size");

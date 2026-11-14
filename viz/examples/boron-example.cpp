@@ -8,9 +8,10 @@
 // The charge density of a boron crystal's unit cell (Inviwo's boron.dat, 150^3 samples in
 // e/Angstrom^3), drawn the way Inviwo's boron and volume-axis workspaces do: a lit direct volume
 // rendering through a transfer function given by hand, an isosurface drawn inside the same march,
-// and a colour legend whose title and unit come from the file.
+// a colour legend whose title and unit come from the file, and ticked axes along the box in the
+// file's own lengths.
 //
-//   boron.dat -> Volume3D (values, quantity, unit) -> volumeRender -> colorLegend
+//   boron.dat -> Volume3D (values, quantity, unit, axes) -> volumeRender -> colorLegend, volumeAxes
 //
 // The file is the first argument, else boron.dat in a `volumes` folder of VISUTWIN_DATA_PATH
 // (loaders/dataPaths.h):
@@ -26,6 +27,7 @@
 //   I  isosurface on / off                  -  =  lower / raise the isovalue
 //   C  cycle the transfer function (by hand, then the presets)
 //   X  cut the volume open (half of it along x)
+//   B  axes on / off                        P  axes on the outline / at the low corner
 //
 
 #include <algorithm>
@@ -37,6 +39,7 @@
 #include "core/log.h"
 #include "exampleApp.h"
 #include "../components/colorLegend.h"
+#include "../components/volumeAxes.h"
 #include "../components/volumeRender.h"
 #include "../data/transferFunctionPresets.h"
 #include "../generators/volumeGenerators3d.h"
@@ -138,6 +141,17 @@ int main(int argc, char** argv)
         legend->setMargin(60.0f);
     }
 
+    // ── The axes ────────────────────────────────────────────────────────
+
+    // Along the box's edges, in the file's own coordinates and unit (Angstrom).
+    auto* axes = vis::example::addScriptEntity<vis::VolumeAxes>(app->engine(), "Axes");
+    if (axes) {
+        axes->setSource(volumeEntity->id());
+        axes->setFontFile(vis::example::canvasAsset("fonts/roboto-regular.json"));
+        axes->setFontSize(14);
+        axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
+    }
+
     // ── Camera ──────────────────────────────────────────────────────────
 
     const Vector3 centre((lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f);
@@ -148,12 +162,12 @@ int main(int argc, char** argv)
     // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("Volume: M mode, L lighting, I isosurface, - = isovalue, C transfer function, X cut open");
+    spdlog::info("Volume: M mode, L lighting, I isosurface, - = isovalue, C transfer function, X cut open, B axes, P their placement");
 
     const std::vector<std::string> presets = vis::presets::names();
     int transfer = -1;      // -1: the stops given by hand; else a preset
     bool cut = false;
-    std::string caption;
+    std::string caption, axisCaption;
 
     app->run(
         [&](const SDL_Event& event) {
@@ -198,11 +212,29 @@ int main(int argc, char** argv)
                 render->setClipMax(Vector3(cut ? 0.5f : 1.0f, 1.0f, 1.0f));
                 spdlog::info("Cut open: {}", cut ? "yes" : "no");
                 return true;
+            case SDLK_B:
+                if (axes) {
+                    axes->setEnabled(!axes->enabled());
+                    spdlog::info("Axes: {}", axes->enabled() ? "on" : "off");
+                }
+                return true;
+            case SDLK_P:
+                if (axes) {
+                    const bool corner = axes->placement() == vis::VolumeAxes::Placement::Outside;
+                    axes->setPlacement(corner ? vis::VolumeAxes::Placement::Corner : vis::VolumeAxes::Placement::Outside);
+                    spdlog::info("Axes: {}", corner ? "at the box's low corner" : "on the outline, following the view");
+                }
+                return true;
             default:
                 return false;
             }
         },
         [&](float) {
+            if (axes && axes->caption(0) != axisCaption) {
+                axisCaption = axes->caption(0);
+                spdlog::info("Axes: {} [{}], {} [{}], {} [{}]", axes->caption(0), axes->tickLabels(0), axes->caption(1),
+                    axes->tickLabels(1), axes->caption(2), axes->tickLabels(2));
+            }
             if (legend && legend->caption() != caption) {
                 caption = legend->caption();
                 spdlog::info("Legend: {} [{}]{}", caption, legend->tickLabels(), legend->hasText() ? "" : " (no font: bar only)");

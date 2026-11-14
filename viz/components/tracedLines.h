@@ -201,6 +201,10 @@ namespace vis
         void initialize() override;
         void update(float dt) override;
 
+        /// The box of the field the lines are traced through, in the field's coordinates; null
+        /// when there is no field.
+        [[nodiscard]] const Domain3D* fieldBox() const { return fieldDomain(); }
+
     protected:
         /// The box of the field the lines are traced through, or null when there is none.
         [[nodiscard]] virtual const Domain3D* fieldDomain() const = 0;

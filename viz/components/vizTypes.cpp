@@ -22,6 +22,7 @@
 #include "pathlines.h"
 #include "streamSurface.h"
 #include "streamlines.h"
+#include "volumeAxes.h"
 #include "volumeRender.h"
 #include "../data/transferFunctionPresets.h"
 
@@ -484,6 +485,85 @@ namespace vis
                 .property("hasText", &L::hasText)
                     .describe("Whether the labels and the title are drawn: a font is there.");
         }
+
+        bool removeVolumeAxes(Entity& entity)
+        {
+            auto* axes = scriptOf<VolumeAxes>(entity);
+            if (!axes) {
+                return false;
+            }
+            const bool ownsScreen = axes->ownsScreenComponent();
+            axes->clear();   // the text it made, while it is still there to say which
+            if (!entity.removeComponent<ScriptComponent>()) {
+                return false;
+            }
+            if (ownsScreen) {
+                entity.removeComponent<ScreenComponent>();
+            }
+            return true;
+        }
+
+        void registerVolumeAxes(PropertyRegistry& registry)
+        {
+            using A = VolumeAxes;
+            auto type = registry.registerType<A>("volumeAxes",
+                "Ticked axes along the edges of the box of another entity's data (source: its volumeRender, isosurface, "
+                "streamlines, pathlines or streamSurface): one edge for each of x, y and z, ticked at round numbers in "
+                "the data's own coordinates and titled with the axis's name and unit. A script on an entity of its "
+                "own; the lines are drawn in the world, the labels on a screen (a screen component, added when the "
+                "entity has none) where the camera sees their ticks. The text needs a font file (fontFile) and a "
+                "camera; without them the lines are drawn alone.",
+                [](Entity& entity) { return scriptOf<A>(entity); });
+            type.component(addScript<A>, removeVolumeAxes);
+            type.property("enabled", [](const A& s) { return s.enabled(); }, [](A& s, const bool value) { s.setEnabled(value); })
+                .property("source", &A::source, &A::setSource)
+                    .describe("The entity whose data's box is given axes; none draws nothing.")
+                .property("camera", &A::camera, &A::setCamera)
+                    .describe("The camera the labels are placed for; none for the first enabled camera.")
+                .property("placement", &A::placement, &A::setPlacement)
+                    .options({{static_cast<int>(A::Placement::Outside), "outside"}, {static_cast<int>(A::Placement::Corner), "corner"}})
+                    .describe("Outside: each axis on the edge of the box's outline lowest on the screen, following the "
+                              "view. Corner: on the three edges meeting at the box's low corner.")
+                .property("showBox", &A::showBox, &A::setShowBox)
+                    .describe("Draw the box's other edges too, dimmer than the axes.")
+                .property("titleX", [](const A& s) { return std::string(s.title(0)); },
+                    [](A& s, const std::string& value) { s.setTitle(0, value); })
+                    .describe("The x axis's name in place of the data's own; empty for the data's (or \"x\").")
+                .property("titleY", [](const A& s) { return std::string(s.title(1)); },
+                    [](A& s, const std::string& value) { s.setTitle(1, value); })
+                .property("titleZ", [](const A& s) { return std::string(s.title(2)); },
+                    [](A& s, const std::string& value) { s.setTitle(2, value); })
+                .property("fontFile", [](const A& s) { return std::string(s.fontFile()); },
+                    [](A& s, const std::string& value) { s.setFontFile(value); })
+                    .describe("The font the text is drawn with: a file in canvas's JSON font format. Empty for no text.")
+                .property("fontSize", &A::fontSize, &A::setFontSize)
+                    .range(4.0f, 64.0f, 1.0f)
+                .property("tickCount", &A::tickCount, &A::setTickCount)
+                    .range(2.0f, 20.0f, 1.0f)
+                    .describe("About how many ticks on each axis; they fall on round numbers.")
+                .property("tickLength", &A::tickLength, &A::setTickLength)
+                    .range(0.0f, 0.2f, 0.005f)
+                    .describe("A tick mark's length, as a fraction of the box's longest side.")
+                .property("color", &A::color, &A::setColor)
+                    .describe("The colour of the lines and the text.")
+                .property("shown", &A::shown)
+                    .describe("Whether axes are drawn now: the source has data with a box.")
+                .property("captionX", [](const A& s) { return std::string(s.caption(0)); })
+                    .describe("The x axis's title as drawn: its name, then the labels' common exponent and the unit.")
+                .property("captionY", [](const A& s) { return std::string(s.caption(1)); })
+                .property("captionZ", [](const A& s) { return std::string(s.caption(2)); })
+                .property("tickLabelsX", [](const A& s) { return std::string(s.tickLabels(0)); })
+                    .describe("The x axis's tick labels from its start, joined by spaces.")
+                .property("tickLabelsY", [](const A& s) { return std::string(s.tickLabels(1)); })
+                .property("tickLabelsZ", [](const A& s) { return std::string(s.tickLabels(2)); })
+                .property("edgeX", [](const A& s) { return s.edge(0); })
+                    .describe("Which of the x axis's four edges it is on now: bit 0 the high side in y, bit 1 in z; -1 "
+                              "when not drawn.")
+                .property("edgeY", [](const A& s) { return s.edge(1); })
+                .property("edgeZ", [](const A& s) { return s.edge(2); })
+                .property("hasText", &A::hasText)
+                    .describe("Whether the labels and titles are there: a font and a screen are.");
+        }
     }
 
     void registerVizTypes()
@@ -508,6 +588,9 @@ namespace vis
             }
             if (!registry.type("colorLegend")) {
                 registerColorLegend(registry);
+            }
+            if (!registry.type("volumeAxes")) {
+                registerVolumeAxes(registry);
             }
         });
     }

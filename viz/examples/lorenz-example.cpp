@@ -8,7 +8,7 @@
 // The Lorenz system (dx/dt = s(y - x), dy/dt = x(r - z) - y, dz/dt = xy - bz; s = 10, r = 28,
 // b = 8/3) sampled on a grid and drawn as stream tubes, as Inviwo's stream_tubes workspace does:
 // seeded through the box, every line is drawn onto the butterfly. The lines are coloured by
-// speed with a legend, share a selection (point at a line to highlight it, click to select it),
+// speed with a legend, share a selection (click a line to select it),
 // and say why they ended.
 //
 //   Lorenz system -> VectorField3D -> streamlines (Selection) -> colorLegend
@@ -20,7 +20,7 @@
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
 //   F  focus    R  reset camera    ESC  quit
-//   point at a line   highlight it          click   select it, or take it out of the selection
+//   click a line   select it, or take it out of the selection
 //   A  clear the selection                  O  hide / show the lines that left the box
 //   K  colour by speed / time along the line
 //   D  trace forward / both ways / backward
@@ -139,7 +139,6 @@ int main()
     // The system's z is up; the engine's up is y.
     linesEntity->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
     lines->setSelection(selection);
-    lines->setHighlightScale(2.5f);
 
     // ── The legend ──────────────────────────────────────────────────────
 
@@ -163,13 +162,12 @@ int main()
     // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("Lines: point to highlight, click to select, A clear, O hide those that left the box, K colour, D direction");
+    spdlog::info("Lines: click to select, A clear, O hide those that left the box, K colour, D direction");
 
     constexpr uint64_t kLeftBoxFilter = 1;      // this example's own filter in the selection
     bool hideLeft = false;
     uint64_t reported = 0;                      // the trace the end counts were last logged for
     float downX = 0.0f, downY = 0.0f;
-    bool dragging = false;
 
     // The line under a point of the window, in window points.
     auto lineAt = [&](const float x, const float y, uint32_t& seedIndex) {
@@ -190,11 +188,9 @@ int main()
             if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
                 downX = event.button.x;
                 downY = event.button.y;
-                dragging = true;
                 return false;
             }
             if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
-                dragging = false;
                 // A press and release in one place is a click; anything longer was an orbit.
                 if (std::abs(event.button.x - downX) + std::abs(event.button.y - downY) < 4.0f) {
                     uint32_t seed = 0;
@@ -203,16 +199,6 @@ int main()
                         spdlog::info("Line {} {}; {} selected", seed, selection->isSelected(seed) ? "selected" : "taken out",
                             selection->selected().count());
                     }
-                }
-                return false;
-            }
-            if (event.type == SDL_EVENT_MOUSE_MOTION && !dragging && event.motion.state == 0) {
-                uint32_t seed = 0;
-                if (lineAt(event.motion.x, event.motion.y, seed)) {
-                    const uint32_t one[1] = {seed};
-                    selection->highlight(one);
-                } else {
-                    selection->highlight({});
                 }
                 return false;
             }

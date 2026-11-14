@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,11 @@ namespace vis
         /// axis shows them. Changing them alone needs no touch(), the samples being as they were.
         std::string quantity;
         std::string unit;
+        /// What the box's three axes are called ("x", "depth") and the unit of distance along each
+        /// ("Angstrom", "km"); any may be empty. Carried like quantity and unit: a reader fills
+        /// them where a file says, the volume's axes (volumeAxes) title themselves with them.
+        std::array<std::string, 3> axisNames;
+        std::array<std::string, 3> axisUnits;
         /// Identifies the contents for caches (a GPU texture, an extracted surface): no two
         /// volumes of the process are ever given the same value, so a cache keyed on it cannot
         /// mistake one volume for another. 0 means "never stamped" and matches nothing. Call
