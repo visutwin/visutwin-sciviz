@@ -19,6 +19,20 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 #   cmake -S ../visutwin-canvas -B ../visutwin-canvas/build-install \
 #         -DVISUTWIN_CANVAS_SHARED=ON -DCMAKE_INSTALL_PREFIX=<canvas-prefix>
 #   cmake --build ../visutwin-canvas/build-install --target install
+#
+# The presets look in ../install (CMakePresets.json). Canvas's own dependencies come from the
+# vcpkg tree it was built with; a sibling canvas checkout's is added here when it is there, so
+# a preset (which cannot name this machine's triplet) needs no more than the install prefix.
+if(VCPKG_TARGET_TRIPLET)
+    foreach(_canvasBuild build build-install)
+        set(_canvasVcpkg "${CMAKE_CURRENT_SOURCE_DIR}/../visutwin-canvas/${_canvasBuild}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}")
+        if(EXISTS "${_canvasVcpkg}")
+            get_filename_component(_canvasVcpkg "${_canvasVcpkg}" ABSOLUTE)
+            list(APPEND CMAKE_PREFIX_PATH "${_canvasVcpkg}")
+            break()
+        endif()
+    endforeach()
+endif()
 find_package(VisuTwinCanvas CONFIG REQUIRED)
 message(STATUS "visutwin-canvas: ${VisuTwinCanvas_DIR} (shared=${VISUTWIN_CANVAS_SHARED})")
 

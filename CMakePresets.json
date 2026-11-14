@@ -12,6 +12,7 @@
       "cacheVariables": {
         "CMAKE_CXX_STANDARD": "23",
         "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_PREFIX_PATH": "${sourceDir}/../install",
         "CMAKE_IGNORE_PATH": "/usr/local/include;/usr/local/lib"
       }
     },
