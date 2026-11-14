@@ -66,6 +66,11 @@ namespace vis
         [[nodiscard]] visutwin::canvas::EntityId source() const { return _source; }
         void setSource(visutwin::canvas::EntityId id) { _source = id; }
 
+        /// Which of a volumeRender's volumes it explains: 0 for the volume itself, 1 to
+        /// VolumeRender::kMaxChannels for a channel mixed into it. Other sources have only 0.
+        [[nodiscard]] int channel() const { return _channel; }
+        void setChannel(int value) { _channel = value < 0 ? 0 : value; }
+
         /// The title in place of the source's quantity; the unit and the labels' common exponent
         /// still follow it in brackets. Empty for the source's own.
         [[nodiscard]] const std::string& title() const { return _title; }
@@ -136,6 +141,7 @@ namespace vis
         void build(const ColorScale& scale);
 
         visutwin::canvas::EntityId _source{};
+        int _channel = 0;
         std::string _title;
         std::string _fontFile;
         int _fontSize = 13;

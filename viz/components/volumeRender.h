@@ -32,6 +32,13 @@
 // come from one pass and hide each other correctly. The shader is put together for what is asked
 // for (rendering/volumeShaderComposer.h), and made over when that changes.
 //
+// Further volumes can be mixed into the same march (channels): up to kMaxChannels more fields over
+// the volume's box (the cloud, the rain and the wind of one storm), each with samples of its own
+// count, a transfer function, window and opacity of its own. Where several put something, their
+// opacities add and the colour is theirs weighted by opacity. The first volume stays what the
+// lighting's gradient, the isosurface and the missing mask are taken from; the maximum mode
+// draws it alone.
+//
 // Missing samples (Volume3D::missing) are transparent: a ray skips every sample that touches
 // one, so the volume ends half a voxel short of a gap, as an isosurface does. They are uploaded
 // as a value far below any real one (kMissingValue) for the shader to tell; data really below
@@ -40,6 +47,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -69,6 +77,7 @@ namespace vis
     class VolumeShaderComponent;
     class VolumeShadingComponent;
     class VolumeIsosurfaceComponent;
+    class VolumeChannelsComponent;
 
     class VolumeRender : public visutwin::canvas::Script
     {
@@ -148,6 +157,43 @@ namespace vis
         [[nodiscard]] visutwin::canvas::Color isoColor() const;
         void setIsoColor(const visutwin::canvas::Color& value);
 
+        // ── Channels ───────────────────────────────────────────────────
+
+        /// How many further volumes can be mixed in; they are numbered 1 to kMaxChannels (0 is
+        /// the volume itself, where a channel is asked for by number).
+        static constexpr int kMaxChannels = 3;
+
+        /// How a channel is drawn: as the volume's own settings of the same names.
+        struct ChannelLook
+        {
+            bool enabled = true;
+            int transferFunction = 0;           ///< An index into presets::names().
+            OpacityFrom opacityFrom = OpacityFrom::Ramp;
+            float density = 4.0f;
+            float threshold = 0.1f;
+            bool autoWindow = true;             ///< The window follows the channel volume's range.
+            float windowMin = 0.0f, windowMax = 1.0f;
+        };
+
+        /// A further volume mixed into the march, over the first volume's box whatever its own
+        /// says; null takes the channel away. False for a channel that is not 1 to kMaxChannels.
+        bool setChannelVolume(int channel, std::shared_ptr<const Volume3D> volume);
+        [[nodiscard]] std::shared_ptr<const Volume3D> channelVolume(int channel) const;
+
+        [[nodiscard]] ChannelLook channelLook(int channel) const;
+        bool setChannelLook(int channel, const ChannelLook& look);
+
+        /// A channel's transfer function given by hand, as setTransferStops; no stops goes back
+        /// to its preset.
+        bool setChannelTransferStops(int channel, std::vector<TFStop> stops, StopSpace space = StopSpace::Window);
+
+        /// How many channels are mixed in now: those with a volume, enabled, in composite mode.
+        [[nodiscard]] int channelCount() const;
+
+        /// What a channel's colours mean (0: the volume's own, colorScale()). Not valid for a
+        /// channel with no volume.
+        [[nodiscard]] ColorScale channelColorScale(int channel) const;
+
         /// The components the shader in use is composed of ("isosurface+composite+shading");
         /// empty before the first draw.
         [[nodiscard]] const std::string& shaderVariant() const { return _shaderKey; }
@@ -205,6 +251,24 @@ namespace vis
         [[nodiscard]] std::string wantedVariant() const;
         [[nodiscard]] TransferFunction1D transferFunctionInUse() const;
         void releaseDepthRequest();
+
+        struct Channel
+        {
+            std::shared_ptr<const Volume3D> volume;
+            ChannelLook look;
+            std::vector<TFStop> stops;
+            StopSpace stopSpace = StopSpace::Window;
+            float valueMin = 0.0f, valueMax = 0.0f;
+            std::shared_ptr<VolumeTexture3D> texture;
+            const Volume3D* uploaded = nullptr;
+            uint64_t uploadedVersion = 0;
+
+            [[nodiscard]] bool drawn() const { return look.enabled && volume && volume->valid(); }
+            [[nodiscard]] float windowMin() const;
+            [[nodiscard]] float windowMax() const;
+        };
+        /// The channels drawn now, by their index in _channels.
+        [[nodiscard]] std::vector<int> drawnChannels() const;
         visutwin::canvas::Entity* findCamera() const;
 
         std::shared_ptr<const Volume3D> _volume;
@@ -224,6 +288,11 @@ namespace vis
         std::vector<std::shared_ptr<VolumeShaderComponent>> _components;
         std::shared_ptr<VolumeShadingComponent> _shadingComponent;
         std::shared_ptr<VolumeIsosurfaceComponent> _isoComponent;
+        std::shared_ptr<VolumeChannelsComponent> _channelsComponent;   // of the shader in use, or null
+        std::array<Channel, kMaxChannels> _channels;
+        uint64_t _channelsTransferVersion = 1;      // moves when a channel's transfer function changes
+        uint64_t _channelsTransferUploaded = 0;     // what the lookup texture was made for
+        std::shared_ptr<visutwin::canvas::Texture> _channelsTransferTexture;
         float _density = 4.0f;
         float _threshold = 0.1f;
         float _brightness = 1.0f;

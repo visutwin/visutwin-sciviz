@@ -7,7 +7,7 @@
 // variant shares: the ray through the volume's box in front of the scene, the march, a sample
 // that touches missing data skipped, the premultiplied result. What happens to a sample is the
 // components' (volumeShaderComponents.h): each gives pieces of Slang for the template's slots,
-// and may add float4 uniforms of its own.
+// and may add float4 uniforms and textures of its own.
 //
 //   Declarations   functions, after the uniforms and bindings
 //   Setup          once a ray, before the march
@@ -20,11 +20,15 @@
 //
 // What a piece may use (the contract; all positions in the entity's own space):
 //
-//   every slot     volumeData (the uniforms), VIZ_VOLUME(uvw), VIZ_TRANSFER(s)
+//   every slot     volumeData (the uniforms), VIZ_VOLUME(uvw), VIZ_TRANSFER(s), and for each
+//                  texture a component added VIZ_TEXTURE_<name>(uvw) (a volume: its first
+//                  channel) or VIZ_TEXTURE_<name>(uv) (a flat one: all four)
 //   Setup on       origin, dir (the ray: origin + dir * t), viewDir (unit, toward the eye),
 //                  tEnter, tExit, steps, stepLength, boxSize, density, brightness, threshold,
 //                  alphaFromTransfer; to write: color (premultiplied), transmittance
-//   Sample         t, uvw, value, s (value across the window, 0 to 1), previousValue and
+//   Sample         t, f (the sample as fractions of the box, 0 to 1 on each axis), uvw (the
+//                  same as the volume's texture coordinate), value, s (value across the
+//                  window, 0 to 1), previousValue and
 //                  havePrevious (the sample before, when it held data); to write: sampleColor,
 //                  sampleOpacity (per unit of distance), color, transmittance. Never `continue`:
 //                  the pieces after it would be skipped.
@@ -32,6 +36,12 @@
 //
 // A component's uniforms are float4 fields of volumeData, after the template's own, in the order
 // the components were given; ComposedVolumeShader::uniforms says where each one's values go.
+//
+// A component's textures (another volume, a lookup table) are read through the material's map
+// lanes the template leaves free, handed out in the order the components were given;
+// ComposedVolumeShader::textures says which material slot each one is to be set under. There are
+// kTextureSlotCount of them: a list that asks for more composes with `error` saying so, and the
+// textures past the last lane read nothing.
 //
 // Follows the design of Inviwo's raycasting ShaderComponents (segments with priorities placed
 // into a template); no Inviwo code is included.
@@ -42,7 +52,9 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace vis
@@ -63,6 +75,18 @@ namespace vis
         std::string code;
     };
 
+    /// A texture a component reads, beyond the volume and the transfer function.
+    struct VolumeShaderTexture
+    {
+        enum class Kind
+        {
+            Volume,     ///< A 3D texture, read VIZ_TEXTURE_<name>(uvw): one float.
+            Flat        ///< A 2D texture, read VIZ_TEXTURE_<name>(uv): a float4.
+        };
+        std::string name;   ///< Names its macro: letters, digits and underscores.
+        Kind kind = Kind::Volume;
+    };
+
     class VolumeShaderComponent
     {
     public:
@@ -78,6 +102,9 @@ namespace vis
 
         /// Their values now: four floats for each name, in order.
         virtual void writeUniforms(std::span<float> /*out*/) const {}
+
+        /// The textures it reads; whoever draws with the shader sets them (ComposedVolumeShader::textures).
+        [[nodiscard]] virtual std::vector<VolumeShaderTexture> textures() const { return {}; }
     };
 
     struct ComposedVolumeShader
@@ -95,6 +122,26 @@ namespace vis
         std::vector<Uniforms> uniforms;
         size_t uniformFloatCount = 0;   ///< All the components' floats: four for each float4.
 
+        struct Texture
+        {
+            const VolumeShaderComponent* component = nullptr;
+            std::string name;
+            VolumeShaderTexture::Kind kind = VolumeShaderTexture::Kind::Volume;
+            int slot = -1;      ///< The material slot to set it under; -1 when the lanes ran out.
+        };
+        std::vector<Texture> textures;
+        /// Empty, or why the shader will not draw what was asked (more textures than lanes).
+        std::string error;
+
+        /// The material slot of a component's texture, or -1.
+        [[nodiscard]] int textureSlot(const std::string_view name) const
+        {
+            for (const auto& texture : textures) {
+                if (texture.name == name) return texture.slot;
+            }
+            return -1;
+        }
+
         /// Writes every component's uniforms into `out` (uniformFloatCount floats).
         void writeUniforms(const std::span<float> out) const
         {
@@ -108,6 +155,18 @@ namespace vis
 
     namespace detail_volumeShader
     {
+        /// The material's map lanes the template does not use itself (the volume is the base
+        /// colour's, the transfer function the emissive's), by lane name and material slot.
+        struct TextureLane
+        {
+            const char* lane;
+            int slot;
+        };
+        inline constexpr TextureLane kTextureLanes[] = {
+            {"normalMap", 1}, {"metalRoughMap", 3}, {"occlusionMap", 4}, {"clearCoatMap", 7},
+            {"clearCoatGlossMap", 13}, {"clearCoatNormalMap", 14}, {"heightMap", 17}, {"detailNormalMap", 23},
+        };
+
         inline constexpr const char* kTemplate = R"slang(
 #include "bindings.slang"
 import vtsrgb;
@@ -135,6 +194,7 @@ VT_DECLARE_sceneDepthGrab
 
 #define VIZ_VOLUME(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r
 #define VIZ_TRANSFER(s) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_emissiveMap, float2(s, 0.5), 0.0)
+//@TEXTURES
 
 //@DECLARATIONS
 
@@ -244,6 +304,9 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         }
     }
 
+    /// How many textures the components of one shader can add between them.
+    inline constexpr size_t kVolumeShaderTextureSlotCount = std::size(detail_volumeShader::kTextureLanes);
+
     /// The shader for a list of components (null entries are passed over). Text alone: nothing
     /// is compiled here.
     [[nodiscard]] inline ComposedVolumeShader composeVolumeShader(
@@ -271,10 +334,30 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         };
         std::vector<Placed> pieces;
         std::string uniformFields;
+        std::string textureDefines;
         for (size_t c = 0; c < unique.size(); ++c) {
             out.key += (c ? "+" : "") + ids[c];
             for (auto& segment : unique[c]->segments()) {
                 pieces.push_back({segment.slot, segment.priority, c, std::move(segment.code)});
+            }
+            for (auto& texture : unique[c]->textures()) {
+                const size_t lane = out.textures.size();
+                const bool volume = texture.kind == VolumeShaderTexture::Kind::Volume;
+                if (lane < kVolumeShaderTextureSlotCount) {
+                    const auto& [laneName, slot] = detail_volumeShader::kTextureLanes[lane];
+                    textureDefines += volume
+                        ? "#define VIZ_TEXTURE_" + texture.name + "(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_" + laneName +
+                              ", uvw, 0.0).r    // " + ids[c] + "\n"
+                        : "#define VIZ_TEXTURE_" + texture.name + "(uv) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_" + laneName +
+                              ", uv, 0.0)    // " + ids[c] + "\n";
+                    out.textures.push_back({unique[c], std::move(texture.name), texture.kind, slot});
+                } else {
+                    // Past the last lane: it reads nothing, so the shader still compiles.
+                    textureDefines += "#define VIZ_TEXTURE_" + texture.name + (volume ? "(uvw) 0.0\n" : "(uv) float4(0.0, 0.0, 0.0, 0.0)\n");
+                    out.textures.push_back({unique[c], std::move(texture.name), texture.kind, -1});
+                    out.error = "the components ask for more textures than the " +
+                                std::to_string(kVolumeShaderTextureSlotCount) + " a volume shader can read";
+                }
             }
             const auto names = unique[c]->uniforms();
             if (!names.empty()) {
@@ -301,6 +384,7 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
 
         out.source = detail_volumeShader::kTemplate;
         detail_volumeShader::replace(out.source, "//@UNIFORMS\n", uniformFields);
+        detail_volumeShader::replace(out.source, "//@TEXTURES\n", textureDefines);
         detail_volumeShader::replace(out.source, "//@DECLARATIONS\n", slotText(VolumeShaderSlot::Declarations));
         detail_volumeShader::replace(out.source, "//@SETUP\n", slotText(VolumeShaderSlot::Setup));
         detail_volumeShader::replace(out.source, "//@SAMPLE\n", slotText(VolumeShaderSlot::Sample));

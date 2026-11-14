@@ -219,7 +219,10 @@ namespace vis
                 .property("valueMin", &VolumeRender::valueMin)
                     .describe("The volume's smallest value.")
                 .property("valueMax", &VolumeRender::valueMax)
-                    .describe("The volume's largest value.");
+                    .describe("The volume's largest value.")
+                .property("channelCount", &VolumeRender::channelCount)
+                    .describe("How many further volumes are mixed into the march now (channels with a volume, "
+                              "enabled, in composite mode).");
         }
     }
 
@@ -444,6 +447,10 @@ namespace vis
             type.property("enabled", [](const L& s) { return s.enabled(); }, [](L& s, const bool value) { s.setEnabled(value); })
                 .property("source", &L::source, &L::setSource)
                     .describe("The entity whose colours it explains; none draws nothing.")
+                .property("channel", &L::channel, &L::setChannel)
+                    .range(0.0f, static_cast<float>(VolumeRender::kMaxChannels), 1.0f)
+                    .describe("Which of a volumeRender's volumes it explains: 0 the volume itself, 1 and up a channel "
+                              "mixed into it.")
                 .property("title", [](const L& s) { return std::string(s.title()); },
                     [](L& s, const std::string& value) { s.setTitle(value); })
                     .describe("In place of the source's quantity; empty for the source's own.")

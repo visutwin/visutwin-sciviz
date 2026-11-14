@@ -9,6 +9,8 @@
 //   300  isosurface   a surface crossed since the sample before is drawn at the crossing
 //   400  classify     the sample's colour and opacity from the transfer function (composite),
 //                     or the largest value so far kept (maximum)
+//   420  channels     further volumes over the same box, each through its own transfer
+//                     function, mixed into the sample
 //   450  lit          the sample's colour shaded by the field's gradient
 //   500  composite    the sample laid over what the ray has gathered, front to back
 //
@@ -18,6 +20,7 @@
 //
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <span>
 #include <string>
@@ -189,6 +192,110 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             out[5] = color[1];
             out[6] = color[2];
             out[7] = color[3];
+        }
+    };
+
+    /// Further volumes mixed into each composited sample: several fields over one box in one
+    /// march (cloud, rain and wind of one storm). Each channel is a volume over the first
+    /// volume's box, with samples of its own count, classified through a transfer function of
+    /// its own (a row of one lookup texture) over a window of its own. A sample is the mixture
+    /// of what the first volume and the channels put there: their opacities add (as the
+    /// extinction of two media in one place does) and its colour is theirs weighted by opacity.
+    /// A channel's sample that touches missing data adds nothing. Needs VolumeCompositeComponent.
+    class VolumeChannelsComponent final : public VolumeShaderComponent
+    {
+    public:
+        struct Channel
+        {
+            float windowMin = 0.0f, windowMax = 1.0f;
+            float density = 4.0f;               ///< Opacity per unit of distance at the window's top.
+            float threshold = 0.1f;             ///< Below this across the window, transparent (the ramp).
+            bool alphaFromTransfer = false;     ///< Opacity is density times the transfer function's alpha.
+            std::array<float, 3> dims{2.0f, 2.0f, 2.0f};
+        };
+        std::vector<Channel> channels;
+
+        explicit VolumeChannelsComponent(const size_t count) : channels(count) {}
+
+        /// The name of channel i's volume texture (from 0), and of the lookup texture: a row for
+        /// each channel, the first channel's at the top (v = 0.5 / count).
+        [[nodiscard]] static std::string volumeName(const size_t i) { return "CHANNEL" + std::to_string(i + 1); }
+        [[nodiscard]] static std::string transferName() { return "CHANNELS_TRANSFER"; }
+
+        [[nodiscard]] std::string id() const override { return "channels" + std::to_string(channels.size()); }
+
+        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
+        {
+            std::string code = "        {\n"
+                               "            float mixedOpacity = sampleOpacity;\n"
+                               "            float3 mixedColor = sampleColor * sampleOpacity;\n";
+            for (size_t i = 0; i < channels.size(); ++i) {
+                const std::string n = std::to_string(i + 1);
+                const std::string look = "volumeData.vizChannel" + n;
+                const std::string dims = "volumeData.vizChannelDims" + n;
+                const std::string row = std::to_string((static_cast<double>(i) + 0.5) / static_cast<double>(channels.size()));
+                code += "            {\n"
+                        "                const float3 uvwC = (f * (" + dims + ".xyz - 1.0) + 0.5) / " + dims + ".xyz;\n"
+                        "                const float valueC = VIZ_TEXTURE_CHANNEL" + n + "(uvwC);\n"
+                        "                if (valueC > -1.0e30) {\n"
+                        "                    const float sC = saturate((valueC - " + look + ".x) * " + look + ".y);\n"
+                        "                    const bool fromTransfer = " + look + ".w > 0.5;\n"
+                        "                    const float rampC = " + look + ".z * max(sC - " + dims + ".w, 0.0) / (1.0 - " + dims + ".w);\n"
+                        "                    if (fromTransfer || rampC > 0.0) {\n"
+                        "                        const float4 mappedC = VIZ_TEXTURE_CHANNELS_TRANSFER(float2(sC, " + row + "));\n"
+                        "                        const float opacityC = fromTransfer ? " + look + ".z * mappedC.a : rampC;\n"
+                        "                        mixedColor += mappedC.rgb * opacityC;\n"
+                        "                        mixedOpacity += opacityC;\n"
+                        "                    }\n"
+                        "                }\n"
+                        "            }\n";
+            }
+            code += "            if (mixedOpacity > 0.0) {\n"
+                    "                sampleColor = mixedColor / mixedOpacity;\n"
+                    "                sampleOpacity = mixedOpacity;\n"
+                    "            }\n"
+                    "        }\n";
+            return {{VolumeShaderSlot::Sample, 420, std::move(code)}};
+        }
+
+        [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
+        {
+            std::vector<VolumeShaderTexture> out;
+            for (size_t i = 0; i < channels.size(); ++i) {
+                out.push_back({volumeName(i), VolumeShaderTexture::Kind::Volume});
+            }
+            if (!channels.empty()) {
+                out.push_back({transferName(), VolumeShaderTexture::Kind::Flat});
+            }
+            return out;
+        }
+
+        /// For each channel: vizChannelN (window min, 1 / window width, density, 1 when opacity
+        /// is the transfer function's alpha) and vizChannelDimsN (samples on each axis, threshold).
+        [[nodiscard]] std::vector<std::string> uniforms() const override
+        {
+            std::vector<std::string> names;
+            for (size_t i = 0; i < channels.size(); ++i) {
+                names.push_back("vizChannel" + std::to_string(i + 1));
+                names.push_back("vizChannelDims" + std::to_string(i + 1));
+            }
+            return names;
+        }
+
+        void writeUniforms(const std::span<float> out) const override
+        {
+            for (size_t i = 0; i < channels.size() && (i + 1) * 8 <= out.size(); ++i) {
+                const Channel& c = channels[i];
+                float* o = out.data() + i * 8;
+                o[0] = c.windowMin;
+                o[1] = 1.0f / std::max(c.windowMax - c.windowMin, 1.0e-20f);
+                o[2] = c.density;
+                o[3] = c.alphaFromTransfer ? 1.0f : 0.0f;
+                o[4] = c.dims[0];
+                o[5] = c.dims[1];
+                o[6] = c.dims[2];
+                o[7] = std::min(c.threshold, 0.999f);
+            }
         }
     };
 }

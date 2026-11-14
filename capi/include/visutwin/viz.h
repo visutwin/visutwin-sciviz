@@ -368,6 +368,50 @@ typedef enum vtv_stop_space
 VTV_API vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, vt_entity entity,
     const vtv_color_stop* stops, size_t count, vtv_stop_space space);
 
+/* ---- Several volumes in one march (0.7) ----------------------------------------------------- */
+
+/* A volumeRender can mix further volumes into its march: channels 1 to VTV_MAX_CHANNELS, each a
+ * volume over the first volume's box (whatever its own box says, and with any sample count),
+ * drawn through a transfer function, window and opacity of its own. Where several volumes put
+ * something, their opacities add and the colour is theirs weighted by opacity. Lighting, the
+ * isosurface and missing samples stay the first volume's; "volumeRender.mode" maximum draws it
+ * alone. "volumeRender.channelCount" says how many are mixed in now, and a legend explains one
+ * with "colorLegend.channel". */
+#define VTV_MAX_CHANNELS 3
+
+/** The volume of a channel (1 to VTV_MAX_CHANNELS) of an entity's volumeRender; 0 takes the
+ *  channel away. VT_ERROR_NO_TARGET when the entity has no volumeRender, VT_ERROR_INVALID_ARGUMENT
+ *  for a channel out of range, VT_ERROR_NOT_FOUND for no such volume. */
+VTV_API vt_status vtv_volume_render_set_channel(vt_engine* engine, vt_entity entity, int channel, vtv_volume volume);
+
+/* How a channel is drawn; each field is the volumeRender property of the same name, for the
+ * channel. */
+typedef struct vtv_channel_look
+{
+    uint32_t size;                  /* sizeof(vtv_channel_look) */
+    int32_t enabled;                /* 0: not drawn, its volume kept */
+    const char* transfer_function;  /* a preset's name ("viridis"); NULL when setting leaves it as it is */
+    int32_t opacity_from;           /* 0: a ramp over the window above threshold; 1: the transfer function's alpha */
+    float density;
+    float threshold;
+    int32_t auto_window;            /* the window is the channel volume's range; 0: window_min to window_max */
+    float window_min;
+    float window_max;
+} vtv_channel_look;
+
+/** A channel's look now (set `size` first). The preset's name stays valid for the process's life. */
+VTV_API vt_status vtv_volume_render_get_channel_look(vt_engine* engine, vt_entity entity, int channel, vtv_channel_look* out);
+
+/** Sets a channel's look, with or without a volume in it. VT_ERROR_INVALID_ARGUMENT for an unknown
+ *  preset, or a number that is not finite. */
+VTV_API vt_status vtv_volume_render_set_channel_look(vt_engine* engine, vt_entity entity, int channel,
+    const vtv_channel_look* look);
+
+/** A channel's transfer function given by hand, as vtv_volume_render_set_transfer_function; a
+ *  count of 0, or naming a different preset in its look, goes back to the preset. */
+VTV_API vt_status vtv_volume_render_set_channel_transfer_function(vt_engine* engine, vt_entity entity, int channel,
+    const vtv_color_stop* stops, size_t count, vtv_stop_space space);
+
 #ifdef __cplusplus
 }
 #endif

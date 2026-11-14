@@ -106,7 +106,7 @@ namespace vis
             return {};
         }
         if (const auto* render = scriptOf<VolumeRender>(*source)) {
-            return render->colorScale();
+            return render->channelColorScale(_channel);
         }
         if (const auto* lines = scriptOf<Streamlines>(*source)) {
             return lines->colorScale();

@@ -427,6 +427,69 @@ int main(void)
         vtv_volume_release(engine, pressure);
     }
 
+    printf("\nseveral volumes in one march\n");
+    {
+        vt_entity storm = 0, key = 0;
+        vtv_volume cloud = 0, rain = 0;
+        vtv_volume_desc cdesc;
+        vtv_channel_look look;
+        int32_t count = -1;
+        distance(data, 1.0f);
+        cdesc = volumeDesc(data);
+        memset(&look, 0, sizeof(look));
+        look.size = sizeof(look);
+        check(vtv_volume_create(engine, &cdesc, &cloud) == VT_OK && vtv_volume_create(engine, &cdesc, &rain) == VT_OK &&
+            vtv_data_set_quantity(engine, rain, "rain", "g/kg") == VT_OK &&
+            vt_entity_create(engine, 0, "Storm", &storm) == VT_OK && vt_component_add(engine, storm, "volumeRender") == VT_OK &&
+            vtv_entity_set_volume(engine, storm, cloud) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_int(engine, storm, property("volumeRender.channelCount"), &count) == VT_OK && count == 0,
+            "a volumeRender of one volume has no channels");
+        check(vtv_volume_render_set_channel(engine, storm, 2, rain) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_int(engine, storm, property("volumeRender.channelCount"), &count) == VT_OK && count == 1,
+            "a second volume as channel 2 is mixed in");
+        check(vtv_volume_render_get_channel_look(engine, storm, 2, &look) == VT_OK && look.enabled == 1 &&
+            look.transfer_function != NULL && look.auto_window == 1 && look.density == 4.0f, "its look as it starts");
+        look.transfer_function = "plasma";
+        look.opacity_from = 1;
+        look.density = 9.0f;
+        look.auto_window = 0;
+        look.window_min = 0.0f;
+        look.window_max = 250000.0f;
+        check(vtv_volume_render_set_channel_look(engine, storm, 2, &look) == VT_OK &&
+            vtv_volume_render_get_channel_look(engine, storm, 2, &look) == VT_OK && strcmp(look.transfer_function, "plasma") == 0 &&
+            look.opacity_from == 1 && look.density == 9.0f && look.window_max == 250000.0f, "a look set is the look read");
+        check(vt_entity_create(engine, 0, "Key", &key) == VT_OK && vt_component_add(engine, key, "colorLegend") == VT_OK &&
+            vt_set_entity(engine, key, property("colorLegend.source"), storm) == VT_OK &&
+            vt_set_int(engine, key, property("colorLegend.channel"), 2) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_string(engine, key, property("colorLegend.caption"), text, sizeof(text), &length) == VT_OK &&
+            strcmp(text, "rain (x10^3 g/kg)") == 0, "a legend for the channel: its quantity, unit and window");
+        look.enabled = 0;
+        check(vtv_volume_render_set_channel_look(engine, storm, 2, &look) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_int(engine, storm, property("volumeRender.channelCount"), &count) == VT_OK && count == 0,
+            "a channel not enabled is not mixed in");
+        look.enabled = 1;
+        check(vtv_volume_render_set_channel_look(engine, storm, 2, &look) == VT_OK &&
+            vt_set_text(engine, storm, property("volumeRender.mode"), "maximum") == VT_OK &&
+            vt_get_int(engine, storm, property("volumeRender.channelCount"), &count) == VT_OK && count == 0 &&
+            vt_set_text(engine, storm, property("volumeRender.mode"), "composite") == VT_OK &&
+            vt_get_int(engine, storm, property("volumeRender.channelCount"), &count) == VT_OK && count == 1,
+            "the maximum mode draws the first volume alone");
+        look.transfer_function = "no such preset";
+        check(vtv_volume_render_set_channel_look(engine, storm, 2, &look) == VT_ERROR_INVALID_ARGUMENT &&
+            vtv_volume_render_set_channel(engine, storm, 0, rain) == VT_ERROR_INVALID_ARGUMENT &&
+            vtv_volume_render_set_channel(engine, storm, VTV_MAX_CHANNELS + 1, rain) == VT_ERROR_INVALID_ARGUMENT &&
+            vtv_volume_render_set_channel(engine, storm, 1, 987654321u) == VT_ERROR_NOT_FOUND &&
+            vtv_volume_render_set_channel(engine, key, 1, rain) == VT_ERROR_NO_TARGET,
+            "an unknown preset, a channel out of range, no such volume and no volumeRender are refused");
+        check(vtv_volume_render_set_channel(engine, storm, 2, 0) == VT_OK &&
+            vt_get_int(engine, storm, property("volumeRender.channelCount"), &count) == VT_OK && count == 0,
+            "volume 0 takes the channel away");
+        vt_entity_destroy(engine, key);
+        vt_component_remove(engine, storm, "volumeRender");
+        vtv_volume_release(engine, cloud);
+        vtv_volume_release(engine, rain);
+    }
+
     printf("\naxes on a volume's box\n");
     {
         /* On the null backend nothing is drawn; what the axes work out is still there to read. */

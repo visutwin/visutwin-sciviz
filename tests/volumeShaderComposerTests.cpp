@@ -142,5 +142,57 @@ int main()
                   at(maximum.source, "best = max(best, s);") < at(maximum.source, "VIZ_TRANSFER(best)"),
             "maximum: set up before the march, kept in it, mapped after it");
     }
+    std::cout << "\ntextures of the components' own\n";
+    {
+        auto channels = std::make_shared<VolumeChannelsComponent>(2);
+        channels->channels[0] = {.windowMin = 1.0f, .windowMax = 3.0f, .density = 5.0f, .threshold = 0.25f,
+            .alphaFromTransfer = true, .dims = {4.0f, 5.0f, 6.0f}};
+        const auto shader = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>(), channels});
+        const std::string& s = shader.source;
+        check(shader.key == "composite+channels2" && shader.error.empty() && shader.textures.size() == 3,
+            "two channels: a volume each and one lookup texture between them");
+        check(shader.textureSlot("CHANNEL1") == 1 && shader.textureSlot("CHANNEL2") == 3 &&
+                  shader.textureSlot("CHANNELS_TRANSFER") == 4 && shader.textureSlot("NONE") == -1,
+            "each is given a material slot the template leaves free, in the order asked");
+        check(has(s, "#define VIZ_TEXTURE_CHANNEL1(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_normalMap, uvw, 0.0).r") &&
+                  has(s, "#define VIZ_TEXTURE_CHANNELS_TRANSFER(uv) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_occlusionMap, uv, 0.0)") &&
+                  at(s, "#define VIZ_TRANSFER") < at(s, "#define VIZ_TEXTURE_CHANNEL1") &&
+                  at(s, "#define VIZ_TEXTURE_CHANNEL1") < at(s, "struct VertexIn"),
+            "and a macro to read it by, declared with the template's own");
+        const size_t classify = at(s, "// -- composite (400)"), mix = at(s, "// -- channels2 (420)"),
+                     over = at(s, "// -- composite (500)");
+        check(classify < mix && mix < over && over != std::string::npos && has(s, "float2(sC, 0.250000)") &&
+                  has(s, "float2(sC, 0.750000)"),
+            "the channels are mixed into a sample between its colour and its laying over the ray, each from its own row");
+        std::vector<float> values(shader.uniformFloatCount, -1.0f);
+        shader.writeUniforms(values);
+        check(shader.uniformFloatCount == 16 && values[0] == 1.0f && values[1] == 0.5f && values[2] == 5.0f && values[3] == 1.0f &&
+                  values[4] == 4.0f && values[5] == 5.0f && values[6] == 6.0f && values[7] == 0.25f,
+            "a channel's window, density and opacity rule, then its sample counts and threshold");
+
+        // More textures than there are lanes: composed, with the reason, the rest reading nothing.
+        List many;
+        for (int i = 0; i < 3; ++i) {
+            struct Greedy final : VolumeShaderComponent
+            {
+                int n;
+                explicit Greedy(const int n) : n(n) {}
+                std::string id() const override { return "greedy" + std::to_string(n); }
+                std::vector<VolumeShaderSegment> segments() const override { return {}; }
+                std::vector<VolumeShaderTexture> textures() const override
+                {
+                    return {{"G" + std::to_string(n) + "A"}, {"G" + std::to_string(n) + "B"}, {"G" + std::to_string(n) + "C",
+                        VolumeShaderTexture::Kind::Flat}};
+                }
+            };
+            many.push_back(std::make_shared<Greedy>(i));
+        }
+        const auto crowded = composeVolumeShader(many);
+        check(crowded.textures.size() == 9 && crowded.textureSlot("G2B") >= 0 && crowded.textureSlot("G2C") == -1 &&
+                  !crowded.error.empty() && has(crowded.source, "#define VIZ_TEXTURE_G2C(uv) float4(0.0, 0.0, 0.0, 0.0)"),
+            "a ninth texture has no lane: the shader says so and that one reads nothing");
+        check(composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()}).textures.empty(),
+            "a shader with no such component has none");
+    }
     return finish("volume-shader-composer");
 }

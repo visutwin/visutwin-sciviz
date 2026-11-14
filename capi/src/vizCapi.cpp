@@ -39,6 +39,7 @@
 #include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
 #include "viz/components/vizTypes.h"
+#include "viz/data/transferFunctionPresets.h"
 #include "viz/io/volumeFiles.h"
 #include "viz/io/vtkLegacy.h"
 #include "viz/loaders/pvmLoader.h"
@@ -957,6 +958,57 @@ vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity,
 
 // ---- Transfer functions given by hand ---------------------------------------------------------
 
+namespace
+{
+    // The stops of a C transfer function, checked, as the library's own.
+    vt_status stopsFrom(const vtv_color_stop* stops, const size_t count, const vtv_stop_space space,
+        std::vector<vis::TFStop>& placed, vis::VolumeRender::StopSpace& placedSpace)
+    {
+        if (count > 0 && !stops) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no stops");
+        }
+        if (space != VTV_STOPS_WINDOW && space != VTV_STOPS_VALUES) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown stop space " + std::to_string(static_cast<int>(space)));
+        }
+        placed.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const vt_color& color = stops[i].color;
+            if (!std::isfinite(stops[i].position) || !std::isfinite(color.r) || !std::isfinite(color.g) ||
+                !std::isfinite(color.b) || !std::isfinite(color.a)) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "stop " + std::to_string(i) + " is not all finite numbers");
+            }
+            placed.push_back({stops[i].position, {color.r, color.g, color.b, color.a}});
+        }
+        placedSpace = space == VTV_STOPS_VALUES ? vis::VolumeRender::StopSpace::Values : vis::VolumeRender::StopSpace::Window;
+        return VT_OK;
+    }
+
+    // The entity's volumeRender, and that `channel` is one of its channels; or a status.
+    vt_status channelOf(vt_engine* engine, const vt_entity entity, const int channel, vis::VolumeRender*& render)
+    {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        render = viz<vis::VolumeRender>(*e);
+        if (!render) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender");
+        }
+        if (channel < 1 || channel > vis::VolumeRender::kMaxChannels) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "a channel is 1 to " + std::to_string(vis::VolumeRender::kMaxChannels) +
+                "; got " + std::to_string(channel));
+        }
+        return VT_OK;
+    }
+
+    // The presets' names, kept for the process's life so a C caller can hold one.
+    const std::vector<std::string>& presetNames()
+    {
+        static const std::vector<std::string> names = vis::presets::names();
+        return names;
+    }
+}
+
 vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, const vt_entity entity,
     const vtv_color_stop* stops, const size_t count, const vtv_stop_space space)
 {
@@ -969,24 +1021,129 @@ vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, const vt_en
         if (!render) {
             return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender");
         }
-        if (count > 0 && !stops) {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "no stops");
+        std::vector<vis::TFStop> placed;
+        vis::VolumeRender::StopSpace placedSpace{};
+        if (const vt_status status = stopsFrom(stops, count, space, placed, placedSpace); status != VT_OK) {
+            return status;
         }
-        if (space != VTV_STOPS_WINDOW && space != VTV_STOPS_VALUES) {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown stop space " + std::to_string(static_cast<int>(space)));
+        render->setTransferStops(std::move(placed), placedSpace);
+        return VT_OK;
+    });
+}
+
+// ---- Several volumes in one march ---------------------------------------------------------------
+
+vt_status vtv_volume_render_set_channel(vt_engine* engine, const vt_entity entity, const int channel, const vtv_volume volume)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        vis::VolumeRender* render = nullptr;
+        if (const vt_status status = channelOf(engine, entity, channel, render); status != VT_OK) {
+            return status;
+        }
+        std::shared_ptr<vis::Volume3D> source;
+        if (volume != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->volumes.find(volume);
+            if (it == volumes->volumes.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
+            }
+            source = it->second;
+        }
+        render->setChannelVolume(channel, std::move(source));
+        return VT_OK;
+    });
+}
+
+vt_status vtv_volume_render_get_channel_look(vt_engine* engine, const vt_entity entity, const int channel, vtv_channel_look* out)
+{
+    return guarded([&]() -> vt_status {
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no vtv_channel_look to write");
+        }
+        if (out->size < sizeof(vtv_channel_look)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_channel_look.size is " + std::to_string(out->size) +
+                ", less than this library's " + std::to_string(sizeof(vtv_channel_look)));
+        }
+        vis::VolumeRender* render = nullptr;
+        if (const vt_status status = channelOf(engine, entity, channel, render); status != VT_OK) {
+            return status;
+        }
+        const vis::VolumeRender::ChannelLook look = render->channelLook(channel);
+        const auto& names = presetNames();
+        out->enabled = look.enabled ? 1 : 0;
+        out->transfer_function = names[static_cast<size_t>(std::clamp(look.transferFunction, 0, static_cast<int>(names.size()) - 1))].c_str();
+        out->opacity_from = look.opacityFrom == vis::VolumeRender::OpacityFrom::TransferFunction ? 1 : 0;
+        out->density = look.density;
+        out->threshold = look.threshold;
+        out->auto_window = look.autoWindow ? 1 : 0;
+        out->window_min = look.windowMin;
+        out->window_max = look.windowMax;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_volume_render_set_channel_look(vt_engine* engine, const vt_entity entity, const int channel,
+    const vtv_channel_look* look)
+{
+    return guarded([&]() -> vt_status {
+        if (!look) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no vtv_channel_look");
+        }
+        if (look->size < sizeof(vtv_channel_look)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_channel_look.size is " + std::to_string(look->size) +
+                ", less than this library's " + std::to_string(sizeof(vtv_channel_look)));
+        }
+        vis::VolumeRender* render = nullptr;
+        if (const vt_status status = channelOf(engine, entity, channel, render); status != VT_OK) {
+            return status;
+        }
+        if (!std::isfinite(look->density) || !std::isfinite(look->threshold) || !std::isfinite(look->window_min) ||
+            !std::isfinite(look->window_max)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "a channel's density, threshold and window must be finite numbers");
+        }
+        if (look->opacity_from != 0 && look->opacity_from != 1) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown opacity_from " + std::to_string(look->opacity_from));
+        }
+        vis::VolumeRender::ChannelLook next = render->channelLook(channel);
+        if (look->transfer_function) {
+            const auto& names = presetNames();
+            const auto it = std::find(names.begin(), names.end(), std::string(look->transfer_function));
+            if (it == names.end()) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, std::string("no transfer function preset '") + look->transfer_function + "'");
+            }
+            next.transferFunction = static_cast<int>(it - names.begin());
+        }
+        next.enabled = look->enabled != 0;
+        next.opacityFrom = look->opacity_from == 1 ? vis::VolumeRender::OpacityFrom::TransferFunction
+                                                   : vis::VolumeRender::OpacityFrom::Ramp;
+        next.density = look->density;
+        next.threshold = look->threshold;
+        next.autoWindow = look->auto_window != 0;
+        next.windowMin = look->window_min;
+        next.windowMax = look->window_max;
+        render->setChannelLook(channel, next);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_volume_render_set_channel_transfer_function(vt_engine* engine, const vt_entity entity, const int channel,
+    const vtv_color_stop* stops, const size_t count, const vtv_stop_space space)
+{
+    return guarded([&]() -> vt_status {
+        vis::VolumeRender* render = nullptr;
+        if (const vt_status status = channelOf(engine, entity, channel, render); status != VT_OK) {
+            return status;
         }
         std::vector<vis::TFStop> placed;
-        placed.reserve(count);
-        for (size_t i = 0; i < count; ++i) {
-            const vt_color& color = stops[i].color;
-            if (!std::isfinite(stops[i].position) || !std::isfinite(color.r) || !std::isfinite(color.g) ||
-                !std::isfinite(color.b) || !std::isfinite(color.a)) {
-                return fail(VT_ERROR_INVALID_ARGUMENT, "stop " + std::to_string(i) + " is not all finite numbers");
-            }
-            placed.push_back({stops[i].position, {color.r, color.g, color.b, color.a}});
+        vis::VolumeRender::StopSpace placedSpace{};
+        if (const vt_status status = stopsFrom(stops, count, space, placed, placedSpace); status != VT_OK) {
+            return status;
         }
-        render->setTransferStops(std::move(placed), space == VTV_STOPS_VALUES ? vis::VolumeRender::StopSpace::Values
-                                                                               : vis::VolumeRender::StopSpace::Window);
+        render->setChannelTransferStops(channel, std::move(placed), placedSpace);
         return VT_OK;
     });
 }

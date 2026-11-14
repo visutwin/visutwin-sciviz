@@ -253,6 +253,141 @@ static void missingAndStops(void)
     free(image);
 }
 
+/* Three volumes in one march, seen from the front over a green clear colour: the first holds
+ * nothing to see, channel 1 fills the left half in red, channel 2 the lower half in blue (with a
+ * different sample count). So the picture's quarters are red (top left), red and blue mixed
+ * (bottom left), blue (bottom right) and the clear colour (top right). */
+static void channels(void)
+{
+    enum { SMALL = 6 };
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity cloud = 0, camera = 0;
+    vtv_volume empty = 0, left = 0, low = 0;
+    vtv_volume_desc vdesc;
+    vtv_channel_look look;
+    float* data = (float*)malloc(sizeof(float) * DIM * DIM * DIM);
+    float small[SMALL * SMALL * SMALL];
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, count = -1;
+    int i, x, y, z;
+    const uint8_t *tl, *bl, *br, *tr;
+    const vtv_color_stop redStops[2] = {{0.0f, {1, 0, 0, 0}}, {1.0f, {1, 0, 0, 1}}};
+    const vtv_color_stop blueStops[2] = {{0.0f, {0, 0, 1, 0}}, {1.0f, {0, 0, 1, 1}}};
+
+    printf("\nseveral volumes in one march\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(image);
+        return;
+    }
+    memset(&vdesc, 0, sizeof(vdesc));
+    vdesc.size = sizeof(vdesc);
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = DIM;
+    vdesc.count = (size_t)DIM * DIM * DIM;
+    vdesc.domain_min.x = vdesc.domain_min.y = vdesc.domain_min.z = -1.0f;
+    vdesc.domain_max.x = vdesc.domain_max.y = vdesc.domain_max.z = 1.0f;
+    vdesc.data = data;
+    for (i = 0; i < DIM * DIM * DIM; ++i) data[i] = 0.0f;
+    check(vtv_volume_create(engine, &vdesc, &empty) == VT_OK, "a first volume of zeros");
+    for (z = 0; z < DIM; ++z) {
+        for (y = 0; y < DIM; ++y) {
+            for (x = 0; x < DIM; ++x) {
+                data[((size_t)z * DIM + y) * DIM + x] = x < DIM / 2 ? 1.0f : 0.0f;
+            }
+        }
+    }
+    check(vtv_volume_create(engine, &vdesc, &left) == VT_OK, "a volume of 1 in its left half");
+    for (z = 0; z < SMALL; ++z) {
+        for (y = 0; y < SMALL; ++y) {
+            for (x = 0; x < SMALL; ++x) {
+                small[(z * SMALL + y) * SMALL + x] = y < SMALL / 2 ? 1.0f : 0.0f;
+            }
+        }
+    }
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = SMALL;
+    vdesc.count = (size_t)SMALL * SMALL * SMALL;
+    vdesc.data = small;
+    /* Its own box is elsewhere: a channel is drawn over the first volume's. */
+    vdesc.domain_min.x = vdesc.domain_min.y = vdesc.domain_min.z = 10.0f;
+    vdesc.domain_max.x = vdesc.domain_max.y = vdesc.domain_max.z = 11.0f;
+    check(vtv_volume_create(engine, &vdesc, &low) == VT_OK, "a coarser volume of 1 in its lower half");
+
+    check(vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK && vt_component_add(engine, cloud, "volumeRender") == VT_OK &&
+        vtv_entity_set_volume(engine, cloud, empty) == VT_OK &&
+        vt_set_bool(engine, cloud, property("volumeRender.autoWindow"), 0) == VT_OK &&
+        vt_set_float(engine, cloud, property("volumeRender.windowMin"), 0.0f) == VT_OK &&
+        vt_set_float(engine, cloud, property("volumeRender.windowMax"), 1.0f) == VT_OK, "the first rendered: nothing to see");
+    memset(&look, 0, sizeof(look));
+    look.size = sizeof(look);
+    look.enabled = 1;
+    look.opacity_from = 1;
+    look.density = 50.0f;
+    look.threshold = 0.0f;
+    look.auto_window = 0;
+    look.window_min = 0.0f;
+    look.window_max = 1.0f;
+    check(vtv_volume_render_set_channel(engine, cloud, 1, left) == VT_OK &&
+        vtv_volume_render_set_channel_look(engine, cloud, 1, &look) == VT_OK &&
+        vtv_volume_render_set_channel_transfer_function(engine, cloud, 1, redStops, 2, VTV_STOPS_WINDOW) == VT_OK &&
+        vtv_volume_render_set_channel(engine, cloud, 3, low) == VT_OK &&
+        vtv_volume_render_set_channel_look(engine, cloud, 3, &look) == VT_OK &&
+        vtv_volume_render_set_channel_transfer_function(engine, cloud, 3, blueStops, 2, VTV_STOPS_WINDOW) == VT_OK,
+        "the other two as channels 1 and 3, red and blue, opaque where they are 1");
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0.5f, 0, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera looking down -z, offscreen");
+    for (i = 0; i < 6; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    check(vt_get_int(engine, cloud, property("volumeRender.channelCount"), &count) == VT_OK && count == 2 &&
+        vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h) == VT_OK,
+        "two channels mixed in; the frame is read back");
+    tl = pixel(image, 0.42, 0.40);
+    bl = pixel(image, 0.42, 0.60);
+    br = pixel(image, 0.58, 0.60);
+    tr = pixel(image, 0.58, 0.40);
+    printf("  top left (%d %d %d), bottom left (%d %d %d), bottom right (%d %d %d), top right (%d %d %d)\n", tl[0], tl[1], tl[2],
+        bl[0], bl[1], bl[2], br[0], br[1], br[2], tr[0], tr[1], tr[2]);
+    check(tl[0] > 200 && tl[1] < 40 && tl[2] < 40, "where only channel 1 is, its red");
+    check(br[2] > 200 && br[0] < 40 && br[1] < 40, "where only channel 3 is, its blue, over the first volume's box");
+    check(bl[0] > 80 && bl[2] > 80 && bl[1] < 40, "where both are, the two mixed");
+    check(tr[1] > 100 && tr[0] < 40 && tr[2] < 40, "where neither is, the clear colour");
+
+    look.enabled = 0;
+    check(vtv_volume_render_set_channel_look(engine, cloud, 1, &look) == VT_OK, "channel 1 not enabled");
+    for (i = 0; i < 4; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    tl = pixel(image, 0.42, 0.40);
+    bl = pixel(image, 0.42, 0.60);
+    printf("  top left (%d %d %d), bottom left (%d %d %d)\n", tl[0], tl[1], tl[2], bl[0], bl[1], bl[2]);
+    check(vt_get_int(engine, cloud, property("volumeRender.channelCount"), &count) == VT_OK && count == 1 &&
+        tl[1] > 100 && tl[0] < 40 && bl[2] > 200 && bl[0] < 40, "leaves channel 3's blue alone, in the one row left");
+
+    check(vtv_volume_render_set_channel(engine, cloud, 3, 0) == VT_OK, "channel 3 taken away");
+    for (i = 0; i < 4; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    bl = pixel(image, 0.42, 0.60);
+    check(bl[1] > 100 && bl[0] < 40 && bl[2] < 40, "and nothing is left to see");
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(image);
+}
+
 /* A volume rising from 0 at its back (z = -1) to 1 at its front (z = 1), seen from the front:
  * every ray through it crosses the value 0.5 at the plane z = 0 and meets its largest value, 1,
  * on the front face. One frame for each way a ray can treat its samples. */
@@ -696,6 +831,7 @@ static void selection(void)
 int main(void)
 {
     vtv_register_types();
+    channels();
     selection();
     legend();
     modes();

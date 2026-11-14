@@ -73,6 +73,40 @@ namespace vis
             return _components;
         }
 
+        /// A texture a component of the shader reads, under the material slot the composed
+        /// shader gave it; null takes it away.
+        void setComponentTexture(const int slot, Texture* texture)
+        {
+            const auto it = std::find_if(_textures.begin(), _textures.end(), [slot](const TextureSlot& t) { return t.slot == slot; });
+            if (it != _textures.end()) {
+                if (it->texture == texture) return;
+                if (texture) {
+                    it->texture = texture;
+                } else {
+                    _textures.erase(it);
+                }
+            } else if (texture) {
+                _textures.push_back({slot, texture});
+            } else {
+                return;
+            }
+            markUniformsDirty();
+        }
+
+        void clearComponentTextures()
+        {
+            if (!_textures.empty()) {
+                _textures.clear();
+                markUniformsDirty();
+            }
+        }
+
+        void getTextureSlots(std::vector<TextureSlot>& slots) const override
+        {
+            ShaderMaterial::getTextureSlots(slots);
+            slots.insert(slots.end(), _textures.begin(), _textures.end());
+        }
+
         const void* customUniformData(size_t& outSize) const override
         {
             if (_components.empty()) {
@@ -89,8 +123,147 @@ namespace vis
     private:
         Data _data;
         std::vector<float> _components;
+        std::vector<TextureSlot> _textures;
         mutable std::vector<float> _block;
     };
+
+    namespace
+    {
+        /// The transfer function a preset or stops given by hand come to, as a table from 0 to 1.
+        TransferFunction1D transferOf(const int preset, const std::vector<TFStop>& stops, const VolumeRender::StopSpace space)
+        {
+            if (stops.empty()) {
+                const auto names = presets::names();
+                return presets::byName(names[static_cast<size_t>(std::clamp(preset, 0, static_cast<int>(names.size()) - 1))]);
+            }
+            // The table runs from 0 to 1: stops across the window as they are, stops at data values
+            // over their own span (which is then the window).
+            std::vector<TFStop> placed = stops;
+            const float lo = stops.front().position;
+            const float span = stops.back().position - lo;
+            for (auto& stop : placed) {
+                stop.position = space == VolumeRender::StopSpace::Values ? (span > 0.0f ? (stop.position - lo) / span : 0.0f)
+                                                                         : std::clamp(stop.position, 0.0f, 1.0f);
+            }
+            return TransferFunction1D(std::move(placed), "custom");
+        }
+
+        void cleanStops(std::vector<TFStop>& stops)
+        {
+            std::erase_if(stops, [](const TFStop& stop) { return !std::isfinite(stop.position); });
+            std::stable_sort(stops.begin(), stops.end(), [](const TFStop& a, const TFStop& b) { return a.position < b.position; });
+        }
+
+        constexpr int kTransferTexels = 256;
+    }
+
+    // ── Channels ────────────────────────────────────────────────────────
+
+    float VolumeRender::Channel::windowMin() const
+    {
+        if (!stops.empty() && stopSpace == StopSpace::Values) return stops.front().position;
+        return look.autoWindow ? valueMin : look.windowMin;
+    }
+
+    float VolumeRender::Channel::windowMax() const
+    {
+        if (!stops.empty() && stopSpace == StopSpace::Values) return stops.back().position;
+        return look.autoWindow ? valueMax : look.windowMax;
+    }
+
+    bool VolumeRender::setChannelVolume(const int channel, std::shared_ptr<const Volume3D> volume)
+    {
+        if (channel < 1 || channel > kMaxChannels) {
+            return false;
+        }
+        Channel& c = _channels[static_cast<size_t>(channel - 1)];
+        c.volume = std::move(volume);
+        c.uploaded = nullptr;
+        if (c.volume) {
+            std::tie(c.valueMin, c.valueMax) = c.volume->valueRange();
+        } else {
+            c.valueMin = c.valueMax = 0.0f;
+            c.texture.reset();
+        }
+        return true;
+    }
+
+    std::shared_ptr<const Volume3D> VolumeRender::channelVolume(const int channel) const
+    {
+        return channel >= 1 && channel <= kMaxChannels ? _channels[static_cast<size_t>(channel - 1)].volume : nullptr;
+    }
+
+    VolumeRender::ChannelLook VolumeRender::channelLook(const int channel) const
+    {
+        return channel >= 1 && channel <= kMaxChannels ? _channels[static_cast<size_t>(channel - 1)].look : ChannelLook{};
+    }
+
+    bool VolumeRender::setChannelLook(const int channel, const ChannelLook& look)
+    {
+        if (channel < 1 || channel > kMaxChannels) {
+            return false;
+        }
+        Channel& c = _channels[static_cast<size_t>(channel - 1)];
+        const int presetCount = static_cast<int>(presets::names().size());
+        ChannelLook next = look;
+        next.transferFunction = std::clamp(look.transferFunction, 0, presetCount - 1);
+        next.density = std::max(look.density, 0.0f);
+        next.threshold = std::clamp(look.threshold, 0.0f, 0.999f);
+        if (next.transferFunction != c.look.transferFunction) {
+            c.stops.clear();   // a preset chosen: the stops given by hand go
+            ++_channelsTransferVersion;
+        }
+        c.look = next;
+        return true;
+    }
+
+    bool VolumeRender::setChannelTransferStops(const int channel, std::vector<TFStop> stops, const StopSpace space)
+    {
+        if (channel < 1 || channel > kMaxChannels) {
+            return false;
+        }
+        Channel& c = _channels[static_cast<size_t>(channel - 1)];
+        cleanStops(stops);
+        c.stops = std::move(stops);
+        c.stopSpace = space;
+        ++_channelsTransferVersion;
+        return true;
+    }
+
+    std::vector<int> VolumeRender::drawnChannels() const
+    {
+        std::vector<int> drawn;
+        if (_mode == Mode::Composite) {
+            for (int i = 0; i < kMaxChannels; ++i) {
+                if (_channels[static_cast<size_t>(i)].drawn()) drawn.push_back(i);
+            }
+        }
+        return drawn;
+    }
+
+    int VolumeRender::channelCount() const { return static_cast<int>(drawnChannels().size()); }
+
+    ColorScale VolumeRender::channelColorScale(const int channel) const
+    {
+        if (channel == 0) {
+            return colorScale();
+        }
+        ColorScale scale;
+        if (channel < 1 || channel > kMaxChannels) {
+            return scale;
+        }
+        const Channel& c = _channels[static_cast<size_t>(channel - 1)];
+        if (!c.volume || !c.volume->valid()) {
+            return scale;
+        }
+        scale.colors = transferOf(c.look.transferFunction, c.stops, c.stopSpace);
+        scale.min = c.windowMin();
+        scale.max = c.windowMax();
+        scale.quantity = c.volume->quantity;
+        scale.unit = c.volume->unit;
+        scale.valid = true;
+        return scale;
+    }
 
     VolumeRender::Mode VolumeRender::mode() const { return _mode; }
     void VolumeRender::setMode(const Mode value) { _mode = value; }
@@ -112,6 +285,7 @@ namespace vis
             return "maximum";   // the largest value alone: nothing to light, no surface in it
         }
         std::string key = _isosurface ? "isosurface+composite" : "composite";
+        if (const int channels = channelCount(); channels > 0) key += "+channels" + std::to_string(channels);
         if (_lighting) key += "+lit";
         if (_lighting || _isosurface) key += "+shading";
         return key;
@@ -155,9 +329,7 @@ namespace vis
 
     void VolumeRender::setTransferStops(std::vector<TFStop> stops, const StopSpace space)
     {
-        std::erase_if(stops, [](const TFStop& stop) { return !std::isfinite(stop.position); });
-        std::stable_sort(stops.begin(), stops.end(),
-            [](const TFStop& a, const TFStop& b) { return a.position < b.position; });
+        cleanStops(stops);
         _stops = std::move(stops);
         _stopSpace = space;
         ++_transferVersion;
@@ -165,20 +337,7 @@ namespace vis
 
     TransferFunction1D VolumeRender::transferFunctionInUse() const
     {
-        if (_stops.empty()) {
-            const auto names = presets::names();
-            return presets::byName(names[static_cast<size_t>(_transferFunction)]);
-        }
-        // The table runs from 0 to 1: stops across the window as they are, stops at data values
-        // over their own span (which is then the window).
-        std::vector<TFStop> placed = _stops;
-        const float lo = _stops.front().position;
-        const float span = _stops.back().position - lo;
-        for (auto& stop : placed) {
-            stop.position = _stopSpace == StopSpace::Values ? (span > 0.0f ? (stop.position - lo) / span : 0.0f)
-                                                             : std::clamp(stop.position, 0.0f, 1.0f);
-        }
-        return TransferFunction1D(std::move(placed), "custom");
+        return transferOf(_transferFunction, _stops, _stopSpace);
     }
 
     ColorScale VolumeRender::colorScale() const
@@ -253,16 +412,25 @@ namespace vis
         }
 
         std::vector<std::shared_ptr<VolumeShaderComponent>> components;
+        _channelsComponent.reset();
+        _channelsTransferUploaded = 0;   // a material made over is given the channels' textures anew
         if (_mode == Mode::Maximum) {
             components.push_back(std::make_shared<VolumeMaximumComponent>());
         } else {
             if (_isosurface) components.push_back(_isoComponent);
             components.push_back(std::make_shared<VolumeCompositeComponent>());
+            if (const int channels = channelCount(); channels > 0) {
+                _channelsComponent = std::make_shared<VolumeChannelsComponent>(static_cast<size_t>(channels));
+                components.push_back(_channelsComponent);
+            }
             if (_lighting) components.push_back(std::make_shared<VolumeLitComponent>());
             if (_lighting || _isosurface) components.push_back(_shadingComponent);
         }
         _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
         _components = std::move(components);   // the composed shader points at them
+        if (!_composed->error.empty()) {
+            spdlog::warn("[volumeRender] {}", _composed->error);
+        }
 
         auto shader = getOrCreateSlangShaderFromSource(engine->graphicsDevice().get(), "viz-volume-render", _composed->source);
         if (!shader) {
@@ -349,6 +517,64 @@ namespace vis
             _material->setEmissiveTexture(_transferTexture.get());
             _uploadedTransfer = _transferVersion;
         }
+
+        // The channels the shader was composed for: each one's volume, and one lookup texture
+        // with a row for each one's transfer function.
+        if (!_channelsComponent || !_composed) {
+            _material->clearComponentTextures();
+            return;
+        }
+        const std::vector<int> drawn = drawnChannels();
+        if (drawn.size() != _channelsComponent->channels.size()) {
+            return;   // the shader is made over for the new count on the next update
+        }
+        uint64_t rows = _channelsTransferVersion;
+        for (size_t j = 0; j < drawn.size(); ++j) {
+            Channel& c = _channels[static_cast<size_t>(drawn[j])];
+            if (c.uploaded != c.volume.get() || c.uploadedVersion != c.volume->version || !c.texture) {
+                auto fresh = VolumeTexture3D::createFrom(*c.volume, device, kMissingValue);
+                if (fresh && fresh->texture) {
+                    fresh->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                    fresh->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                    fresh->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                }
+                c.texture = std::move(fresh);   // the one before lived until here: never its address again at once
+                c.uploaded = c.volume.get();
+                c.uploadedVersion = c.volume->version;
+                std::tie(c.valueMin, c.valueMax) = c.volume->valueRange();
+            }
+            _material->setComponentTexture(_composed->textureSlot(VolumeChannelsComponent::volumeName(j)),
+                c.texture ? c.texture->texture.get() : nullptr);
+            rows = rows * 31 + static_cast<uint64_t>(drawn[j]) + 1;   // which channel has which row
+        }
+        if (rows != _channelsTransferUploaded || !_channelsTransferTexture) {
+            std::vector<float> texels;
+            texels.reserve(drawn.size() * kTransferTexels * 4);
+            for (const int index : drawn) {
+                const Channel& c = _channels[static_cast<size_t>(index)];
+                const auto row = transferOf(c.look.transferFunction, c.stops, c.stopSpace).generateLUTFlat(kTransferTexels);
+                texels.insert(texels.end(), row.begin(), row.end());
+            }
+            TextureOptions options;
+            options.width = kTransferTexels;
+            options.height = static_cast<uint32_t>(drawn.size());
+            options.depth = 1;
+            options.format = PixelFormat::PIXELFORMAT_RGBA32F;
+            options.mipmaps = false;
+            options.numLevels = 1;
+            options.minFilter = FilterMode::FILTER_LINEAR;
+            options.magFilter = FilterMode::FILTER_LINEAR;
+            options.name = "VolumeChannelsTransfer";
+            auto fresh = std::make_shared<Texture>(device, options);
+            fresh->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            fresh->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            fresh->setLevelData(0, reinterpret_cast<const uint8_t*>(texels.data()), texels.size() * sizeof(float));
+            fresh->upload();
+            _channelsTransferTexture = std::move(fresh);
+            _channelsTransferUploaded = rows;
+        }
+        _material->setComponentTexture(_composed->textureSlot(VolumeChannelsComponent::transferName()),
+            _channelsTransferTexture.get());
     }
 
     Entity* VolumeRender::findCamera() const
@@ -456,6 +682,21 @@ namespace vis
         _shadingComponent->shininess = _shininess;
         _isoComponent->isovalue = _isovalue;
         _isoComponent->color = {_isoColor[0], _isoColor[1], _isoColor[2], _isoColor[3]};
+        if (_channelsComponent) {
+            const std::vector<int> drawn = drawnChannels();
+            for (size_t j = 0; j < drawn.size() && j < _channelsComponent->channels.size(); ++j) {
+                const Channel& c = _channels[static_cast<size_t>(drawn[j])];
+                auto& out = _channelsComponent->channels[j];
+                out.windowMin = c.windowMin();
+                out.windowMax = c.windowMax();
+                out.density = c.look.density;
+                out.threshold = c.look.threshold;
+                out.alphaFromTransfer = c.look.opacityFrom == OpacityFrom::TransferFunction;
+                for (size_t a = 0; a < 3; ++a) {
+                    out.dims[a] = static_cast<float>(std::max(c.volume->dims[a], 2));
+                }
+            }
+        }
         if (_composed && _composed->uniformFloatCount > 0) {
             _composed->writeUniforms(_material->componentUniforms(_composed->uniformFloatCount));
         }
