@@ -183,6 +183,13 @@ namespace vis
         [[nodiscard]] float lineValueMin() const { return _lineValueMin; }
         [[nodiscard]] float lineValueMax() const { return _lineValueMax; }
         [[nodiscard]] const LineSet3D& lines() const { return _lines; }
+        /// How many line ends ended for this reason: a line traced both ways has two ends, one
+        /// traced one way has one (LineEnd::NotTraced counts the ways not gone). Among the lines
+        /// traced, whatever a selection hides.
+        [[nodiscard]] int endCount(LineEnd reason) const;
+        /// The lines with an end that ended for this reason, by their seeds' indices, in order:
+        /// what to hand a selection to filter out, or pick out, the lines that left the box.
+        [[nodiscard]] std::vector<uint32_t> linesEnding(LineEnd reason) const;
         [[nodiscard]] uint64_t traceCount() const { return _traceCount; }
         [[nodiscard]] uint64_t buildCount() const { return _buildCount; }
 
@@ -288,6 +295,7 @@ namespace vis
         float _lineTimeMax = 0.0f;
         float _lineValueMin = 0.0f;
         float _lineValueMax = 0.0f;
+        int _endCounts[8] = {};     // by LineEnd
         uint64_t _traceCount = 0;
         uint64_t _buildCount = 0;
         bool _ownsRenderComponent = false;

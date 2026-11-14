@@ -291,6 +291,29 @@ VTV_API vt_status vtv_entity_set_selection(vt_engine* engine, vt_entity entity, 
 VTV_API vt_status vtv_entity_line_at(vt_engine* engine, vt_entity entity, vt_vec3 point, int32_t* found,
     uint32_t* index);
 
+/* ---- Why lines end (0.6) --------------------------------------------------------------------- */
+
+/* Each way a line was traced from its seed ends for a reason. How many ends ended for each is a
+ * property of the lines ("streamlines.endsLeftDomain", "endsStepLimit", "endsSlowSample",
+ * "endsStalled", "endsClosed", "endsTimeLimit"); which lines they are is asked here, to be handed
+ * to a selection: the lines that left the box filtered out, those that stalled picked out. */
+typedef enum vtv_line_end
+{
+    VTV_LINE_END_STEP_LIMIT = 1,    /* every step allowed was taken; the line could have gone on */
+    VTV_LINE_END_LEFT_DOMAIN = 2,   /* the next point was outside the field's box */
+    VTV_LINE_END_SLOW_SAMPLE = 3,   /* the field there vanishes, or holds no data */
+    VTV_LINE_END_STALLED = 4,       /* the steps stopped advancing (near a stagnation point) */
+    VTV_LINE_END_CLOSED = 5,        /* the line came back to its seed and was closed there */
+    VTV_LINE_END_TIME_LIMIT = 6     /* a pathline used up the time it may span */
+} vtv_line_end;
+
+/** The seed indices of an entity's traced lines (its streamlines and its pathlines) that have an
+ *  end which ended for `reason`, in order, as vtv_selection_get writes indices: *count is always
+ *  how many there are, up to `capacity` are written, VT_ERROR_BUFFER_TOO_SMALL says some were left
+ *  out, and a NULL buffer only counts. VT_ERROR_NO_TARGET when the entity has neither. */
+VTV_API vt_status vtv_entity_lines_ending(vt_engine* engine, vt_entity entity, vtv_line_end reason,
+    uint32_t* buffer, size_t capacity, size_t* count);
+
 /* ---- Transfer functions given by hand (0.6) ------------------------------------------------- */
 
 /* One stop of a transfer function: the colour, and the alpha, at a position. Between two stops

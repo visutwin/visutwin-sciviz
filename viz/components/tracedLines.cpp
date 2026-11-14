@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -89,6 +90,24 @@ namespace vis
     void TracedLines::setColor(const Color& value) { _color = value; }
     void TracedLines::setColorVolume(std::shared_ptr<const Volume3D> volume) { _colorVolume = std::move(volume); }
     void TracedLines::setValueAutoRange(const bool value) { _valueAutoRange = value; }
+    int TracedLines::endCount(const LineEnd reason) const
+    {
+        const auto i = static_cast<size_t>(reason);
+        return i < std::size(_endCounts) ? _endCounts[i] : 0;
+    }
+
+    std::vector<uint32_t> TracedLines::linesEnding(const LineEnd reason) const
+    {
+        std::vector<uint32_t> out;
+        for (const auto& line : _lines.lines) {
+            if (line.endBackward == reason || line.endForward == reason) {
+                out.push_back(static_cast<uint32_t>(line.seedIndex));
+            }
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
     void TracedLines::setHighlightScale(const float value) { _highlightScale = std::clamp(value, 1.0f, 20.0f); }
 
     bool TracedLines::nearestLine(const Vec3f& point, uint32_t& seedIndex, float* distance) const
@@ -267,6 +286,7 @@ namespace vis
 
         _lines.clear();
         _vertexCount = 0;
+        std::fill(std::begin(_endCounts), std::end(_endCounts), 0);
         _lineSpeedMin = _lineTimeMin = std::numeric_limits<float>::max();
         _lineSpeedMax = _lineTimeMax = std::numeric_limits<float>::lowest();
         for (auto& line : traced) {
@@ -280,6 +300,9 @@ namespace vis
                 _lineTimeMax = std::max(_lineTimeMax, vertex.time);
             }
             _vertexCount += static_cast<int>(line.vertices.size());
+            for (const LineEnd end : {line.endBackward, line.endForward}) {
+                if (const auto i = static_cast<size_t>(end); i < std::size(_endCounts)) ++_endCounts[i];
+            }
             _lines.add(std::move(line));
         }
         if (_lines.empty()) {
@@ -438,6 +461,7 @@ namespace vis
         _lineSpeedMin = _lineSpeedMax = _lineTimeMin = _lineTimeMax = 0.0f;
         _lineValueMin = _lineValueMax = 0.0f;
         _drawnLineCount = 0;
+        std::fill(std::begin(_endCounts), std::end(_endCounts), 0);
         show(nullptr);
     }
 }

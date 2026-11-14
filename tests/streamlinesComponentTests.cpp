@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "framework/appOptions.h"
 #include "framework/components/componentSystem.h"
@@ -152,6 +153,20 @@ int main()
     }
     check(near(lines->lineSpeedMin(), 0.25f, 0.01f) && near(lines->lineSpeedMax(), 0.75f, 0.01f),
         "the speed range spans both");
+    check(lines->endCount(LineEnd::Closed) == 1 && lines->endCount(LineEnd::StepLimit) == 2 &&
+              lines->endCount(LineEnd::NotTraced) == 1 && lines->endCount(LineEnd::LeftDomain) == 0,
+        "why they end is counted: one closed (its other way not gone), the long one out of steps both ways");
+    check(lines->linesEnding(LineEnd::Closed) == std::vector<uint32_t>{0} &&
+              lines->linesEnding(LineEnd::StepLimit) == std::vector<uint32_t>{1} && lines->linesEnding(LineEnd::Stalled).empty(),
+        "and which lines they are is told by seed index");
+    {
+        int closedProperty = -1;
+        PropertyValue value;
+        if (registry.get(*e, "streamlines.endsClosed", value) == PropertyStatus::Ok) {
+            if (const int* held = std::get_if<int>(&value)) closedProperty = *held;
+        }
+        check(closedProperty == 1, "the counts are properties (streamlines.endsClosed)");
+    }
     check(drawnMesh(*e) != nullptr && lines->ownsRenderComponent(), "drawn as tubes through a render component it added");
 
     std::cout << "\nwhat costs what\n";

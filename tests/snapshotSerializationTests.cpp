@@ -77,6 +77,137 @@ int main()
         }
     }
 
+    std::cout << "\nwhat the data measures\n";
+    {
+        InSituDataStore::Snapshot snap;
+        auto vol = std::make_shared<Volume3D>();
+        vol->resize({2, 2, 2});
+        vol->quantity = "air temperature";
+        vol->unit = "K";
+        snap.volumes["t"] = vol;
+        auto bare = std::make_shared<Volume3D>();
+        bare->resize({2, 2, 2});
+        snap.volumes["bare"] = bare;
+        auto field = std::make_shared<VectorField3D>();
+        field->domain = {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+        field->resize({2, 2, 2});
+        field->quantity = "velocity";
+        field->unit = "m/s";
+        snap.fields["u"] = field;
+        auto unit = std::make_shared<VectorField3D>();
+        unit->domain = field->domain;
+        unit->resize({2, 2, 2});
+        unit->unit = "m/s";
+        snap.fields["onlyUnit"] = unit;
+
+        const auto msg = serializeSnapshot(snap);
+        const auto back = deserializeSnapshot(msg);
+        if (check(back.has_value() && back->volumes.count("t") && back->volumes.count("bare") && back->fields.count("u") &&
+                      back->fields.count("onlyUnit"),
+                "a snapshot of named and unnamed data decodes")) {
+            check(back->volumes.at("t")->quantity == "air temperature" && back->volumes.at("t")->unit == "K",
+                "a volume's quantity and unit arrive with it");
+            check(back->fields.at("u")->quantity == "velocity" && back->fields.at("u")->unit == "m/s", "and a vector field's");
+            check(back->fields.at("onlyUnit")->quantity.empty() && back->fields.at("onlyUnit")->unit == "m/s",
+                "a unit alone arrives alone");
+            check(back->volumes.at("bare")->quantity.empty() && back->volumes.at("bare")->unit.empty() &&
+                      back->volumes.at("bare")->data.size() == 8,
+                "data that says neither arrives with neither");
+        }
+
+        // Unnamed data is written as it always was: a volume's chunk ends at its samples.
+        InSituDataStore::Snapshot plain;
+        plain.volumes["v"] = bare;
+        InSituDataStore::Snapshot named;
+        auto same = std::make_shared<Volume3D>(*bare);
+        same->quantity = "q";
+        same->unit = "u";
+        named.volumes["v"] = same;
+        const auto plainMsg = serializeSnapshot(plain);
+        const auto namedMsg = serializeSnapshot(named);
+        // A section: its tag (1 byte) and length (4), then here two strings of one character,
+        // each after its own length (4).
+        constexpr size_t section = 1 + 4 + 2 * (4 + 1);
+        check(namedMsg.data.size() == plainMsg.data.size() + section,
+            "one section is all a named volume adds; an unnamed one's bytes are as before");
+
+        // A chunk cut short inside the strings is refused, not read as far as it goes.
+        ChunkDescriptor cut = firstChunk(namedMsg);
+        cut.dataLength -= 1;
+        check(!deserializeSnapshot(withFirstChunk(namedMsg, cut)).has_value(), "a chunk that ends inside its unit is refused");
+        // One that ends at its samples is whole: what a sender that knows nothing of them sends.
+        ChunkDescriptor old = firstChunk(namedMsg);
+        old.dataLength -= section;
+        const auto asOld = deserializeSnapshot(withFirstChunk(namedMsg, old));
+        check(asOld.has_value() && asOld->volumes.count("v") && asOld->volumes.at("v")->quantity.empty() &&
+                  asOld->volumes.at("v")->data.size() == 8,
+            "one that ends at its samples decodes, with no quantity: an older sender's");
+        // A section under a tag this receiver does not know is passed by, the rest still read.
+        TransportMessage unknown = namedMsg;
+        const ChunkDescriptor whole = firstChunk(namedMsg);
+        unknown.data[whole.dataOffset + whole.dataLength - section] = 200;
+        const auto passed = deserializeSnapshot(unknown);
+        check(passed.has_value() && passed->volumes.count("v") && passed->volumes.at("v")->quantity.empty() &&
+                  passed->volumes.at("v")->data.size() == 8,
+            "a section of a kind not known is passed by: the volume arrives without what it said");
+    }
+
+    std::cout << "\nmissing samples\n";
+    {
+        InSituDataStore::Snapshot snap;
+        auto gappy = std::make_shared<Volume3D>();
+        gappy->resize({3, 3, 2});   // 18 samples: more than two bytes of mask, the last one partly used
+        for (size_t i = 0; i < gappy->data.size(); ++i) gappy->data[i] = static_cast<float>(i);
+        gappy->data[0] = -999.0f;
+        gappy->data[9] = -999.0f;
+        gappy->data[17] = -999.0f;
+        const size_t marked = gappy->markMissing(-999.0f);
+        gappy->quantity = "depth";
+        gappy->unit = "m";
+        snap.volumes["gappy"] = gappy;
+        auto whole = std::make_shared<Volume3D>();
+        whole->resize({2, 2, 2});
+        snap.volumes["whole"] = whole;
+
+        const auto msg = serializeSnapshot(snap);
+        const auto back = deserializeSnapshot(msg);
+        if (check(marked == 3 && back.has_value() && back->volumes.count("gappy") && back->volumes.count("whole"),
+                "a snapshot of a volume with gaps decodes")) {
+            const Volume3D& v = *back->volumes.at("gappy");
+            bool same = v.missing.size() == 18;
+            for (size_t i = 0; same && i < 18; ++i) same = (v.missing[i] != 0) == (i == 0 || i == 9 || i == 17);
+            check(same, "its missing samples arrive missing, and no others");
+            const auto [lo, hi] = v.valueRange();
+            check(lo == 1.0f && hi == 16.0f, "so its value range leaves them out, as the sender's does");
+            check(v.quantity == "depth" && v.unit == "m", "beside its quantity and unit: two sections in one chunk");
+            check(!back->volumes.at("whole")->hasMissing(), "a volume with no gaps arrives with no mask");
+        }
+
+        // A mask for another number of samples is refused.
+        auto wrong = std::make_shared<Volume3D>(*gappy);
+        InSituDataStore::Snapshot one;
+        one.volumes["g"] = wrong;
+        auto bytes = serializeSnapshot(one);
+        const ChunkDescriptor desc = firstChunk(bytes);
+        // The missing section is the chunk's last: tag, length, the count (18), then 3 bytes of bits.
+        const size_t countAt = desc.dataOffset + desc.dataLength - 3 - sizeof(uint32_t);
+        uint32_t count = 0;
+        std::memcpy(&count, bytes.data.data() + countAt, sizeof count);
+        const uint32_t lie = 17;
+        std::memcpy(bytes.data.data() + countAt, &lie, sizeof lie);
+        check(count == 18 && !deserializeSnapshot(bytes).has_value(), "a mask that covers another number of samples is refused");
+
+        // A mask that does not fit its volume's samples is not sent at all.
+        auto broken = std::make_shared<Volume3D>(*whole);
+        broken->missing = {1, 0, 1};
+        InSituDataStore::Snapshot odd;
+        odd.volumes["b"] = broken;
+        InSituDataStore::Snapshot even;
+        even.volumes["b"] = whole;
+        check(serializeSnapshot(odd).data.size() == serializeSnapshot(even).data.size(),
+            "a mask that does not fit the samples is not sent");
+    }
+
     std::cout << "\nmessages that lie about their layout\n";
     {
         const auto msg = validMessage();

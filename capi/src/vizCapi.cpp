@@ -1079,3 +1079,53 @@ vt_status vtv_entity_line_at(vt_engine* engine, const vt_entity entity, const vt
         return VT_OK;
     });
 }
+
+// ---- Why lines end ----------------------------------------------------------------------------
+
+vt_status vtv_entity_lines_ending(vt_engine* engine, const vt_entity entity, const vtv_line_end reason, uint32_t* buffer,
+    const size_t capacity, size_t* count)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::Streamlines>(*e);
+        auto* paths = viz<vis::Pathlines>(*e);
+        if (!lines && !paths) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+        }
+        vis::LineEnd end;
+        switch (reason) {
+            case VTV_LINE_END_STEP_LIMIT: end = vis::LineEnd::StepLimit; break;
+            case VTV_LINE_END_LEFT_DOMAIN: end = vis::LineEnd::LeftDomain; break;
+            case VTV_LINE_END_SLOW_SAMPLE: end = vis::LineEnd::SlowSample; break;
+            case VTV_LINE_END_STALLED: end = vis::LineEnd::Stalled; break;
+            case VTV_LINE_END_CLOSED: end = vis::LineEnd::Closed; break;
+            case VTV_LINE_END_TIME_LIMIT: end = vis::LineEnd::TimeLimit; break;
+            default:
+                return fail(VT_ERROR_INVALID_ARGUMENT, "unknown line end " + std::to_string(static_cast<int>(reason)));
+        }
+        // Both kinds' lines, each index once, in order.
+        std::vector<uint32_t> indices;
+        if (lines) indices = lines->linesEnding(end);
+        if (paths) {
+            const std::vector<uint32_t> more = paths->linesEnding(end);
+            indices.insert(indices.end(), more.begin(), more.end());
+            std::sort(indices.begin(), indices.end());
+            indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+        }
+        if (count) {
+            *count = indices.size();
+        }
+        if (!buffer) {
+            return VT_OK;
+        }
+        const size_t written = std::min(indices.size(), capacity);
+        std::copy_n(indices.begin(), written, buffer);
+        if (written < indices.size()) {
+            return fail(VT_ERROR_BUFFER_TOO_SMALL, std::to_string(indices.size()) + " lines end that way");
+        }
+        return VT_OK;
+    });
+}

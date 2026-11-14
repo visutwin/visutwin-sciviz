@@ -163,6 +163,88 @@ namespace vis
             return true;
         }
 
+        // ── What follows the samples ─────────────────────────────────
+        //
+        // After a volume's or a field's samples a chunk may go on with sections, each a tag (one
+        // byte), its length (four) and that many bytes: what the data measures, which samples
+        // hold no value. A section is written only when there is something to say, so data that
+        // says nothing is written as it always was, its chunk ending at its samples; that is
+        // also what a sender that knows nothing of sections writes. A receiver that knows
+        // nothing of them stops at the samples, and one that meets a tag it does not know passes
+        // that section by: more can be added without either end having to change.
+
+        enum class Section : uint8_t
+        {
+            Quantity = 1,   ///< Two strings: what the samples measure, and their unit.
+            Missing = 2     ///< A volume's missing samples: their count, then a bit for each sample.
+        };
+
+        inline void appendSection(std::vector<uint8_t>& buf, const Section tag, const std::vector<uint8_t>& payload)
+        {
+            appendRaw(buf, static_cast<uint8_t>(tag));
+            appendRaw(buf, static_cast<uint32_t>(payload.size()));
+            buf.insert(buf.end(), payload.begin(), payload.end());
+        }
+
+        inline void appendQuantity(std::vector<uint8_t>& buf, const std::string& quantity, const std::string& unit)
+        {
+            if (quantity.empty() && unit.empty()) return;
+            std::vector<uint8_t> payload;
+            appendString(payload, quantity);
+            appendString(payload, unit);
+            appendSection(buf, Section::Quantity, payload);
+        }
+
+        inline void appendMissing(std::vector<uint8_t>& buf, const std::vector<uint8_t>& missing)
+        {
+            if (missing.empty()) return;
+            std::vector<uint8_t> payload;
+            appendRaw(payload, static_cast<uint32_t>(missing.size()));
+            const size_t start = payload.size();
+            payload.resize(start + (missing.size() + 7) / 8, 0);
+            for (size_t i = 0; i < missing.size(); ++i) {
+                if (missing[i]) payload[start + i / 8] |= static_cast<uint8_t>(1u << (i % 8));
+            }
+            appendSection(buf, Section::Missing, payload);
+        }
+
+        /// What a chunk's sections said.
+        struct Sections
+        {
+            std::string quantity, unit;
+            std::vector<uint8_t> missing;   ///< One entry a sample (0 or 1); empty when not sent.
+        };
+
+        /// Reads the sections from `offset` to `chunkEnd`; false when one does not fit the chunk
+        /// or cannot be read. `sampleCount` is how many samples the missing mask must cover.
+        inline bool readSections(const uint8_t* data, const size_t chunkEnd, size_t& offset, const size_t sampleCount,
+                                 Sections& out)
+        {
+            while (offset < chunkEnd) {
+                uint8_t tag = 0;
+                uint32_t length = 0;
+                if (!readRaw(data, chunkEnd, offset, tag) || !readRaw(data, chunkEnd, offset, length)) return false;
+                if (!fits(offset, length, chunkEnd)) return false;
+                const size_t end = offset + length;
+                if (tag == static_cast<uint8_t>(Section::Quantity)) {
+                    if (!readString(data, end, offset, out.quantity) || !readString(data, end, offset, out.unit)) return false;
+                } else if (tag == static_cast<uint8_t>(Section::Missing)) {
+                    uint32_t count = 0;
+                    if (!readRaw(data, end, offset, count)) return false;
+                    if (count != sampleCount || !fits(offset, (static_cast<size_t>(count) + 7) / 8, end)) return false;
+                    out.missing.assign(count, 0);
+                    bool any = false;
+                    for (size_t i = 0; i < count; ++i) {
+                        out.missing[i] = (data[offset + i / 8] >> (i % 8)) & 1u;
+                        any = any || out.missing[i] != 0;
+                    }
+                    if (!any) out.missing.clear();   // a mask of nothing is no mask
+                }
+                offset = end;   // past this section, whatever of it was read: a tag not known is passed by
+            }
+            return true;
+        }
+
         // ── Per-type chunk encoders ──────────────────────────────────
 
         inline std::vector<uint8_t> encodeVolumeChunk(
@@ -180,6 +262,9 @@ namespace vis
             const auto count = static_cast<uint32_t>(vol.data.size());
             appendRaw(buf, count);
             appendSpan(buf, vol.data.data(), vol.data.size());
+            appendQuantity(buf, vol.quantity, vol.unit);
+            // The mask only when it fits the samples: one that does not says nothing a receiver could use.
+            if (vol.missing.size() == vol.data.size()) appendMissing(buf, vol.missing);
             return buf;
         }
 
@@ -220,6 +305,7 @@ namespace vis
             const auto count = static_cast<uint32_t>(field.values.size());
             appendRaw(buf, count);
             appendSpan(buf, field.values.data(), field.values.size());
+            appendQuantity(buf, field.quantity, field.unit);
             return buf;
         }
 
@@ -554,6 +640,13 @@ namespace vis
                 case ChunkType::Volume: {
                     auto vol = detail::decodeVolumeChunk(data, len, offset, name);
                     if (!vol) return std::nullopt;
+                    detail::Sections sections;
+                    if (!detail::readSections(data, desc.dataOffset + desc.dataLength, offset, vol->data.size(), sections)) {
+                        return std::nullopt;
+                    }
+                    vol->quantity = std::move(sections.quantity);
+                    vol->unit = std::move(sections.unit);
+                    vol->missing = std::move(sections.missing);
                     // The sender's version comes from another process's counter and could
                     // equal a stamp of a volume here, so the decoded volume gets its own.
                     vol->touch();
@@ -563,6 +656,12 @@ namespace vis
                 case ChunkType::VectorField: {
                     auto field = detail::decodeVectorFieldChunk(data, len, offset);
                     if (!field) return std::nullopt;
+                    detail::Sections sections;
+                    if (!detail::readSections(data, desc.dataOffset + desc.dataLength, offset, 0, sections)) {
+                        return std::nullopt;
+                    }
+                    field->quantity = std::move(sections.quantity);
+                    field->unit = std::move(sections.unit);
                     field->version = desc.version;
                     snap.fields[name] = std::move(field);
                     break;

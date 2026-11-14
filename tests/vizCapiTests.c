@@ -547,6 +547,17 @@ int main(void)
                 intProperty(engine, lines, "streamlines.drawnLineCount") == 2 &&
                 vt_entity_bounds(engine, lines, &c, &h) == VT_OK && fabsf(h.x - 0.79f) < 0.02f && fabsf(h.z - 0.035f) < 0.005f,
                 "two circles, both drawn: the larger sets the bounds");
+            check(intProperty(engine, lines, "streamlines.endsClosed") == 1 &&
+                intProperty(engine, lines, "streamlines.endsStepLimit") == 2 &&
+                intProperty(engine, lines, "streamlines.endsLeftDomain") == 0,
+                "why they end: the small circle closes, the large one runs out of steps both ways");
+            check(vtv_entity_lines_ending(engine, lines, VTV_LINE_END_CLOSED, got, 4, &count) == VT_OK && count == 1 && got[0] == 0 &&
+                vtv_entity_lines_ending(engine, lines, VTV_LINE_END_STEP_LIMIT, got, 4, &count) == VT_OK && count == 1 &&
+                got[0] == 1 && vtv_entity_lines_ending(engine, lines, VTV_LINE_END_LEFT_DOMAIN, NULL, 0, &count) == VT_OK &&
+                count == 0, "vtv_entity_lines_ending says which lines, by seed index");
+            check(vtv_entity_lines_ending(engine, lines, (vtv_line_end)0, got, 4, &count) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_entity_lines_ending(engine, plain, VTV_LINE_END_CLOSED, got, 4, &count) == VT_ERROR_NO_TARGET,
+                "an unknown reason is refused, and an entity with no traced lines is VT_ERROR_NO_TARGET");
             check(vtv_selection_create(engine, &picked) == VT_OK && picked != 0 &&
                 vtv_selection_get(engine, picked, VTV_SELECTED, NULL, 0, &count) == VT_OK && count == 0,
                 "a selection starts empty");
