@@ -220,6 +220,15 @@ namespace vis
                     .describe("The volume's smallest value.")
                 .property("valueMax", &VolumeRender::valueMax)
                     .describe("The volume's largest value.")
+                .property("detailStrength", &VolumeRender::detailStrength, &VolumeRender::setDetailStrength)
+                    .range(0.0f, 1.0f, 0.01f)
+                    .describe("How far the detail volume scales a sample's colour: 0 not at all, 1 from black at its "
+                              "lowest value to twice as bright at its highest.")
+                .property("detailOpacity", &VolumeRender::detailOpacity, &VolumeRender::setDetailOpacity)
+                    .range(0.0f, 1.0f, 0.01f)
+                    .describe("How far it thins a sample's opacity: 0 not at all, 1 to nothing at its lowest value.")
+                .property("hasDetail", &VolumeRender::hasDetail)
+                    .describe("Whether a detail volume is drawn now (one is set, in composite mode).")
                 .property("channelCount", &VolumeRender::channelCount)
                     .describe("How many further volumes are mixed into the march now (channels with a volume, "
                               "enabled, in composite mode).");

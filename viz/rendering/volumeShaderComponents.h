@@ -11,6 +11,8 @@
 //                     or the largest value so far kept (maximum)
 //   420  channels     further volumes over the same box, each through its own transfer
 //                     function, mixed into the sample
+//   430  detail       the sample's colour and opacity scaled by another volume (the streaks
+//                     of a line integral convolution over a field's speed)
 //   450  lit          the sample's colour shaded by the field's gradient
 //   500  composite    the sample laid over what the ray has gathered, front to back
 //
@@ -192,6 +194,59 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             out[5] = color[1];
             out[6] = color[2];
             out[7] = color[3];
+        }
+    };
+
+    /// A second volume over the same box that every composited sample is scaled by: its value
+    /// across its window (0 to 1) brightens or darkens the sample's colour about the middle, and
+    /// thins its opacity, each as far as its own strength says. A line integral convolution as
+    /// the detail of a field's speed gives streaks along the flow in the speed's colours. Where
+    /// the detail holds no data the sample is left as it is. Needs VolumeCompositeComponent.
+    class VolumeDetailComponent final : public VolumeShaderComponent
+    {
+    public:
+        float windowMin = 0.0f, windowMax = 1.0f;
+        float colorStrength = 1.0f;     ///< 0: colours untouched; 1: black at the window's start, twice as bright at its end.
+        float opacityStrength = 0.5f;   ///< 0: opacity untouched; 1: transparent at the window's start.
+        std::array<float, 3> dims{2.0f, 2.0f, 2.0f};
+
+        [[nodiscard]] static std::string textureName() { return "DETAIL"; }
+
+        [[nodiscard]] std::string id() const override { return "detail"; }
+
+        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
+        {
+            return {{VolumeShaderSlot::Sample, 430, R"slang(        if (sampleOpacity > 0.0) {
+            const float3 uvwD = (f * (volumeData.vizDetailDims.xyz - 1.0) + 0.5) / volumeData.vizDetailDims.xyz;
+            const float rawD = VIZ_TEXTURE_DETAIL(uvwD);
+            if (rawD > -1.0e30) {
+                const float d = saturate((rawD - volumeData.vizDetail.x) * volumeData.vizDetail.y);
+                sampleColor *= lerp(1.0, 2.0 * d, volumeData.vizDetail.z);
+                sampleOpacity *= lerp(1.0, d, volumeData.vizDetail.w);
+            }
+        }
+)slang"}};
+        }
+
+        [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
+        {
+            return {{textureName(), VolumeShaderTexture::Kind::Volume}};
+        }
+
+        /// vizDetail (window min, 1 / window width, colour strength, opacity strength) and
+        /// vizDetailDims (samples on each axis).
+        [[nodiscard]] std::vector<std::string> uniforms() const override { return {"vizDetail", "vizDetailDims"}; }
+
+        void writeUniforms(const std::span<float> out) const override
+        {
+            out[0] = windowMin;
+            out[1] = 1.0f / std::max(windowMax - windowMin, 1.0e-20f);
+            out[2] = colorStrength;
+            out[3] = opacityStrength;
+            out[4] = dims[0];
+            out[5] = dims[1];
+            out[6] = dims[2];
+            out[7] = 0.0f;
         }
     };
 

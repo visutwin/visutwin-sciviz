@@ -241,6 +241,22 @@ namespace vis
         return drawn;
     }
 
+    void VolumeRender::setDetailVolume(std::shared_ptr<const Volume3D> volume)
+    {
+        _detailVolume = std::move(volume);
+        _detailUploaded = nullptr;
+        if (_detailVolume) {
+            std::tie(_detailMin, _detailMax) = _detailVolume->valueRange();
+        } else {
+            _detailTexture.reset();
+        }
+    }
+
+    bool VolumeRender::hasDetail() const
+    {
+        return _mode == Mode::Composite && _detailVolume && _detailVolume->valid();
+    }
+
     int VolumeRender::channelCount() const { return static_cast<int>(drawnChannels().size()); }
 
     ColorScale VolumeRender::channelColorScale(const int channel) const
@@ -286,6 +302,7 @@ namespace vis
         }
         std::string key = _isosurface ? "isosurface+composite" : "composite";
         if (const int channels = channelCount(); channels > 0) key += "+channels" + std::to_string(channels);
+        if (hasDetail()) key += "+detail";
         if (_lighting) key += "+lit";
         if (_lighting || _isosurface) key += "+shading";
         return key;
@@ -294,6 +311,7 @@ namespace vis
     VolumeRender::VolumeRender()
         : _shadingComponent(std::make_shared<VolumeShadingComponent>())
         , _isoComponent(std::make_shared<VolumeIsosurfaceComponent>())
+        , _detailComponent(std::make_shared<VolumeDetailComponent>())
     {
         // viridis
         const auto names = presets::names();
@@ -423,6 +441,7 @@ namespace vis
                 _channelsComponent = std::make_shared<VolumeChannelsComponent>(static_cast<size_t>(channels));
                 components.push_back(_channelsComponent);
             }
+            if (hasDetail()) components.push_back(_detailComponent);
             if (_lighting) components.push_back(std::make_shared<VolumeLitComponent>());
             if (_lighting || _isosurface) components.push_back(_shadingComponent);
         }
@@ -518,10 +537,27 @@ namespace vis
             _uploadedTransfer = _transferVersion;
         }
 
+        // The detail volume, when the shader was composed with one.
+        if (const int slot = _composed ? _composed->textureSlot(VolumeDetailComponent::textureName()) : -1; slot >= 0) {
+            if (hasDetail() && (_detailUploaded != _detailVolume.get() || _detailUploadedVersion != _detailVolume->version ||
+                                   !_detailTexture)) {
+                auto fresh = VolumeTexture3D::createFrom(*_detailVolume, device, kMissingValue);
+                if (fresh && fresh->texture) {
+                    fresh->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                    fresh->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                    fresh->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                }
+                _detailTexture = std::move(fresh);
+                _detailUploaded = _detailVolume.get();
+                _detailUploadedVersion = _detailVolume->version;
+                std::tie(_detailMin, _detailMax) = _detailVolume->valueRange();
+            }
+            _material->setComponentTexture(slot, _detailTexture ? _detailTexture->texture.get() : nullptr);
+        }
+
         // The channels the shader was composed for: each one's volume, and one lookup texture
         // with a row for each one's transfer function.
         if (!_channelsComponent || !_composed) {
-            _material->clearComponentTextures();
             return;
         }
         const std::vector<int> drawn = drawnChannels();
@@ -682,6 +718,15 @@ namespace vis
         _shadingComponent->shininess = _shininess;
         _isoComponent->isovalue = _isovalue;
         _isoComponent->color = {_isoColor[0], _isoColor[1], _isoColor[2], _isoColor[3]};
+        _detailComponent->windowMin = _detailMin;
+        _detailComponent->windowMax = _detailMax;
+        _detailComponent->colorStrength = _detailStrength;
+        _detailComponent->opacityStrength = _detailOpacity;
+        if (_detailVolume && _detailVolume->valid()) {
+            for (size_t a = 0; a < 3; ++a) {
+                _detailComponent->dims[a] = static_cast<float>(std::max(_detailVolume->dims[a], 2));
+            }
+        }
         if (_channelsComponent) {
             const std::vector<int> drawn = drawnChannels();
             for (size_t j = 0; j < drawn.size() && j < _channelsComponent->channels.size(); ++j) {

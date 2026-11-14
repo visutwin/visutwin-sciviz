@@ -39,6 +39,11 @@
 // lighting's gradient, the isosurface and the missing mask are taken from; the maximum mode
 // draws it alone.
 //
+// A detail volume (setDetailVolume) scales every composited sample: a second volume over the same
+// box whose value brightens or darkens the colour and thins the opacity. Given a line integral
+// convolution of a vector field (algorithms/lic3d.h) over a volume of the field's speed, the
+// result is streaks along the flow in the speed's colours.
+//
 // Missing samples (Volume3D::missing) are transparent: a ray skips every sample that touches
 // one, so the volume ends half a voxel short of a gap, as an isosurface does. They are uploaded
 // as a value far below any real one (kMissingValue) for the shader to tell; data really below
@@ -78,6 +83,7 @@ namespace vis
     class VolumeShadingComponent;
     class VolumeIsosurfaceComponent;
     class VolumeChannelsComponent;
+    class VolumeDetailComponent;
 
     class VolumeRender : public visutwin::canvas::Script
     {
@@ -194,6 +200,22 @@ namespace vis
         /// channel with no volume.
         [[nodiscard]] ColorScale channelColorScale(int channel) const;
 
+        // ── Detail ─────────────────────────────────────────────────────
+
+        /// A volume over the first volume's box (whatever its own says) that every composited
+        /// sample is scaled by, across the detail's own value range; null for none.
+        void setDetailVolume(std::shared_ptr<const Volume3D> volume);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& detailVolume() const { return _detailVolume; }
+        /// How far the detail scales a sample's colour: 0 not at all, 1 from black at the
+        /// detail's lowest value to twice as bright at its highest.
+        [[nodiscard]] float detailStrength() const { return _detailStrength; }
+        void setDetailStrength(float value) { _detailStrength = std::clamp(value, 0.0f, 1.0f); }
+        /// How far it thins a sample's opacity: 0 not at all, 1 to nothing at its lowest value.
+        [[nodiscard]] float detailOpacity() const { return _detailOpacity; }
+        void setDetailOpacity(float value) { _detailOpacity = std::clamp(value, 0.0f, 1.0f); }
+        /// Whether a detail volume is drawn now (there is one, in composite mode).
+        [[nodiscard]] bool hasDetail() const;
+
         /// The components the shader in use is composed of ("isosurface+composite+shading");
         /// empty before the first draw.
         [[nodiscard]] const std::string& shaderVariant() const { return _shaderKey; }
@@ -289,6 +311,13 @@ namespace vis
         std::shared_ptr<VolumeShadingComponent> _shadingComponent;
         std::shared_ptr<VolumeIsosurfaceComponent> _isoComponent;
         std::shared_ptr<VolumeChannelsComponent> _channelsComponent;   // of the shader in use, or null
+        std::shared_ptr<VolumeDetailComponent> _detailComponent;
+        std::shared_ptr<const Volume3D> _detailVolume;
+        float _detailStrength = 1.0f, _detailOpacity = 0.5f;
+        float _detailMin = 0.0f, _detailMax = 1.0f;
+        std::shared_ptr<VolumeTexture3D> _detailTexture;
+        const Volume3D* _detailUploaded = nullptr;
+        uint64_t _detailUploadedVersion = 0;
         std::array<Channel, kMaxChannels> _channels;
         uint64_t _channelsTransferVersion = 1;      // moves when a channel's transfer function changes
         uint64_t _channelsTransferUploaded = 0;     // what the lookup texture was made for

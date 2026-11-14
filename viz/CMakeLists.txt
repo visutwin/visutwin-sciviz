@@ -172,6 +172,13 @@ add_executable(visutwin-isabel MACOSX_BUNDLE
 target_link_libraries(visutwin-isabel PRIVATE visutwin-viz)
 visutwin_viz_interactive(visutwin-isabel com.visutwin.isabel)
 
+# ── 11. visutwin-lic (3D line integral convolution: streaks as a volume's detail) ──
+add_executable(visutwin-lic MACOSX_BUNDLE
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/lic-example.cpp
+)
+target_link_libraries(visutwin-lic PRIVATE visutwin-viz)
+visutwin_viz_interactive(visutwin-lic com.visutwin.lic)
+
 # ── Install and export ─────────────────────────────────────────────────
 # Packaged: the in-situ API (header-only, no dependencies, which is what a simulation coupling
 # to viz needs) and the overlay (for robotics' and geo's HUDs). The renderer side (visutwin-viz)

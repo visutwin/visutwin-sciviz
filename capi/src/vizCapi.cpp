@@ -38,6 +38,7 @@
 #include "viz/components/streamSurface.h"
 #include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
+#include "viz/algorithms/lic3d.h"
 #include "viz/components/vizTypes.h"
 #include "viz/data/transferFunctionPresets.h"
 #include "viz/io/volumeFiles.h"
@@ -1144,6 +1145,123 @@ vt_status vtv_volume_render_set_channel_transfer_function(vt_engine* engine, con
             return status;
         }
         render->setChannelTransferStops(channel, std::move(placed), placedSpace);
+        return VT_OK;
+    });
+}
+
+// ---- Line integral convolution -------------------------------------------------------------------
+
+namespace
+{
+    // A vector field of this engine, or a status.
+    vt_status fieldOf(vt_engine* engine, const uint64_t field, EngineVolumes*& volumes, std::shared_ptr<vis::VectorField3D>& out)
+    {
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes->fields.find(field);
+        if (it == volumes->fields.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no vector field " + std::to_string(field) + " in this engine");
+        }
+        out = it->second;
+        return VT_OK;
+    }
+
+    vt_status keepVolume(EngineVolumes* volumes, std::shared_ptr<vis::Volume3D> volume, vtv_volume* out)
+    {
+        const vtv_volume id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->volumes.emplace(id, std::move(volume));
+        *out = id;
+        return VT_OK;
+    }
+}
+
+vt_status vtv_vector_field_lic(vt_engine* engine, const uint64_t field, const vtv_lic_desc* desc, vtv_volume* out)
+{
+    return guarded([&]() -> vt_status {
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "nowhere to write the volume");
+        }
+        vis::Lic3DOptions options;
+        if (desc) {
+            if (desc->size < sizeof(vtv_lic_desc)) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_lic_desc.size is " + std::to_string(desc->size) +
+                    ", less than this library's " + std::to_string(sizeof(vtv_lic_desc)));
+            }
+            if (!std::isfinite(desc->step_size) || !std::isfinite(desc->contrast) || desc->step_size < 0.0f ||
+                desc->contrast < 0.0f || desc->steps < 0) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "a LIC's steps, step size and contrast must be finite and not negative");
+            }
+            for (int a = 0; a < 3; ++a) {
+                if (desc->dims[a] < 0 || desc->dims[a] == 1 || desc->dims[a] > 4096) {
+                    return fail(VT_ERROR_INVALID_ARGUMENT, "a LIC's dims are each 0 (the field's own) or 2 to 4096");
+                }
+                options.dims[a] = desc->dims[a];
+            }
+            if (desc->steps > 0) options.steps = desc->steps;
+            if (desc->step_size > 0.0f) options.stepSize = desc->step_size;
+            if (desc->contrast > 0.0f) options.contrast = desc->contrast;
+            options.seed = desc->seed;
+        }
+        EngineVolumes* volumes = nullptr;
+        std::shared_ptr<vis::VectorField3D> source;
+        if (const vt_status status = fieldOf(engine, field, volumes, source); status != VT_OK) {
+            return status;
+        }
+        auto volume = vis::lic3d::compute(*source, options);
+        if (!volume) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the field holds no vectors, or the result would be too large");
+        }
+        return keepVolume(volumes, std::move(volume), out);
+    });
+}
+
+vt_status vtv_vector_field_speed(vt_engine* engine, const uint64_t field, vtv_volume* out)
+{
+    return guarded([&]() -> vt_status {
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "nowhere to write the volume");
+        }
+        EngineVolumes* volumes = nullptr;
+        std::shared_ptr<vis::VectorField3D> source;
+        if (const vt_status status = fieldOf(engine, field, volumes, source); status != VT_OK) {
+            return status;
+        }
+        auto volume = vis::lic3d::speedVolume(*source);
+        if (!volume) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the field holds no vectors");
+        }
+        return keepVolume(volumes, std::move(volume), out);
+    });
+}
+
+vt_status vtv_volume_render_set_detail(vt_engine* engine, const vt_entity entity, const vtv_volume volume)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* render = viz<vis::VolumeRender>(*e);
+        if (!render) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender");
+        }
+        std::shared_ptr<vis::Volume3D> source;
+        if (volume != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->volumes.find(volume);
+            if (it == volumes->volumes.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
+            }
+            source = it->second;
+        }
+        render->setDetailVolume(std::move(source));
         return VT_OK;
     });
 }

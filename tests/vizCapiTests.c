@@ -758,6 +758,54 @@ int main(void)
         check(vtv_streamlines_set_field(engine, lines, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
             intProperty(engine, lines, "streamlines.lineCount") == 0, "no field draws nothing");
         check(vt_component_remove(engine, lines, "streamlines") == VT_OK, "streamlines are removed by name");
+        {
+            /* A line integral convolution of the field, and its speed, as volumes of their own. */
+            vtv_volume streaks = 0, speed = 0, fine = 0;
+            vtv_volume_info info;
+            vtv_lic_desc lic;
+            vt_entity cloud = 0;
+            int32_t has = -1;
+            memset(&info, 0, sizeof(info));
+            info.size = sizeof(info);
+            memset(&lic, 0, sizeof(lic));
+            lic.size = sizeof(lic);
+            check(vtv_vector_field_lic(engine, swirl, NULL, &streaks) == VT_OK && streaks != 0 &&
+                vtv_volume_get_info(engine, streaks, &info) == VT_OK && info.dims[0] == N && info.dims[2] == N &&
+                info.value_min >= 0.0f && info.value_max <= 1.0f && info.value_max - info.value_min > 0.5f &&
+                info.domain_min.x == -1.0f && info.domain_max.z == 1.0f,
+                "a field's line integral convolution: a volume of 0 to 1 over the field's box");
+            check(vtv_vector_field_speed(engine, swirl, &speed) == VT_OK &&
+                vtv_data_get_quantity(engine, speed, text, sizeof(text), &length) == VT_OK && strcmp(text, "speed") == 0 &&
+                vtv_volume_get_info(engine, speed, &info) == VT_OK && info.dims[1] == N && info.value_min >= 0.0f &&
+                info.value_max > info.value_min, "and its speed, named so");
+            lic.dims[0] = 20;
+            lic.dims[1] = 16;
+            lic.dims[2] = 12;
+            lic.steps = 6;
+            lic.seed = 3;
+            check(vtv_vector_field_lic(engine, swirl, &lic, &fine) == VT_OK && vtv_volume_get_info(engine, fine, &info) == VT_OK &&
+                info.dims[0] == 20 && info.dims[1] == 16 && info.dims[2] == 12, "with a sample count of its own");
+            lic.dims[0] = 1;
+            check(vtv_vector_field_lic(engine, swirl, &lic, &fine) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_vector_field_lic(engine, 987654321u, NULL, &fine) == VT_ERROR_NOT_FOUND &&
+                vtv_vector_field_speed(engine, streaks, &fine) == VT_ERROR_NOT_FOUND,
+                "a result one sample thick, no such field, or a volume for a field, is refused");
+            check(vt_entity_create(engine, 0, "Flow", &cloud) == VT_OK && vt_component_add(engine, cloud, "volumeRender") == VT_OK &&
+                vtv_entity_set_volume(engine, cloud, speed) == VT_OK &&
+                vt_get_bool(engine, cloud, property("volumeRender.hasDetail"), &has) == VT_OK && has == 0 &&
+                vtv_volume_render_set_detail(engine, cloud, streaks) == VT_OK &&
+                vt_get_bool(engine, cloud, property("volumeRender.hasDetail"), &has) == VT_OK && has == 1,
+                "the speed rendered with the streaks as its detail");
+            check(vtv_volume_render_set_detail(engine, lines, streaks) == VT_ERROR_NO_TARGET &&
+                vtv_volume_render_set_detail(engine, cloud, 987654321u) == VT_ERROR_NOT_FOUND &&
+                vtv_volume_render_set_detail(engine, cloud, 0) == VT_OK &&
+                vt_get_bool(engine, cloud, property("volumeRender.hasDetail"), &has) == VT_OK && has == 0,
+                "no volumeRender or no such volume is refused; volume 0 takes the detail away");
+            vt_entity_destroy(engine, cloud);
+            vtv_volume_release(engine, streaks);
+            vtv_volume_release(engine, speed);
+            vtv_volume_release(engine, fine);
+        }
         check(vtv_vector_field_release(engine, swirl) == VT_OK, "and the field released");
         free(vectors);
     }

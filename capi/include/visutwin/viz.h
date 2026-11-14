@@ -412,6 +412,43 @@ VTV_API vt_status vtv_volume_render_set_channel_look(vt_engine* engine, vt_entit
 VTV_API vt_status vtv_volume_render_set_channel_transfer_function(vt_engine* engine, vt_entity entity, int channel,
     const vtv_color_stop* stops, size_t count, vtv_stop_space space);
 
+/* ---- Line integral convolution through a volume (0.7) ---------------------------------------- */
+
+/* The direction of a vector field everywhere at once: noise smeared along the field's lines, a
+ * volume that is alike along the flow and unlike across it. Rendered as the detail of the field's
+ * speed, it gives streaks along the flow in the speed's colours:
+ *
+ *     vtv_vector_field_speed(engine, field, &speed);                 what to colour by
+ *     vtv_vector_field_lic(engine, field, NULL, &streaks);           the streaks
+ *     vtv_entity_set_volume(engine, entity, speed);           (an entity with a volumeRender)
+ *     vtv_volume_render_set_detail(engine, entity, streaks);
+ *
+ * Both volumes are over the field's box and are the caller's to release. */
+typedef struct vtv_lic_desc
+{
+    uint32_t size;      /* sizeof(vtv_lic_desc) */
+    int32_t dims[3];    /* samples of the result on each axis; 0 for as many as the field has */
+    int32_t steps;      /* steps followed each way from a sample: the streaks' length; 0 for 24 */
+    float step_size;    /* a step's length, in the result's smallest sample spacing; 0 for 0.6 */
+    uint32_t seed;      /* another seed gives other streaks along the same lines */
+    float contrast;     /* standard deviations either side of the mean that fill 0 to 1; 0 for 2 */
+} vtv_lic_desc;
+
+/** The line integral convolution of a vector field, as a new volume of values 0 to 1. NULL for
+ *  the desc takes every default. It is computed here, on all cores: a second or so for a hundred
+ *  samples a side. VT_ERROR_NOT_FOUND for no such field; VT_ERROR_INVALID_ARGUMENT for a
+ *  dimension of 1, or sizes that are not finite or are negative. */
+VTV_API vt_status vtv_vector_field_lic(vt_engine* engine, vtv_vector_field field, const vtv_lic_desc* desc, vtv_volume* out);
+
+/** The speed of a vector field at each of its samples, as a new volume: quantity "speed", the
+ *  field's unit, a vector that is no number a missing sample. */
+VTV_API vt_status vtv_vector_field_speed(vt_engine* engine, vtv_vector_field field, vtv_volume* out);
+
+/** The detail volume of an entity's volumeRender: every composited sample is scaled by it, across
+ *  its own value range, as far as "volumeRender.detailStrength" (colour) and
+ *  "volumeRender.detailOpacity" say; 0 for none. It is drawn over the first volume's box. */
+VTV_API vt_status vtv_volume_render_set_detail(vt_engine* engine, vt_entity entity, vtv_volume volume);
+
 #ifdef __cplusplus
 }
 #endif

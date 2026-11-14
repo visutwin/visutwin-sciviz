@@ -191,6 +191,24 @@ int main()
         check(crowded.textures.size() == 9 && crowded.textureSlot("G2B") >= 0 && crowded.textureSlot("G2C") == -1 &&
                   !crowded.error.empty() && has(crowded.source, "#define VIZ_TEXTURE_G2C(uv) float4(0.0, 0.0, 0.0, 0.0)"),
             "a ninth texture has no lane: the shader says so and that one reads nothing");
+        auto detail = std::make_shared<VolumeDetailComponent>();
+        detail->windowMin = 2.0f;
+        detail->windowMax = 4.0f;
+        detail->colorStrength = 0.75f;
+        detail->opacityStrength = 0.25f;
+        detail->dims = {8.0f, 9.0f, 10.0f};
+        // Kept: the composed shader points at its components.
+        const List streakedList{std::make_shared<VolumeCompositeComponent>(), channels, detail,
+            std::make_shared<VolumeLitComponent>(), std::make_shared<VolumeShadingComponent>()};
+        const auto streaked = composeVolumeShader(streakedList);
+        std::vector<float> detailValues(streaked.uniformFloatCount, -1.0f);
+        streaked.writeUniforms(detailValues);
+        check(streaked.key == "composite+channels2+detail+lit+shading" && streaked.textureSlot("DETAIL") == 7 &&
+                  at(streaked.source, "// -- channels2 (420)") < at(streaked.source, "// -- detail (430)") &&
+                  at(streaked.source, "// -- detail (430)") < at(streaked.source, "// -- lit (450)") &&
+                  detailValues[16] == 2.0f && detailValues[17] == 0.5f && detailValues[18] == 0.75f && detailValues[19] == 0.25f &&
+                  detailValues[20] == 8.0f,
+            "a detail volume scales the mixed sample before it is lit, from the next free slot");
         check(composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()}).textures.empty(),
             "a shader with no such component has none");
     }
