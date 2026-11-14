@@ -166,9 +166,39 @@ int main()
             "the channels are mixed into a sample between its colour and its laying over the ray, each from its own row");
         std::vector<float> values(shader.uniformFloatCount, -1.0f);
         shader.writeUniforms(values);
-        check(shader.uniformFloatCount == 16 && values[0] == 1.0f && values[1] == 0.5f && values[2] == 5.0f && values[3] == 1.0f &&
+        check(shader.uniformFloatCount == 32 && values[0] == 1.0f && values[1] == 0.5f && values[2] == 5.0f && values[3] == 1.0f &&
                   values[4] == 4.0f && values[5] == 5.0f && values[6] == 6.0f && values[7] == 0.25f,
             "a channel's window, density and opacity rule, then its sample counts and threshold");
+
+        // Shaded: each field lit by its own gradient, and a channel's own surface in the march.
+        auto shadedChannels = std::make_shared<VolumeChannelsComponent>(2, true);
+        shadedChannels->lit = true;
+        shadedChannels->channels[1].isosurface = true;
+        shadedChannels->channels[1].isovalue = 6.0f;
+        shadedChannels->channels[1].isoColor = {0.1f, 0.2f, 0.3f, 0.4f};
+        const List shadedList{std::make_shared<VolumeCompositeComponent>(), shadedChannels, std::make_shared<VolumeShadingComponent>()};
+        const auto shaded = composeVolumeShader(shadedList);
+        const std::string& t = shaded.source;
+        std::vector<float> shadedValues(shaded.uniformFloatCount, -1.0f);
+        shaded.writeUniforms(shadedValues);
+        check(shaded.key == "composite+channels2s+shading" && has(t, "float3 vizChannelGradient2(float3 f)") &&
+                  at(t, "float3 volumeShade(") < at(t, "float3 vizChannelGradient1(float3 f)") &&
+                  at(t, "float3 vizChannelGradient2(float3 f)") < at(t, "[shader(\"vertex\")]"),
+            "shaded channels declare a gradient each, after the shared shading");
+        check(at(t, "float channelPrevious2 = 0.0;") < at(t, "for (int i = 0; i < steps; i++)") &&
+                  at(t, "// -- channels2s (250)") < at(t, "// -- channels2s (310)") &&
+                  at(t, "// -- channels2s (310)") < at(t, "// -- composite (400)") &&
+                  at(t, "// -- composite (500)") < at(t, "// -- channels2s (900)") &&
+                  at(t, "// -- channels2s (900)") < at(t, "previousValue = value;"),
+            "a channel's value is read first, its surface drawn before the sample's colour, its value kept after");
+        check(has(t, "volumeShade(colorC, vizChannelGradient1(f), viewDir)") &&
+                  has(t, "sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);"),
+            "lit, every field is shaded by its own gradient before the mixing");
+        check(shadedValues[9] == 0.0f && shadedValues[10] == 1.0f && shadedValues[16 + 8] == 6.0f && shadedValues[16 + 9] == 1.0f &&
+                  shadedValues[16 + 12] == 0.1f && shadedValues[16 + 15] == 0.4f,
+            "a channel's isovalue, whether its surface is drawn, whether the fields are lit, and its colour");
+        check(!has(s, "vizChannelGradient1") && !has(s, "channelPrevious1") && values[9] == 0.0f && values[10] == 0.0f,
+            "channels not shaded carry none of that");
 
         // More textures than there are lanes: composed, with the reason, the rest reading nothing.
         List many;
@@ -206,8 +236,8 @@ int main()
         check(streaked.key == "composite+channels2+detail+lit+shading" && streaked.textureSlot("DETAIL") == 7 &&
                   at(streaked.source, "// -- channels2 (420)") < at(streaked.source, "// -- detail (430)") &&
                   at(streaked.source, "// -- detail (430)") < at(streaked.source, "// -- lit (450)") &&
-                  detailValues[16] == 2.0f && detailValues[17] == 0.5f && detailValues[18] == 0.75f && detailValues[19] == 0.25f &&
-                  detailValues[20] == 8.0f,
+                  detailValues[32] == 2.0f && detailValues[33] == 0.5f && detailValues[34] == 0.75f && detailValues[35] == 0.25f &&
+                  detailValues[36] == 8.0f,
             "a detail volume scales the mixed sample before it is lit, from the next free slot");
         check(composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()}).textures.empty(),
             "a shader with no such component has none");

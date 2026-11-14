@@ -9,12 +9,15 @@
 //   300  isosurface   a surface crossed since the sample before is drawn at the crossing
 //   400  classify     the sample's colour and opacity from the transfer function (composite),
 //                     or the largest value so far kept (maximum)
-//   420  channels     further volumes over the same box, each through its own transfer
-//                     function, mixed into the sample
+//   250  channels     each further volume's value here
+//   310  channels     a further volume's own surface crossed since the sample before
+//   420  channels     the further volumes, each through its own transfer function (and lit by
+//                     its own gradient), mixed into the sample
 //   430  detail       the sample's colour and opacity scaled by another volume (the streaks
 //                     of a line integral convolution over a field's speed)
 //   450  lit          the sample's colour shaded by the field's gradient
 //   500  composite    the sample laid over what the ray has gathered, front to back
+//   900  channels     each further volume's value kept for the next sample's crossing
 //
 // Shading is a headlight: the light is where the eye is, so a surface facing the viewer is
 // brightest, and it needs nothing of the scene's lights. A gradient that meets missing data is
@@ -257,6 +260,12 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
     /// of what the first volume and the channels put there: their opacities add (as the
     /// extinction of two media in one place does) and its colour is theirs weighted by opacity.
     /// A channel's sample that touches missing data adds nothing. Needs VolumeCompositeComponent.
+    ///
+    /// Shaded (`shaded`, which needs VolumeShadingComponent in the shader too), every field is
+    /// lit by its own gradient before the mixing (`lit`: the first volume's colour by the first
+    /// volume's, each channel's by its own, so VolumeLitComponent is left out), and a channel can
+    /// draw an isosurface of its own inside the march, as VolumeIsosurfaceComponent does for the
+    /// first volume.
     class VolumeChannelsComponent final : public VolumeShaderComponent
     {
     public:
@@ -267,50 +276,122 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             float threshold = 0.1f;             ///< Below this across the window, transparent (the ramp).
             bool alphaFromTransfer = false;     ///< Opacity is density times the transfer function's alpha.
             std::array<float, 3> dims{2.0f, 2.0f, 2.0f};
+            bool isosurface = false;            ///< Drawn only by a shaded component.
+            float isovalue = 0.0f;              ///< A data value of the channel's volume.
+            std::array<float, 4> isoColor{1.0f, 1.0f, 1.0f, 1.0f};   ///< rgb, and the surface's opacity.
         };
         std::vector<Channel> channels;
+        /// Whether the shaded fields are lit by their gradients (a shaded component only).
+        bool lit = false;
 
-        explicit VolumeChannelsComponent(const size_t count) : channels(count) {}
+        explicit VolumeChannelsComponent(const size_t count, const bool shaded = false) : channels(count), _shaded(shaded) {}
+
+        [[nodiscard]] bool shaded() const { return _shaded; }
 
         /// The name of channel i's volume texture (from 0), and of the lookup texture: a row for
         /// each channel, the first channel's at the top (v = 0.5 / count).
         [[nodiscard]] static std::string volumeName(const size_t i) { return "CHANNEL" + std::to_string(i + 1); }
         [[nodiscard]] static std::string transferName() { return "CHANNELS_TRANSFER"; }
 
-        [[nodiscard]] std::string id() const override { return "channels" + std::to_string(channels.size()); }
+        [[nodiscard]] std::string id() const override
+        {
+            return "channels" + std::to_string(channels.size()) + (_shaded ? "s" : "");
+        }
 
         [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
         {
-            std::string code = "        {\n"
-                               "            float mixedOpacity = sampleOpacity;\n"
-                               "            float3 mixedColor = sampleColor * sampleOpacity;\n";
+            std::vector<VolumeShaderSegment> out;
+            std::string gradients, setup, values, surfaces, keep;
+            std::string mix = "        {\n";
+            if (_shaded) {
+                // The first volume's colour by the first volume's gradient, before anything is mixed in.
+                mix += "            if (volumeData.vizChannelIso1.z > 0.5 && sampleOpacity > 0.0) {\n"
+                       "                sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);\n"
+                       "            }\n";
+            }
+            mix += "            float mixedOpacity = sampleOpacity;\n"
+                   "            float3 mixedColor = sampleColor * sampleOpacity;\n";
             for (size_t i = 0; i < channels.size(); ++i) {
                 const std::string n = std::to_string(i + 1);
                 const std::string look = "volumeData.vizChannel" + n;
                 const std::string dims = "volumeData.vizChannelDims" + n;
+                const std::string iso = "volumeData.vizChannelIso" + n;
+                const std::string isoColor = "volumeData.vizChannelIsoColor" + n;
                 const std::string row = std::to_string((static_cast<double>(i) + 0.5) / static_cast<double>(channels.size()));
-                code += "            {\n"
-                        "                const float3 uvwC = (f * (" + dims + ".xyz - 1.0) + 0.5) / " + dims + ".xyz;\n"
-                        "                const float valueC = VIZ_TEXTURE_CHANNEL" + n + "(uvwC);\n"
-                        "                if (valueC > -1.0e30) {\n"
-                        "                    const float sC = saturate((valueC - " + look + ".x) * " + look + ".y);\n"
-                        "                    const bool fromTransfer = " + look + ".w > 0.5;\n"
-                        "                    const float rampC = " + look + ".z * max(sC - " + dims + ".w, 0.0) / (1.0 - " + dims + ".w);\n"
-                        "                    if (fromTransfer || rampC > 0.0) {\n"
-                        "                        const float4 mappedC = VIZ_TEXTURE_CHANNELS_TRANSFER(float2(sC, " + row + "));\n"
-                        "                        const float opacityC = fromTransfer ? " + look + ".z * mappedC.a : rampC;\n"
-                        "                        mixedColor += mappedC.rgb * opacityC;\n"
-                        "                        mixedOpacity += opacityC;\n"
-                        "                    }\n"
-                        "                }\n"
-                        "            }\n";
+                // The channel's value here, for the pieces after it.
+                values += "        const float channelValue" + n + " = VIZ_TEXTURE_CHANNEL" + n + "((f * (" + dims +
+                          ".xyz - 1.0) + 0.5) / " + dims + ".xyz);\n";
+                if (_shaded) {
+                    gradients += "// Channel " + n + "'s gradient at a place given as fractions of the box, in the entity's space;\n"
+                                 "// zero where it touches missing data.\n"
+                                 "float3 vizChannelGradient" + n + "(float3 f)\n"
+                                 "{\n"
+                                 "    const float3 dims = " + dims + ".xyz;\n"
+                                 "    const float3 h = 1.0 / dims;\n"
+                                 "    const float3 uvw = (f * (dims - 1.0) + 0.5) / dims;\n"
+                                 "    const float3 lo = float3(VIZ_TEXTURE_CHANNEL" + n + "(uvw - float3(h.x, 0.0, 0.0)), VIZ_TEXTURE_CHANNEL" + n +
+                                 "(uvw - float3(0.0, h.y, 0.0)),\n"
+                                 "        VIZ_TEXTURE_CHANNEL" + n + "(uvw - float3(0.0, 0.0, h.z)));\n"
+                                 "    const float3 hi = float3(VIZ_TEXTURE_CHANNEL" + n + "(uvw + float3(h.x, 0.0, 0.0)), VIZ_TEXTURE_CHANNEL" + n +
+                                 "(uvw + float3(0.0, h.y, 0.0)),\n"
+                                 "        VIZ_TEXTURE_CHANNEL" + n + "(uvw + float3(0.0, 0.0, h.z)));\n"
+                                 "    if (min(min(lo.x, lo.y), min(lo.z, min(hi.x, min(hi.y, hi.z)))) < -1.0e30) {\n"
+                                 "        return float3(0.0, 0.0, 0.0);\n"
+                                 "    }\n"
+                                 "    const float3 boxSize = volumeData.boxMax.xyz - volumeData.boxMin.xyz;\n"
+                                 "    return (hi - lo) / (2.0 * h) * (dims - 1.0) / (dims * boxSize);\n"
+                                 "}\n";
+                    setup += "    float channelPrevious" + n + " = 0.0;\n"
+                             "    bool channelHadPrevious" + n + " = false;\n";
+                    // A surface crossed since the sample before, as the first volume's is drawn.
+                    // The march's own havePrevious is false after a gap in the first volume,
+                    // where this channel's sample before is not the one a step back.
+                    surfaces += "        if (" + iso + ".y > 0.5 && havePrevious && channelHadPrevious" + n + " && channelValue" + n +
+                                " > -1.0e30 &&\n"
+                                "            (channelPrevious" + n + " < " + iso + ".x) != (channelValue" + n + " < " + iso + ".x)) {\n"
+                                "            const float along = (" + iso + ".x - channelPrevious" + n + ") / (channelValue" + n +
+                                " - channelPrevious" + n + ");\n"
+                                "            const float3 fCross = (origin + dir * (t - (1.0 - along) * stepLength) - volumeData.boxMin.xyz) / boxSize;\n"
+                                "            const float alpha = saturate(" + isoColor + ".a);\n"
+                                "            color += transmittance * alpha * volumeShade(" + isoColor + ".rgb, vizChannelGradient" + n +
+                                "(fCross), viewDir);\n"
+                                "            transmittance *= 1.0 - alpha;\n"
+                                "        }\n";
+                    keep += "        channelPrevious" + n + " = channelValue" + n + ";\n"
+                            "        channelHadPrevious" + n + " = channelValue" + n + " > -1.0e30;\n";
+                }
+                mix += "            if (channelValue" + n + " > -1.0e30) {\n"
+                       "                const float sC = saturate((channelValue" + n + " - " + look + ".x) * " + look + ".y);\n"
+                       "                const bool fromTransfer = " + look + ".w > 0.5;\n"
+                       "                const float rampC = " + look + ".z * max(sC - " + dims + ".w, 0.0) / (1.0 - " + dims + ".w);\n"
+                       "                if (fromTransfer || rampC > 0.0) {\n"
+                       "                    const float4 mappedC = VIZ_TEXTURE_CHANNELS_TRANSFER(float2(sC, " + row + "));\n"
+                       "                    const float opacityC = fromTransfer ? " + look + ".z * mappedC.a : rampC;\n";
+                if (_shaded) {
+                    mix += "                    float3 colorC = mappedC.rgb;\n"
+                           "                    if (volumeData.vizChannelIso1.z > 0.5 && opacityC > 0.0) {\n"
+                           "                        colorC = volumeShade(colorC, vizChannelGradient" + n + "(f), viewDir);\n"
+                           "                    }\n"
+                           "                    mixedColor += colorC * opacityC;\n";
+                } else {
+                    mix += "                    mixedColor += mappedC.rgb * opacityC;\n";
+                }
+                mix += "                    mixedOpacity += opacityC;\n"
+                       "                }\n"
+                       "            }\n";
             }
-            code += "            if (mixedOpacity > 0.0) {\n"
-                    "                sampleColor = mixedColor / mixedOpacity;\n"
-                    "                sampleOpacity = mixedOpacity;\n"
-                    "            }\n"
-                    "        }\n";
-            return {{VolumeShaderSlot::Sample, 420, std::move(code)}};
+            mix += "            if (mixedOpacity > 0.0) {\n"
+                   "                sampleColor = mixedColor / mixedOpacity;\n"
+                   "                sampleOpacity = mixedOpacity;\n"
+                   "            }\n"
+                   "        }\n";
+            if (!gradients.empty()) out.push_back({VolumeShaderSlot::Declarations, 600, std::move(gradients)});
+            if (!setup.empty()) out.push_back({VolumeShaderSlot::Setup, 500, std::move(setup)});
+            out.push_back({VolumeShaderSlot::Sample, 250, std::move(values)});
+            if (!surfaces.empty()) out.push_back({VolumeShaderSlot::Sample, 310, std::move(surfaces)});
+            out.push_back({VolumeShaderSlot::Sample, 420, std::move(mix)});
+            if (!keep.empty()) out.push_back({VolumeShaderSlot::Sample, 900, std::move(keep)});
+            return out;
         }
 
         [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
@@ -326,22 +407,27 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
         }
 
         /// For each channel: vizChannelN (window min, 1 / window width, density, 1 when opacity
-        /// is the transfer function's alpha) and vizChannelDimsN (samples on each axis, threshold).
+        /// is the transfer function's alpha), vizChannelDimsN (samples on each axis, threshold),
+        /// vizChannelIsoN (isovalue, 1 when its isosurface is drawn, 1 when the fields are lit)
+        /// and vizChannelIsoColorN.
         [[nodiscard]] std::vector<std::string> uniforms() const override
         {
             std::vector<std::string> names;
             for (size_t i = 0; i < channels.size(); ++i) {
-                names.push_back("vizChannel" + std::to_string(i + 1));
-                names.push_back("vizChannelDims" + std::to_string(i + 1));
+                const std::string n = std::to_string(i + 1);
+                names.push_back("vizChannel" + n);
+                names.push_back("vizChannelDims" + n);
+                names.push_back("vizChannelIso" + n);
+                names.push_back("vizChannelIsoColor" + n);
             }
             return names;
         }
 
         void writeUniforms(const std::span<float> out) const override
         {
-            for (size_t i = 0; i < channels.size() && (i + 1) * 8 <= out.size(); ++i) {
+            for (size_t i = 0; i < channels.size() && (i + 1) * 16 <= out.size(); ++i) {
                 const Channel& c = channels[i];
-                float* o = out.data() + i * 8;
+                float* o = out.data() + i * 16;
                 o[0] = c.windowMin;
                 o[1] = 1.0f / std::max(c.windowMax - c.windowMin, 1.0e-20f);
                 o[2] = c.density;
@@ -350,7 +436,15 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
                 o[5] = c.dims[1];
                 o[6] = c.dims[2];
                 o[7] = std::min(c.threshold, 0.999f);
+                o[8] = c.isovalue;
+                o[9] = _shaded && c.isosurface ? 1.0f : 0.0f;
+                o[10] = _shaded && lit ? 1.0f : 0.0f;
+                o[11] = 0.0f;
+                for (size_t k = 0; k < 4; ++k) o[12 + k] = c.isoColor[k];
             }
         }
+
+    private:
+        bool _shaded = false;
     };
 }

@@ -24,7 +24,8 @@
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
 //   F  focus    R  reset camera    ESC  quit
 //   1 2 3  cloud, precipitation, upward wind on / off
-//   G  the legend explains the next field       L  lighting on / off
+//   G  the legend explains the next field       L  lighting on / off (each field by its own gradient)
+//   I  the upward wind as a surface (its own isosurface) / as haze
 //   -  =  thinner / denser                       B  axes on / off
 //
 
@@ -172,6 +173,7 @@ int main()
     // far wider than the storm is tall, and most of it holds nothing.
     float thickness = 120.0f;
     bool shown[kFields] = {true, true, true};
+    bool windSurface = false;       // the upward wind drawn as an isosurface of its own
     render->setVolume(fields[0]);
     render->setTransferStops(stopsOf(0));
     render->setOpacityFrom(vis::VolumeRender::OpacityFrom::TransferFunction);
@@ -189,6 +191,14 @@ int main()
             look.enabled = shown[f];
             look.opacityFrom = vis::VolumeRender::OpacityFrom::TransferFunction;
             look.density = thickness / across;
+            if (f == 2) {
+                // The wind as a surface where it is half its strongest, in place of its haze.
+                const auto [low, high] = fields[2]->valueRange();
+                look.isosurface = windSurface;
+                look.isovalue = low + 0.5f * (high - low);
+                look.isoColor = {1.0f, 0.62f, 0.15f, 1.0f};
+                look.density = windSurface ? 0.0f : look.density;
+            }
             render->setChannelLook(f, look);
         }
     };
@@ -227,7 +237,7 @@ int main()
     // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("Storm: 1 2 3 cloud / precipitation / upward wind, G legend's field, L lighting, - = density, B axes");
+    spdlog::info("Storm: 1 2 3 cloud / precipitation / upward wind, G legend's field, L lighting, I wind as a surface, - = density, B axes");
 
     std::string caption;
     int channels = -1;
@@ -253,7 +263,12 @@ int main()
                 return true;
             case SDLK_L:
                 render->setLighting(!render->lighting());
-                spdlog::info("Lighting (by the cloud's gradient): {}", render->lighting() ? "on" : "off");
+                spdlog::info("Lighting (each field by its own gradient): {}", render->lighting() ? "on" : "off");
+                return true;
+            case SDLK_I:
+                windSurface = !windSurface;
+                applyLooks();
+                spdlog::info("Upward wind: {}", windSurface ? "a surface at half its strongest" : "haze");
                 return true;
             case SDLK_MINUS:
             case SDLK_EQUALS:

@@ -1091,6 +1091,9 @@ vt_status vtv_volume_render_get_channel_look(vt_engine* engine, const vt_entity 
         out->auto_window = look.autoWindow ? 1 : 0;
         out->window_min = look.windowMin;
         out->window_max = look.windowMax;
+        out->isosurface = look.isosurface ? 1 : 0;
+        out->isovalue = look.isovalue;
+        out->iso_color = vt_color{look.isoColor[0], look.isoColor[1], look.isoColor[2], look.isoColor[3]};
         return VT_OK;
     });
 }
@@ -1111,8 +1114,10 @@ vt_status vtv_volume_render_set_channel_look(vt_engine* engine, const vt_entity 
             return status;
         }
         if (!std::isfinite(look->density) || !std::isfinite(look->threshold) || !std::isfinite(look->window_min) ||
-            !std::isfinite(look->window_max)) {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "a channel's density, threshold and window must be finite numbers");
+            !std::isfinite(look->window_max) || !std::isfinite(look->isovalue) || !std::isfinite(look->iso_color.r) ||
+            !std::isfinite(look->iso_color.g) || !std::isfinite(look->iso_color.b) || !std::isfinite(look->iso_color.a)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT,
+                "a channel's density, threshold, window, isovalue and isosurface colour must be finite numbers");
         }
         if (look->opacity_from != 0 && look->opacity_from != 1) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "unknown opacity_from " + std::to_string(look->opacity_from));
@@ -1134,6 +1139,9 @@ vt_status vtv_volume_render_set_channel_look(vt_engine* engine, const vt_entity 
         next.autoWindow = look->auto_window != 0;
         next.windowMin = look->window_min;
         next.windowMax = look->window_max;
+        next.isosurface = look->isosurface != 0;
+        next.isovalue = look->isovalue;
+        next.isoColor = {look->iso_color.r, look->iso_color.g, look->iso_color.b, look->iso_color.a};
         render->setChannelLook(channel, next);
         return VT_OK;
     });

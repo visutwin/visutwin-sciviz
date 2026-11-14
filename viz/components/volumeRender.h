@@ -35,9 +35,9 @@
 // Further volumes can be mixed into the same march (channels): up to kMaxChannels more fields over
 // the volume's box (the cloud, the rain and the wind of one storm), each with samples of its own
 // count, a transfer function, window and opacity of its own. Where several put something, their
-// opacities add and the colour is theirs weighted by opacity. The first volume stays what the
-// lighting's gradient, the isosurface and the missing mask are taken from; the maximum mode
-// draws it alone.
+// opacities add and the colour is theirs weighted by opacity. Lit, each field is shaded by its own
+// gradient before the mixing, and each channel can draw an isosurface of its own in the march.
+// The first volume stays what the missing mask is taken from; the maximum mode draws it alone.
 //
 // A detail volume (setDetailVolume) scales every composited sample: a second volume over the same
 // box whose value brightens or darkens the colour and thins the opacity. Given a line integral
@@ -179,6 +179,12 @@ namespace vis
             float threshold = 0.1f;
             bool autoWindow = true;             ///< The window follows the channel volume's range.
             float windowMin = 0.0f, windowMax = 1.0f;
+            /// An isosurface of the channel's own, drawn inside the march where its volume
+            /// crosses `isovalue` (a data value of that volume), in isoColor (its alpha the
+            /// surface's opacity), shaded by the channel's gradient.
+            bool isosurface = false;
+            float isovalue = 0.0f;
+            std::array<float, 4> isoColor{1.0f, 1.0f, 1.0f, 1.0f};
         };
 
         /// A further volume mixed into the march, over the first volume's box whatever its own
@@ -291,6 +297,9 @@ namespace vis
         };
         /// The channels drawn now, by their index in _channels.
         [[nodiscard]] std::vector<int> drawnChannels() const;
+        /// Whether the channels' part of the shader shades: the fields are lit, or a drawn
+        /// channel has an isosurface.
+        [[nodiscard]] bool channelsShaded() const;
         visutwin::canvas::Entity* findCamera() const;
 
         std::shared_ptr<const Volume3D> _volume;

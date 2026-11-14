@@ -376,9 +376,10 @@ VTV_API vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, vt_
 /* A volumeRender can mix further volumes into its march: channels 1 to VTV_MAX_CHANNELS, each a
  * volume over the first volume's box (whatever its own box says, and with any sample count),
  * drawn through a transfer function, window and opacity of its own. Where several volumes put
- * something, their opacities add and the colour is theirs weighted by opacity. Lighting, the
- * isosurface and missing samples stay the first volume's; "volumeRender.mode" maximum draws it
- * alone. "volumeRender.channelCount" says how many are mixed in now, and a legend explains one
+ * something, their opacities add and the colour is theirs weighted by opacity. With
+ * "volumeRender.lighting" each is shaded by its own gradient, and each channel can draw an
+ * isosurface of its own (its look). Missing samples stay the first volume's;
+ * "volumeRender.mode" maximum draws it alone. "volumeRender.channelCount" says how many are mixed in now, and a legend explains one
  * with "colorLegend.channel". */
 #define VTV_MAX_CHANNELS 3
 
@@ -400,6 +401,9 @@ typedef struct vtv_channel_look
     int32_t auto_window;            /* the window is the channel volume's range; 0: window_min to window_max */
     float window_min;
     float window_max;
+    int32_t isosurface;             /* an isosurface of the channel's own, drawn inside the march */
+    float isovalue;                 /* where: a data value of the channel's volume */
+    vt_color iso_color;             /* its colour; a: its opacity */
 } vtv_channel_look;
 
 /** A channel's look now (set `size` first). The preset's name stays valid for the process's life. */

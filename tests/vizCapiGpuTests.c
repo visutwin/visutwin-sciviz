@@ -383,6 +383,64 @@ static void channels(void)
     bl = pixel(image, 0.42, 0.60);
     check(bl[1] > 100 && bl[0] < 40 && bl[2] < 40, "and nothing is left to see");
 
+    /* A channel's own isosurface: a volume rising from its back to its front crosses 0.5 on the
+     * plane z = 0, facing the camera, drawn in yellow; its transfer function shows nothing. */
+    {
+        const vtv_color_stop nothing[2] = {{0.0f, {1, 1, 1, 0}}, {1.0f, {1, 1, 1, 0}}};
+        vtv_volume rising = 0;
+        const uint8_t* mid;
+        vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = DIM;
+        vdesc.count = (size_t)DIM * DIM * DIM;
+        vdesc.data = data;
+        for (z = 0; z < DIM; ++z) {
+            for (y = 0; y < DIM; ++y) {
+                for (x = 0; x < DIM; ++x) {
+                    data[((size_t)z * DIM + y) * DIM + x] = (float)z / (float)(DIM - 1);
+                }
+            }
+        }
+        look.enabled = 1;
+        look.isosurface = 1;
+        look.isovalue = 0.5f;
+        look.iso_color = (vt_color){1, 1, 0, 1};
+        check(vtv_volume_create(engine, &vdesc, &rising) == VT_OK && vtv_volume_render_set_channel(engine, cloud, 2, rising) == VT_OK &&
+            vtv_volume_render_set_channel_look(engine, cloud, 2, &look) == VT_OK &&
+            vtv_volume_render_set_channel_transfer_function(engine, cloud, 2, nothing, 2, VTV_STOPS_WINDOW) == VT_OK,
+            "channel 2: a volume rising toward the camera, its own isosurface at 0.5 in yellow");
+        for (i = 0; i < 4; ++i) {
+            vt_frame(engine, 1.0f / 60.0f, &quit);
+        }
+        vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+        mid = pixel(image, 0.5, 0.5);
+        printf("  middle (%d %d %d)\n", mid[0], mid[1], mid[2]);
+        check(mid[0] > 200 && mid[1] > 200 && mid[2] < mid[0] - 60,
+            "the channel's surface is drawn: yellow, with the highlight of a surface facing the eye");
+
+        look.isosurface = 0;
+        check(vtv_volume_render_set_channel_look(engine, cloud, 2, &look) == VT_OK, "its isosurface off");
+        for (i = 0; i < 4; ++i) {
+            vt_frame(engine, 1.0f / 60.0f, &quit);
+        }
+        vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+        mid = pixel(image, 0.5, 0.5);
+        check(mid[1] > 100 && mid[0] < 40 && mid[2] < 40, "and the surface is gone");
+
+        /* Lit: channel 1's red half is uniform inside, so it has no gradient and stays as it is. */
+        look.enabled = 1;
+        check(vtv_volume_render_set_channel_look(engine, cloud, 1, &look) == VT_OK &&
+            vtv_volume_render_set_channel_transfer_function(engine, cloud, 1, redStops, 2, VTV_STOPS_WINDOW) == VT_OK &&
+            vt_set_bool(engine, cloud, property("volumeRender.lighting"), 1) == VT_OK, "channel 1 back, and lighting on");
+        for (i = 0; i < 4; ++i) {
+            vt_frame(engine, 1.0f / 60.0f, &quit);
+        }
+        vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+        tl = pixel(image, 0.42, 0.40);
+        tr = pixel(image, 0.58, 0.40);
+        printf("  top left (%d %d %d), top right (%d %d %d)\n", tl[0], tl[1], tl[2], tr[0], tr[1], tr[2]);
+        check(tl[0] > 150 && tl[1] < 60 && tl[2] < 60 && tr[1] > 100 && tr[0] < 40,
+            "each field lit by its own gradient: the red half still red, the rest still clear");
+    }
+
     vt_engine_destroy(engine);
     free(data);
     free(image);

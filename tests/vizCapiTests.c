@@ -450,6 +450,9 @@ int main(void)
         check(vtv_volume_render_get_channel_look(engine, storm, 2, &look) == VT_OK && look.enabled == 1 &&
             look.transfer_function != NULL && look.auto_window == 1 && look.density == 4.0f, "its look as it starts");
         look.transfer_function = "plasma";
+        look.isosurface = 1;
+        look.isovalue = 0.75f;
+        look.iso_color = (vt_color){0.1f, 0.2f, 0.3f, 2.0f};
         look.opacity_from = 1;
         look.density = 9.0f;
         look.auto_window = 0;
@@ -457,7 +460,9 @@ int main(void)
         look.window_max = 250000.0f;
         check(vtv_volume_render_set_channel_look(engine, storm, 2, &look) == VT_OK &&
             vtv_volume_render_get_channel_look(engine, storm, 2, &look) == VT_OK && strcmp(look.transfer_function, "plasma") == 0 &&
-            look.opacity_from == 1 && look.density == 9.0f && look.window_max == 250000.0f, "a look set is the look read");
+            look.opacity_from == 1 && look.density == 9.0f && look.window_max == 250000.0f && look.isosurface == 1 &&
+            look.isovalue == 0.75f && look.iso_color.g == 0.2f && look.iso_color.a == 1.0f,
+            "a look set is the look read (its isosurface's opacity kept to 0 to 1)");
         check(vt_entity_create(engine, 0, "Key", &key) == VT_OK && vt_component_add(engine, key, "colorLegend") == VT_OK &&
             vt_set_entity(engine, key, property("colorLegend.source"), storm) == VT_OK &&
             vt_set_int(engine, key, property("colorLegend.channel"), 2) == VT_OK && vt_update(engine, dt) == VT_OK &&

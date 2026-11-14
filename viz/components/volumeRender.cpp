@@ -209,6 +209,7 @@ namespace vis
         next.transferFunction = std::clamp(look.transferFunction, 0, presetCount - 1);
         next.density = std::max(look.density, 0.0f);
         next.threshold = std::clamp(look.threshold, 0.0f, 0.999f);
+        next.isoColor[3] = std::clamp(look.isoColor[3], 0.0f, 1.0f);
         if (next.transferFunction != c.look.transferFunction) {
             c.stops.clear();   // a preset chosen: the stops given by hand go
             ++_channelsTransferVersion;
@@ -257,6 +258,16 @@ namespace vis
         return _mode == Mode::Composite && _detailVolume && _detailVolume->valid();
     }
 
+    bool VolumeRender::channelsShaded() const
+    {
+        const std::vector<int> drawn = drawnChannels();
+        if (drawn.empty()) {
+            return false;
+        }
+        return _lighting || std::any_of(drawn.begin(), drawn.end(),
+            [this](const int index) { return _channels[static_cast<size_t>(index)].look.isosurface; });
+    }
+
     int VolumeRender::channelCount() const { return static_cast<int>(drawnChannels().size()); }
 
     ColorScale VolumeRender::channelColorScale(const int channel) const
@@ -301,10 +312,13 @@ namespace vis
             return "maximum";   // the largest value alone: nothing to light, no surface in it
         }
         std::string key = _isosurface ? "isosurface+composite" : "composite";
-        if (const int channels = channelCount(); channels > 0) key += "+channels" + std::to_string(channels);
+        const int channels = channelCount();
+        const bool shaded = channelsShaded();
+        if (channels > 0) key += "+channels" + std::to_string(channels) + (shaded ? "s" : "");
         if (hasDetail()) key += "+detail";
-        if (_lighting) key += "+lit";
-        if (_lighting || _isosurface) key += "+shading";
+        // With channels, each field is lit by its own gradient where they are mixed.
+        if (_lighting && channels == 0) key += "+lit";
+        if (_lighting || _isosurface || shaded) key += "+shading";
         return key;
     }
 
@@ -437,13 +451,16 @@ namespace vis
         } else {
             if (_isosurface) components.push_back(_isoComponent);
             components.push_back(std::make_shared<VolumeCompositeComponent>());
-            if (const int channels = channelCount(); channels > 0) {
-                _channelsComponent = std::make_shared<VolumeChannelsComponent>(static_cast<size_t>(channels));
+            const int channels = channelCount();
+            const bool shaded = channelsShaded();
+            if (channels > 0) {
+                _channelsComponent = std::make_shared<VolumeChannelsComponent>(static_cast<size_t>(channels), shaded);
                 components.push_back(_channelsComponent);
             }
             if (hasDetail()) components.push_back(_detailComponent);
-            if (_lighting) components.push_back(std::make_shared<VolumeLitComponent>());
-            if (_lighting || _isosurface) components.push_back(_shadingComponent);
+            // With channels, each field is lit by its own gradient where they are mixed.
+            if (_lighting && channels == 0) components.push_back(std::make_shared<VolumeLitComponent>());
+            if (_lighting || _isosurface || shaded) components.push_back(_shadingComponent);
         }
         _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
         _components = std::move(components);   // the composed shader points at them
@@ -728,6 +745,7 @@ namespace vis
             }
         }
         if (_channelsComponent) {
+            _channelsComponent->lit = _lighting;
             const std::vector<int> drawn = drawnChannels();
             for (size_t j = 0; j < drawn.size() && j < _channelsComponent->channels.size(); ++j) {
                 const Channel& c = _channels[static_cast<size_t>(drawn[j])];
@@ -737,6 +755,9 @@ namespace vis
                 out.density = c.look.density;
                 out.threshold = c.look.threshold;
                 out.alphaFromTransfer = c.look.opacityFrom == OpacityFrom::TransferFunction;
+                out.isosurface = c.look.isosurface;
+                out.isovalue = c.look.isovalue;
+                out.isoColor = c.look.isoColor;
                 for (size_t a = 0; a < 3; ++a) {
                     out.dims[a] = static_cast<float>(std::max(c.volume->dims[a], 2));
                 }
