@@ -107,12 +107,22 @@ namespace vis
             domain = &volume->domain;
             names = volume->axisNames;
             units = volume->axisUnits;
-        } else if (const auto* lines = scriptOf<Streamlines>(*source); lines && lines->fieldBox()) {
-            domain = lines->fieldBox();
-        } else if (const auto* paths = scriptOf<Pathlines>(*source); paths && paths->fieldBox()) {
-            domain = paths->fieldBox();
-        } else if (const auto* sheet = scriptOf<StreamSurfaceComponent>(*source); sheet && sheet->field()) {
-            domain = &sheet->field()->domain;
+        } else {
+            const VectorField3D* field = nullptr;
+            if (const auto* lines = scriptOf<Streamlines>(*source); lines && lines->fieldBox()) {
+                domain = lines->fieldBox();
+                field = lines->fieldTraced();
+            } else if (const auto* paths = scriptOf<Pathlines>(*source); paths && paths->fieldBox()) {
+                domain = paths->fieldBox();
+                field = paths->fieldTraced();
+            } else if (const auto* sheet = scriptOf<StreamSurfaceComponent>(*source); sheet && sheet->field()) {
+                domain = &sheet->field()->domain;
+                field = sheet->field().get();
+            }
+            if (field) {
+                names = field->axisNames;
+                units = field->axisUnits;
+            }
         }
         if (!domain) {
             return false;

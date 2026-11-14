@@ -7,8 +7,8 @@
 // is, in the data's own coordinates. Point it at an entity with a volumeRender, isosurface,
 // streamlines, pathlines or streamSurface (`source`) and it draws one edge of that data's box
 // for each of x, y and z, ticked at round numbers and titled with the axis's name and unit
-// ("x (Angstrom)"), which a volume carries (Volume3D::axisNames, axisUnits); an axis with no name
-// is titled x, y or z. The box's other edges can be drawn with it (`showBox`).
+// ("x (Angstrom)"), which a volume or a vector field carries (axisNames, axisUnits); an axis with
+// no name is titled x, y or z. The box's other edges can be drawn with it (`showBox`).
 //
 // The axes follow the source: its entity's place and turn, and a new volume or box. By default
 // they also follow the view (`placement` outside): each axis is drawn on the edge of the box's

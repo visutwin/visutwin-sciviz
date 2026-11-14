@@ -34,6 +34,7 @@ namespace vis
         /// place must be followed by VectorField3D::touch() for the lines to follow.
         void setField(std::shared_ptr<const VectorField3D> field) { _field = std::move(field); }
         [[nodiscard]] const std::shared_ptr<const VectorField3D>& field() const { return _field; }
+        [[nodiscard]] const VectorField3D* fieldTraced() const override { return _field.get(); }
 
         /// The length of one step, as a fraction of the field's longest side.
         [[nodiscard]] float stepSize() const { return _stepSize; }

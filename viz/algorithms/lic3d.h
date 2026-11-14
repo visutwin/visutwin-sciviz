@@ -196,6 +196,8 @@ namespace vis
                 }
             }
             out->quantity = "line integral convolution";
+            out->axisNames = field.axisNames;
+            out->axisUnits = field.axisUnits;
             out->touch();
             return out;
         }
@@ -223,6 +225,8 @@ namespace vis
             }
             out->quantity = "speed";
             out->unit = field.unit;
+            out->axisNames = field.axisNames;
+            out->axisUnits = field.axisUnits;
             out->touch();
             return out;
         }

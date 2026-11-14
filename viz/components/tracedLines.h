@@ -49,6 +49,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
+    struct VectorField3D;
     struct Volume3D;
 
     class TracedLines : public visutwin::canvas::Script
@@ -204,6 +205,9 @@ namespace vis
         /// The box of the field the lines are traced through, in the field's coordinates; null
         /// when there is no field.
         [[nodiscard]] const Domain3D* fieldBox() const { return fieldDomain(); }
+        /// The field the lines are traced through (a time series' first), for what it says of
+        /// itself: its axes' names and units. Null when there is none.
+        [[nodiscard]] virtual const VectorField3D* fieldTraced() const { return nullptr; }
 
     protected:
         /// The box of the field the lines are traced through, or null when there is none.

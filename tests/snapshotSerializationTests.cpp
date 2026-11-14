@@ -95,6 +95,8 @@ int main()
         field->resize({2, 2, 2});
         field->quantity = "velocity";
         field->unit = "m/s";
+        field->axisNames = {"east", "north", ""};
+        field->axisUnits = {"km", "km", "hPa"};
         snap.fields["u"] = field;
         auto unit = std::make_shared<VectorField3D>();
         unit->domain = field->domain;
@@ -112,6 +114,8 @@ int main()
             check(back->volumes.at("t")->axisNames == vol->axisNames && back->volumes.at("t")->axisUnits == vol->axisUnits &&
                     back->volumes.at("bare")->axisNames[0].empty(), "and its axes' names and units");
             check(back->fields.at("u")->quantity == "velocity" && back->fields.at("u")->unit == "m/s", "and a vector field's");
+            check(back->fields.at("u")->axisNames == field->axisNames && back->fields.at("u")->axisUnits == field->axisUnits &&
+                    back->fields.at("onlyUnit")->axisUnits[0].empty(), "and a vector field's axes");
             check(back->fields.at("onlyUnit")->quantity.empty() && back->fields.at("onlyUnit")->unit == "m/s",
                 "a unit alone arrives alone");
             check(back->volumes.at("bare")->quantity.empty() && back->volumes.at("bare")->unit.empty() &&

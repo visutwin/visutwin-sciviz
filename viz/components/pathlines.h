@@ -56,6 +56,8 @@ namespace vis
         [[nodiscard]] float timeMin() const { return _times.empty() ? 0.0f : _times.front(); }
         [[nodiscard]] float timeMax() const { return _times.empty() ? 0.0f : _times.back(); }
 
+        [[nodiscard]] const VectorField3D* fieldTraced() const override { return _fields.empty() ? nullptr : _fields.front().get(); }
+
     protected:
         [[nodiscard]] const Domain3D* fieldDomain() const override;
         [[nodiscard]] bool fieldChanged() override;

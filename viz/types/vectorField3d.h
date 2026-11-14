@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -37,6 +38,10 @@ namespace vis
         /// empty. Carried, never interpreted (see Volume3D::quantity).
         std::string quantity;
         std::string unit;
+        /// What the box's three axes are called and the unit of distance along each; any may be
+        /// empty (see Volume3D::axisNames).
+        std::array<std::string, 3> axisNames;
+        std::array<std::string, 3> axisUnits;
         /// Identifies the contents for caches (traced lines, a GPU texture). touch() stamps a value
         /// no field in the process has had, so a cache keyed on it never mistakes one field for
         /// another; 0 means "never stamped". Call touch() after changing dims, domain or values.

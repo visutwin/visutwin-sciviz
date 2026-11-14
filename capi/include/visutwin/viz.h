@@ -250,21 +250,24 @@ VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entit
  *     vt_set_string(engine, axes, fontFile, "fonts/roboto-regular.json");
  *
  * The ticks are in the data's own coordinates. An axis is titled with its name and unit, which a
- * volume carries (vtv_volume_set_axis; a .dat header's AxisNames and AxisUnits), else x, y or z.
- * The labels need the font file and a camera to be placed for (the first enabled one, or the
- * property camera); without them the lines are drawn alone. */
+ * volume or a vector field carries (vtv_data_set_axis; a .dat header's AxisNames and AxisUnits),
+ * else x, y or z. The labels need the font file and a camera to be placed for (the first enabled
+ * one, or the property camera); without them the lines are drawn alone. */
 
-/** Names an axis of a volume's box (0, 1, 2 for x, y, z) and the unit of distance along it (both
- *  copied). NULL leaves that one as it is; "" clears it. */
-VTV_API vt_status vtv_volume_set_axis(vt_engine* engine, vtv_volume volume, int axis, const char* name, const char* unit);
+/** Names an axis of a volume's or a vector field's box (0, 1, 2 for x, y, z) and the unit of
+ *  distance along it (both copied). NULL leaves that one as it is; "" clears it. They stay with
+ *  the data when its samples are replaced, and a field's go to the volumes made from it
+ *  (vtv_vector_field_speed, vtv_vector_field_lic). */
+VTV_API vt_status vtv_data_set_axis(vt_engine* engine, uint64_t data, int axis, const char* name, const char* unit);
 
-/** The name of an axis of a volume's box, as vtv_data_get_quantity writes a string. */
-VTV_API vt_status vtv_volume_get_axis_name(vt_engine* engine, vtv_volume volume, int axis, char* buffer, size_t capacity,
-                                           size_t* length);
+/** The name of an axis of a volume's or a vector field's box, as vtv_data_get_quantity writes a
+ *  string. */
+VTV_API vt_status vtv_data_get_axis_name(vt_engine* engine, uint64_t data, int axis, char* buffer, size_t capacity,
+                                         size_t* length);
 
-/** The unit along an axis of a volume's box. */
-VTV_API vt_status vtv_volume_get_axis_unit(vt_engine* engine, vtv_volume volume, int axis, char* buffer, size_t capacity,
-                                           size_t* length);
+/** The unit along an axis of a volume's or a vector field's box. */
+VTV_API vt_status vtv_data_get_axis_unit(vt_engine* engine, uint64_t data, int axis, char* buffer, size_t capacity,
+                                         size_t* length);
 
 /* ---- Selections (0.6) ------------------------------------------------------------------------ */
 

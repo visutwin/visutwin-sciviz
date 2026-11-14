@@ -502,13 +502,13 @@ int main(void)
         ddesc = volumeDesc(data);
         check(vt_type_find("volumeAxes", &axesType) == VT_OK, "canvas's schema lists volumeAxes");
         check(vtv_volume_create(engine, &ddesc, &density) == VT_OK &&
-            vtv_volume_set_axis(engine, density, 0, "x", "Angstrom") == VT_OK &&
-            vtv_volume_set_axis(engine, density, 2, NULL, "nm") == VT_OK &&
-            vtv_volume_get_axis_unit(engine, density, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "Angstrom") == 0 &&
-            vtv_volume_get_axis_name(engine, density, 2, text, sizeof(text), &length) == VT_OK && length == 0,
+            vtv_data_set_axis(engine, density, 0, "x", "Angstrom") == VT_OK &&
+            vtv_data_set_axis(engine, density, 2, NULL, "nm") == VT_OK &&
+            vtv_data_get_axis_unit(engine, density, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "Angstrom") == 0 &&
+            vtv_data_get_axis_name(engine, density, 2, text, sizeof(text), &length) == VT_OK && length == 0,
             "a volume's axes are named and given units, each alone or both");
-        check(vtv_volume_set_axis(engine, density, 3, "w", "") == VT_ERROR_INVALID_ARGUMENT &&
-            vtv_volume_set_axis(engine, 987654321u, 0, "x", "") == VT_ERROR_NOT_FOUND, "a fourth axis, or no such volume, is refused");
+        check(vtv_data_set_axis(engine, density, 3, "w", "") == VT_ERROR_INVALID_ARGUMENT &&
+            vtv_data_set_axis(engine, 987654321u, 0, "x", "") == VT_ERROR_NOT_FOUND, "a fourth axis, or no such volume, is refused");
         check(vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK && vt_component_add(engine, cloud, "volumeRender") == VT_OK &&
             vtv_entity_set_volume(engine, cloud, density) == VT_OK &&
             vt_entity_create(engine, 0, "Axes", &frame) == VT_OK && vt_component_add(engine, frame, "volumeAxes") == VT_OK &&
@@ -778,6 +778,25 @@ int main(void)
                 vtv_data_get_quantity(engine, speed, text, sizeof(text), &length) == VT_OK && strcmp(text, "speed") == 0 &&
                 vtv_volume_get_info(engine, speed, &info) == VT_OK && info.dims[1] == N && info.value_min >= 0.0f &&
                 info.value_max > info.value_min, "and its speed, named so");
+            check(vtv_data_set_axis(engine, swirl, 0, "east", "km") == VT_OK && vtv_data_set_axis(engine, swirl, 2, "", "hPa") == VT_OK &&
+                vtv_data_get_axis_name(engine, swirl, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "east") == 0 &&
+                vtv_data_get_axis_unit(engine, swirl, 2, text, sizeof(text), &length) == VT_OK && strcmp(text, "hPa") == 0 &&
+                vtv_data_set_axis(engine, swirl, 3, "w", "") == VT_ERROR_INVALID_ARGUMENT,
+                "a vector field's axes are named and given units as a volume's are");
+            {
+                vt_entity frame = 0, traced = 0;
+                check(vt_entity_create(engine, 0, "Traced", &traced) == VT_OK &&
+                    vt_component_add(engine, traced, "streamlines") == VT_OK &&
+                    vtv_streamlines_set_field(engine, traced, swirl) == VT_OK &&
+                    vt_entity_create(engine, 0, "Axes", &frame) == VT_OK && vt_component_add(engine, frame, "volumeAxes") == VT_OK &&
+                    vt_set_entity(engine, frame, property("volumeAxes.source"), traced) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_get_string(engine, frame, property("volumeAxes.captionX"), text, sizeof(text), &length) == VT_OK &&
+                    strcmp(text, "east (km)") == 0 &&
+                    vt_get_string(engine, frame, property("volumeAxes.captionZ"), text, sizeof(text), &length) == VT_OK &&
+                    strcmp(text, "z (hPa)") == 0, "axes on the streamlines are titled with the field's");
+                vt_entity_destroy(engine, frame);
+                vt_entity_destroy(engine, traced);
+            }
             lic.dims[0] = 20;
             lic.dims[1] = 16;
             lic.dims[2] = 12;
@@ -785,6 +804,9 @@ int main(void)
             lic.seed = 3;
             check(vtv_vector_field_lic(engine, swirl, &lic, &fine) == VT_OK && vtv_volume_get_info(engine, fine, &info) == VT_OK &&
                 info.dims[0] == 20 && info.dims[1] == 16 && info.dims[2] == 12, "with a sample count of its own");
+            check(vtv_data_get_axis_name(engine, fine, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "east") == 0 &&
+                vtv_data_get_axis_unit(engine, fine, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "km") == 0,
+                "a volume made from the field has the field's axes");
             lic.dims[0] = 1;
             check(vtv_vector_field_lic(engine, swirl, &lic, &fine) == VT_ERROR_INVALID_ARGUMENT &&
                 vtv_vector_field_lic(engine, 987654321u, NULL, &fine) == VT_ERROR_NOT_FOUND &&

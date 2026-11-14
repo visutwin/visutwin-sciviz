@@ -178,7 +178,7 @@ namespace vis
         {
             Quantity = 1,   ///< Two strings: what the samples measure, and their unit.
             Missing = 2,    ///< A volume's missing samples: their count, then a bit for each sample.
-            Axes = 3        ///< Six strings: the names of a volume's three axes, then their units.
+            Axes = 3        ///< Six strings: the names of the box's three axes, then their units.
         };
 
         inline void appendSection(std::vector<uint8_t>& buf, const Section tag, const std::vector<uint8_t>& payload)
@@ -325,6 +325,7 @@ namespace vis
             appendRaw(buf, count);
             appendSpan(buf, field.values.data(), field.values.size());
             appendQuantity(buf, field.quantity, field.unit);
+            appendAxes(buf, field.axisNames, field.axisUnits);
             return buf;
         }
 
@@ -683,6 +684,8 @@ namespace vis
                     }
                     field->quantity = std::move(sections.quantity);
                     field->unit = std::move(sections.unit);
+                    field->axisNames = std::move(sections.axisNames);
+                    field->axisUnits = std::move(sections.axisUnits);
                     field->version = desc.version;
                     snap.fields[name] = std::move(field);
                     break;

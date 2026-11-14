@@ -11,7 +11,7 @@
 // speed with a legend, share a selection (click a line to select it),
 // and say why they ended.
 //
-//   Lorenz system -> VectorField3D -> streamlines (Selection) -> colorLegend
+//   Lorenz system -> VectorField3D -> streamlines (Selection) -> colorLegend, volumeAxes
 //
 // Forward in time the system contracts, so lines run until their steps are spent; backward it
 // expands, so lines leave the box. The count of ends by reason, logged after every trace, shows
@@ -24,6 +24,7 @@
 //   A  clear the selection                  O  hide / show the lines that left the box
 //   K  colour by speed / time along the line
 //   D  trace forward / both ways / backward
+//   B  axes on / off
 //
 
 #include <algorithm>
@@ -37,6 +38,7 @@
 #include "exampleApp.h"
 #include "../components/colorLegend.h"
 #include "../components/streamlines.h"
+#include "../components/volumeAxes.h"
 #include "../data/selection.h"
 #include "../generators/vectorFieldGenerators3d.h"
 #include "../types/lineEnd.h"
@@ -66,6 +68,8 @@ namespace
             }
         }
         field->quantity = "velocity";
+        // The system's own names for its three variables; they have no unit.
+        field->axisNames = {"x", "y", "z"};
         field->touch();
         return field;
     }
@@ -152,6 +156,17 @@ int main()
         legend->setMargin(60.0f);
     }
 
+    // ── The axes ────────────────────────────────────────────────────────
+
+    // Along the field's box, in the system's own x, y and z (the field names them).
+    auto* axes = vis::example::addScriptEntity<vis::VolumeAxes>(app->engine(), "Axes");
+    if (axes) {
+        axes->setSource(linesEntity->id());
+        axes->setFontFile(vis::example::canvasAsset("fonts/roboto-regular.json"));
+        axes->setFontSize(14);
+        axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
+    }
+
     // ── Camera ──────────────────────────────────────────────────────────
 
     // The field's box as the entity turns it: (x, y, z) to (x, z, -y).
@@ -162,7 +177,7 @@ int main()
     // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("Lines: click to select, A clear, O hide those that left the box, K colour, D direction");
+    spdlog::info("Lines: click to select, A clear, O hide those that left the box, K colour, D direction, B axes");
 
     constexpr uint64_t kLeftBoxFilter = 1;      // this example's own filter in the selection
     bool hideLeft = false;
@@ -214,6 +229,12 @@ int main()
                 hideLeft = !hideLeft;
                 selection->setFilter(kLeftBoxFilter, hideLeft ? lines->linesEnding(vis::LineEnd::LeftDomain) : std::vector<uint32_t>{});
                 spdlog::info("Lines that left the box: {}", hideLeft ? "hidden" : "shown");
+                return true;
+            case SDLK_B:
+                if (axes) {
+                    axes->setEnabled(!axes->enabled());
+                    spdlog::info("Axes: {}", axes->enabled() ? "on" : "off");
+                }
                 return true;
             case SDLK_K: {
                 const bool byTime = lines->colorBy() == vis::TracedLines::ColorBy::Speed;
