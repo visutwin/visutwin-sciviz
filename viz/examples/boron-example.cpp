@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 14.11.2026
+//
+// Boron Charge Density
+//
+// The charge density of a boron crystal's unit cell (Inviwo's boron.dat, 150^3 samples in
+// e/Angstrom^3), drawn the way Inviwo's boron and volume-axis workspaces do: a lit direct volume
+// rendering through a transfer function given by hand, an isosurface drawn inside the same march,
+// and a colour legend whose title and unit come from the file.
+//
+//   boron.dat -> Volume3D (values, quantity, unit) -> volumeRender -> colorLegend
+//
+// The file is the first argument, else boron.dat in a `volumes` folder of VISUTWIN_DATA_PATH
+// (loaders/dataPaths.h):
+//
+//   export VISUTWIN_DATA_PATH=~/sources/visualization/inviwo/data
+//
+// With no file a procedural electron-shell volume stands in.
+//
+// Controls:
+//   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
+//   F  focus    R  reset camera    ESC  quit
+//   M  composite / maximum intensity        L  lighting on / off
+//   I  isosurface on / off                  -  =  lower / raise the isovalue
+//   C  cycle the transfer function (by hand, then the presets)
+//   X  cut the volume open (half of it along x)
+//
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/log.h"
+#include "exampleApp.h"
+#include "../components/colorLegend.h"
+#include "../components/volumeRender.h"
+#include "../data/transferFunctionPresets.h"
+#include "../generators/volumeGenerators3d.h"
+#include "../io/volumeFiles.h"
+#include "../loaders/dataPaths.h"
+
+using namespace visutwin::canvas;
+
+namespace
+{
+    /// The volume to show, and where it came from.
+    std::shared_ptr<vis::Volume3D> loadVolume(const int argc, char** argv)
+    {
+        const std::string path = argc > 1 ? argv[1] : vis::findDataFile("volumes", "boron.dat");
+        if (!path.empty()) {
+            if (auto read = vis::io::readInviwoDat(path)) {
+                spdlog::info("Read {}", path);
+                return read.value;
+            } else {
+                spdlog::warn("{}", read.error);
+            }
+        } else {
+            spdlog::warn("boron.dat not found: set VISUTWIN_DATA_PATH to Inviwo's data folder, or give the file as the argument");
+        }
+        spdlog::info("Showing a procedural electron-shell volume instead");
+        auto volume = vis::volumeGenerators3d::makeNucleon({96, 96, 96}, {{-1, -1, -1}, {1, 1, 1}});
+        volume->quantity = "electron density";
+        volume->touch();
+        return volume;
+    }
+
+    /// A script of type S on a new entity below the root; `owner` is that entity.
+    template <class S>
+    S* addScripted(Entity*& owner, Engine& engine, const char* name)
+    {
+        if (!engine.scripts()->has(S::scriptName())) {
+            engine.scripts()->template registerType<S>();
+        }
+        auto* entity = new Entity();
+        entity->setEngine(&engine);
+        entity->setName(name);
+        entity->addComponent<ScriptComponent>();
+        engine.root()->addChild(entity);
+        owner = entity;
+        return entity->script()->template create<S>();
+    }
+
+    /// The transfer function given by hand, over the value window: nothing where there is no
+    /// charge, a blue haze around the atoms, orange toward them, white at their cores.
+    std::vector<vis::TFStop> chargeStops()
+    {
+        return {
+            {0.00f, {0.05f, 0.10f, 0.40f, 0.00f}},
+            {0.06f, {0.10f, 0.25f, 0.70f, 0.00f}},
+            {0.20f, {0.15f, 0.45f, 0.95f, 0.10f}},
+            {0.45f, {0.95f, 0.55f, 0.15f, 0.45f}},
+            {0.75f, {1.00f, 0.85f, 0.45f, 0.85f}},
+            {1.00f, {1.00f, 1.00f, 1.00f, 1.00f}},
+        };
+    }
+}
+
+int main(int argc, char** argv)
+{
+    log::init();
+    spdlog::info("*** VisuTwin Boron Charge Density Example Started ***");
+
+    auto app = vis::example::ExampleApp::create({.title = "VisuTwin — Boron Charge Density", .screen = true});
+    if (!app) {
+        return 1;
+    }
+    app->setLook({.ambient = Color(0.3f, 0.3f, 0.35f, 1.0f), .exposure = 1.0f, .skyboxMip = 3, .skyboxIntensity = 0.08f});
+
+    // ── The volume ──────────────────────────────────────────────────────
+
+    const std::shared_ptr<vis::Volume3D> volume = loadVolume(argc, argv);
+    const auto [low, high] = vis::volumeGenerators3d::valueRange(*volume);
+    spdlog::info("{} x {} x {} samples of {} [{}], {} to {}", volume->dims[0], volume->dims[1], volume->dims[2],
+        volume->quantity.empty() ? "an unnamed quantity" : volume->quantity, volume->unit.empty() ? "no unit" : volume->unit, low, high);
+
+    Entity* volumeEntity = nullptr;
+    Entity* legendEntity = nullptr;
+    auto* render = addScripted<vis::VolumeRender>(volumeEntity, app->engine(), "Charge density");
+    if (!render) {
+        spdlog::error("No volumeRender script");
+        return 1;
+    }
+    render->setVolume(volume);
+    render->setTransferStops(chargeStops());
+    render->setOpacityFrom(vis::VolumeRender::OpacityFrom::TransferFunction);
+    render->setLighting(true);
+    render->setSteps(320);
+
+    // The box is a few Angstrom across; the density is per unit of distance, so it is set for
+    // the box's size.
+    const vis::Vec3f& lo = volume->domain.min;
+    const vis::Vec3f& hi = volume->domain.max;
+    const Vector3 size(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    const float across = std::max({size.getX(), size.getY(), size.getZ()});
+    render->setDensity(6.0f / across);
+
+    float isoFraction = 0.55f;   // the atoms and the bonds between them
+    auto setIsovalue = [&] { render->setIsovalue(low + isoFraction * (high - low)); };
+    setIsovalue();
+    render->setIsoColor(Color(0.92f, 0.94f, 1.0f, 0.9f));
+    render->setIsosurface(true);
+
+    // ── The legend ──────────────────────────────────────────────────────
+
+    auto* legend = addScripted<vis::ColorLegend>(legendEntity, app->engine(), "Legend");
+    if (legend) {
+        legend->setSource(volumeEntity->id());
+        legend->setFontFile(vis::example::canvasAsset("fonts/roboto-regular.json"));
+        legend->setFontSize(15);
+        legend->setBarLength(260.0f);
+        legend->setMargin(60.0f);
+    }
+
+    // ── Camera ──────────────────────────────────────────────────────────
+
+    const Vector3 centre((lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f);
+    const BoundingBox box(centre, size * 0.5f);
+    auto& camera = app->addOrbitCamera(box, centre + Vector3(across * 1.1f, across * 0.8f, across * 1.6f), across * 1.2f, 2.2f);
+    camera.focusDistance = across * 2.0f;
+
+    // ── Main loop ───────────────────────────────────────────────────────
+
+    spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
+    spdlog::info("Volume: M mode, L lighting, I isosurface, - = isovalue, C transfer function, X cut open");
+
+    const std::vector<std::string> presets = vis::presets::names();
+    int transfer = -1;      // -1: the stops given by hand; else a preset
+    bool cut = false;
+    std::string caption;
+
+    app->run(
+        [&](const SDL_Event& event) {
+            if (event.type != SDL_EVENT_KEY_DOWN) {
+                return false;
+            }
+            switch (event.key.key) {
+            case SDLK_M: {
+                const bool maximum = render->mode() == vis::VolumeRender::Mode::Composite;
+                render->setMode(maximum ? vis::VolumeRender::Mode::Maximum : vis::VolumeRender::Mode::Composite);
+                spdlog::info("Mode: {}", maximum ? "maximum intensity (no lighting, no isosurface)" : "composite");
+                return true;
+            }
+            case SDLK_L:
+                render->setLighting(!render->lighting());
+                spdlog::info("Lighting: {}", render->lighting() ? "on" : "off");
+                return true;
+            case SDLK_I:
+                render->setIsosurface(!render->isosurface());
+                spdlog::info("Isosurface: {}", render->isosurface() ? "on" : "off");
+                return true;
+            case SDLK_MINUS:
+            case SDLK_EQUALS:
+                isoFraction = std::clamp(isoFraction + (event.key.key == SDLK_EQUALS ? 0.02f : -0.02f), 0.02f, 0.98f);
+                setIsovalue();
+                spdlog::info("Isovalue: {} {} ({:.0f}% of the range)", render->isovalue(), volume->unit, isoFraction * 100.0f);
+                return true;
+            case SDLK_C:
+                transfer = transfer + 1 < static_cast<int>(presets.size()) ? transfer + 1 : -1;
+                if (transfer < 0) {
+                    render->setTransferStops(chargeStops());
+                    render->setOpacityFrom(vis::VolumeRender::OpacityFrom::TransferFunction);
+                    spdlog::info("Transfer function: by hand, its own opacity");
+                } else {
+                    render->setTransferFunction(transfer);
+                    render->setOpacityFrom(vis::VolumeRender::OpacityFrom::Ramp);
+                    spdlog::info("Transfer function: {}, opacity ramp", presets[static_cast<size_t>(transfer)]);
+                }
+                return true;
+            case SDLK_X:
+                cut = !cut;
+                render->setClipMax(Vector3(cut ? 0.5f : 1.0f, 1.0f, 1.0f));
+                spdlog::info("Cut open: {}", cut ? "yes" : "no");
+                return true;
+            default:
+                return false;
+            }
+        },
+        [&](float) {
+            if (legend && legend->caption() != caption) {
+                caption = legend->caption();
+                spdlog::info("Legend: {} [{}]{}", caption, legend->tickLabels(), legend->hasText() ? "" : " (no font: bar only)");
+            }
+        });
+
+    spdlog::info("*** VisuTwin Boron Charge Density Example Finished ***");
+    return 0;
+}

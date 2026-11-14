@@ -42,10 +42,12 @@
 #include "framework/components/camera/cameraComponent.h"
 #include "framework/components/camera/cameraComponentSystem.h"
 #include "framework/components/componentSystem.h"
+#include "framework/components/element/elementComponentSystem.h"
 #include "framework/components/light/lightComponent.h"
 #include "framework/components/light/lightComponentSystem.h"
 #include "framework/components/render/renderComponent.h"
 #include "framework/components/render/renderComponentSystem.h"
+#include "framework/components/screen/screenComponentSystem.h"
 #include "framework/components/script/scriptComponent.h"
 #include "framework/components/script/scriptComponentSystem.h"
 #include "framework/engine.h"
@@ -113,6 +115,7 @@ namespace vis::example
             int width = 1100;           ///< The window, in points.
             int height = 800;
             bool overlay = false;       ///< An ImGui overlay, drawn after each frame (onOverlay).
+            bool screen = false;        ///< The screen and element systems, which a colorLegend draws with.
         };
 
         /// The scene's light and environment.
@@ -179,6 +182,10 @@ namespace vis::example
             engineOptions.registerComponentSystem<AnimationComponentSystem>();
             engineOptions.registerComponentSystem<LightComponentSystem>();
             engineOptions.registerComponentSystem<ScriptComponentSystem>();
+            if (options.screen) {
+                engineOptions.registerComponentSystem<ScreenComponentSystem>();
+                engineOptions.registerComponentSystem<ElementComponentSystem>();
+            }
             app->_engine = std::make_shared<Engine>(app->_window);
             app->_engine->init(engineOptions);
             app->_engine->setCanvasFillMode(FillMode::FILLMODE_FILL_WINDOW);

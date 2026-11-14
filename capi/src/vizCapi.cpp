@@ -505,6 +505,10 @@ vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
             auto r = vis::io::readNrrd(file);
             if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
             volume = r.value;
+        } else if (extension == ".dat") {
+            auto r = vis::io::readInviwoDat(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            volume = r.value;
         } else if (extension == ".vtk") {
             auto r = vis::io::readVtk(file);
             if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
@@ -518,7 +522,7 @@ vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
             volume = r.volume;
             volume->touch();
         } else {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .vtk, .pvm)");
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .dat, .vtk, .pvm)");
         }
         const vtv_volume id = nextVolume.fetch_add(1);
         const std::lock_guard lock(enginesMutex);

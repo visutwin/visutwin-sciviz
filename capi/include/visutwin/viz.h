@@ -86,7 +86,9 @@ VTV_API vt_status vtv_volume_create(vt_engine* engine, const vtv_volume_desc* de
 VTV_API vt_status vtv_volume_update(vt_engine* engine, vtv_volume volume, const vtv_volume_desc* desc);
 
 /** (0.3) A volume read from a file, by its extension: NRRD (.nrrd, .nhdr), legacy VTK structured
- *  points with point scalars (.vtk), or PVM (.pvm, DDS-compressed or not). Non-finite samples
+ *  points with point scalars (.vtk), PVM (.pvm, DDS-compressed or not), or an Inviwo
+ *  header beside its raw file (.dat; its ValueName and ValueUnit are the volume's quantity and
+ *  unit, and its samples are scaled to the header's ValueRange). Non-finite samples
  *  (and PVM files' none) are marked missing. VT_ERROR_NOT_FOUND for a file that cannot be read,
  *  VT_ERROR_INVALID_ARGUMENT for one it cannot make sense of; vt_last_error says why. */
 VTV_API vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out);

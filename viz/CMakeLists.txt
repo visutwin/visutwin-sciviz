@@ -150,6 +150,13 @@ add_executable(visutwin-navier-stokes MACOSX_BUNDLE
 target_link_libraries(visutwin-navier-stokes PRIVATE visutwin-viz)
 visutwin_viz_interactive(visutwin-navier-stokes com.visutwin.navier-stokes)
 
+# ── 8. visutwin-boron (charge density: volume rendering, isosurface, legend) ──
+add_executable(visutwin-boron MACOSX_BUNDLE
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/boron-example.cpp
+)
+target_link_libraries(visutwin-boron PRIVATE visutwin-viz)
+visutwin_viz_interactive(visutwin-boron com.visutwin.boron)
+
 # ── Install and export ─────────────────────────────────────────────────
 # Packaged: the in-situ API (header-only, no dependencies, which is what a simulation coupling
 # to viz needs) and the overlay (for robotics' and geo's HUDs). The renderer side (visutwin-viz)

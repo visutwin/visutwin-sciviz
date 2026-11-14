@@ -14,6 +14,13 @@
 //   raw    a bare array whose layout the caller describes (dims, sample type, byte order, a
 //          header to skip): the commonest way scientific volumes are shared.
 //
+//   .dat   Inviwo's volume header (a text file of `Key: value` lines naming a raw file beside
+//          it): one scalar channel of any integer or float type, either byte order. The stored
+//          numbers are mapped from the header's DataRange onto its ValueRange, so the volume
+//          holds real values; ValueName and ValueUnit are its quantity and unit. The box is the
+//          basis vectors' (axis-aligned ones only), centred on the origin unless Offset is given.
+//          Read only; sequences, compression and several channels are refused.
+//
 // gzip-encoded NRRD needs zlib and is refused with a message saying so.
 //
 #pragma once
@@ -136,6 +143,163 @@ namespace vis::io
         if (auto why = fill(*v, *bytes, layout.headerBytes, layout.type, layout.bigEndian, false); !why.empty()) {
             return Result<Volume3D>::fail(why);
         }
+        finish(*v);
+        return {v, {}};
+    }
+
+    // ── Inviwo .dat ─────────────────────────────────────────────────────
+
+    /// A volume described by an Inviwo `.dat` header beside its raw samples.
+    [[nodiscard]] inline Result<Volume3D> readInviwoDat(const std::string& path)
+    {
+        using namespace detail_volumeFiles;
+        using R = Result<Volume3D>;
+        const auto file = readFile(path);
+        if (!file) return R::fail("cannot read " + path);
+        // A header is a few hundred bytes of text; anything long or binary is some other .dat.
+        if (file->size() > (size_t{1} << 20) || std::find(file->begin(), file->end(), uint8_t{0}) != file->end()) {
+            return R::fail(path + " is not an Inviwo .dat header");
+        }
+
+        std::string rawFile, formatName, valueName, valueUnit;
+        long long sizes[3] = {0, 0, 0};
+        bool bigEndian = false;
+        long long byteOffset = 0;
+        std::optional<Vec3f> spacing, offset;
+        std::optional<Vec3f> basis[3];
+        std::optional<std::pair<double, double>> dataRange, valueRange;
+
+        std::istringstream lines(std::string(file->begin(), file->end()));
+        for (std::string line; std::getline(lines, line);) {
+            const std::string_view whole = trim(line);
+            if (whole.empty() || whole.front() == '#') continue;
+            const size_t colon = whole.find(':');
+            if (colon == std::string_view::npos) continue;
+            std::string key(trim(whole.substr(0, colon)));
+            for (auto& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
+            const std::string value(trim(whole.substr(colon + 1)));
+            std::istringstream in(value);
+            auto three = [&](std::optional<Vec3f>& out) {
+                Vec3f v;
+                if (in >> v[0] >> v[1] >> v[2]) out = v;
+                return out.has_value();
+            };
+            auto two = [&](std::optional<std::pair<double, double>>& out) {
+                double a, b;
+                if (in >> a >> b) out = std::pair{a, b};
+                return out.has_value();
+            };
+            bool read = true;
+            if (key == "rawfile" || key == "objectfilename") {
+                rawFile = value;
+            } else if (key == "resolution" || key == "dimensions") {
+                read = static_cast<bool>(in >> sizes[0] >> sizes[1] >> sizes[2]);
+            } else if (key == "format") {
+                formatName = value;
+            } else if (key == "byteorder") {
+                std::string order = value;
+                for (auto& c : order) c = char(std::tolower(static_cast<unsigned char>(c)));
+                bigEndian = order == "bigendian";
+            } else if (key == "byteoffset") {
+                read = static_cast<bool>(in >> byteOffset) && byteOffset >= 0;
+            } else if (key == "compression") {
+                std::string how = value;
+                for (auto& c : how) c = char(std::tolower(static_cast<unsigned char>(c)));
+                if (how != "off") return R::fail("compressed Inviwo .dat volumes are not read (Compression: " + value + ")");
+            } else if (key == "sequences") {
+                int count = 1;
+                in >> count;
+                if (count > 1) return R::fail("Inviwo .dat volume sequences are not read (" + value + " volumes in one file)");
+            } else if (key == "spacing" || key == "slicethickness") {
+                read = three(spacing);
+            } else if (key == "basisvector1") {
+                read = three(basis[0]);
+            } else if (key == "basisvector2") {
+                read = three(basis[1]);
+            } else if (key == "basisvector3") {
+                read = three(basis[2]);
+            } else if (key == "offset") {
+                read = three(offset);
+            } else if (key == "datarange") {
+                read = two(dataRange);
+            } else if (key == "valuerange") {
+                read = two(valueRange);
+            } else if (key == "valuename") {
+                valueName = value;
+            } else if (key == "valueunit") {
+                valueUnit = value;
+            }
+            if (!read) return R::fail("unreadable Inviwo .dat line: " + line);
+        }
+        if (rawFile.empty()) return R::fail(path + " names no raw file (Rawfile); not an Inviwo .dat header");
+
+        std::string format = formatName;
+        for (auto& c : format) c = char(std::toupper(static_cast<unsigned char>(c)));
+        std::optional<SampleType> type;
+        if (format == "UINT8" || format == "UCHAR") type = SampleType::UInt8;
+        else if (format == "INT8" || format == "CHAR") type = SampleType::Int8;
+        else if (format == "UINT16" || format == "USHORT" || format == "USHORT_12") type = SampleType::UInt16;
+        else if (format == "INT16" || format == "SHORT") type = SampleType::Int16;
+        else if (format == "UINT32" || format == "UINT") type = SampleType::UInt32;
+        else if (format == "INT32" || format == "INT") type = SampleType::Int32;
+        else if (format == "FLOAT32" || format == "FLOAT") type = SampleType::Float32;
+        else if (format == "FLOAT64" || format == "DOUBLE") type = SampleType::Float64;
+        if (!type) {
+            return R::fail("unsupported Inviwo .dat format '" + formatName + "' (one scalar channel of 8, 16 or 32-bit integers or 32 or 64-bit floats)");
+        }
+        // The 12-bit samples of older files fill 0 to 4095 of their 16 bits.
+        if (format == "USHORT_12" && !dataRange) dataRange = std::pair{0.0, 4095.0};
+
+        const auto count = product(sizes[0], sizes[1], sizes[2], kMaxSamples);
+        if (!count) return R::fail("Inviwo .dat resolution must be positive (and under 2^31 samples)");
+
+        // The box: the basis vectors, else the spacing times the resolution, else a unit cube;
+        // centred on the origin unless an offset says where its corner is.
+        const Vec3i dims{int(sizes[0]), int(sizes[1]), int(sizes[2])};
+        Vec3f extent{1, 1, 1};
+        if (basis[0] && basis[1] && basis[2]) {
+            for (int a = 0; a < 3; ++a) {
+                const Vec3f& b = *basis[a];
+                extent[a] = b[a];
+                const float off = std::abs(b[(a + 1) % 3]) + std::abs(b[(a + 2) % 3]);
+                if (!(extent[a] > 0.0f) || off > 1e-6f * extent[a]) {
+                    return R::fail("Inviwo .dat basis vectors are not axis-aligned; a Volume3D's axes are the world's");
+                }
+            }
+        } else if (spacing) {
+            for (int a = 0; a < 3; ++a) {
+                extent[a] = (*spacing)[a] * float(dims[a]);
+                if (!(extent[a] > 0.0f)) return R::fail("Inviwo .dat spacing must be positive");
+            }
+        }
+        Domain3D domain;
+        for (int a = 0; a < 3; ++a) {
+            domain.min[a] = offset ? (*offset)[a] : -0.5f * extent[a];
+            domain.max[a] = domain.min[a] + extent[a];
+        }
+
+        const auto rawPath = (std::filesystem::path(path).parent_path() / rawFile).string();
+        const auto raw = readFile(rawPath);
+        if (!raw) return R::fail("cannot read the Inviwo .dat raw file " + rawPath);
+        auto v = std::make_shared<Volume3D>();
+        setGeometry(*v, dims, domain);
+        // fill() checks the raw file's length before anything is read from it.
+        const size_t need = *count * sampleSize(*type);
+        if (size_t(byteOffset) > raw->size() || raw->size() - size_t(byteOffset) < need) {
+            return R::fail(rawPath + " is shorter than the header's " + std::to_string(need) + " bytes of samples");
+        }
+        v->data.resize(*count);
+        if (auto why = fill(*v, *raw, size_t(byteOffset), *type, bigEndian, false); !why.empty()) return R::fail(why);
+
+        // Stored numbers to real values: the data range onto the value range.
+        if (dataRange && valueRange && dataRange->second != dataRange->first) {
+            const double scale = (valueRange->second - valueRange->first) / (dataRange->second - dataRange->first);
+            for (float& x : v->data) {
+                x = float(valueRange->first + (double(x) - dataRange->first) * scale);
+            }
+        }
+        v->quantity = valueName;
+        v->unit = valueUnit;
         finish(*v);
         return {v, {}};
     }
