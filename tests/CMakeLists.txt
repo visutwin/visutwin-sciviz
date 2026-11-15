@@ -4,8 +4,8 @@
 # visutwin_viz_add_unit_test(<target> <test name> <source> [ENGINE] [LABELS <label>...])
 #
 # One test executable, registered as one ctest test. Most cover viz's CPU side (types,
-# algorithms, generators, the in-situ wire format), which is header-only and needs nothing
-# but the standard library: no canvas, no GPU, no window. ENGINE links the viz library and
+# algorithms, generators, the in-situ wire format), which needs nothing but the standard
+# library: headers, and the small compiled core (visutwin-viz-core); no canvas, no GPU, no window. ENGINE links the viz library and
 # canvas, for a test of viz's components on an engine (canvas's null graphics device, so
 # still no GPU or window).
 # The parallel algorithms (viz/algorithms/parallel.h) use std::thread.
@@ -18,9 +18,13 @@ function(visutwin_viz_add_unit_test target testName source)
     target_include_directories(${target} PRIVATE
         ${VISUTWIN_VIZ_ROOT_DIR}            # "viz/..." includes
         ${CMAKE_CURRENT_SOURCE_DIR})        # "support/check.h"
+    # viz's compiled, engine-free part (the mesh filters, the file readers); the rest of the
+    # CPU side is headers.
     target_link_libraries(${target} PRIVATE Threads::Threads)
     if(ARG_ENGINE)
-        target_link_libraries(${target} PRIVATE visutwin-viz)
+        target_link_libraries(${target} PRIVATE visutwin-viz)   # which brings the core
+    else()
+        target_link_libraries(${target} PRIVATE visutwin-viz-core)
     endif()
     add_test(NAME ${testName} COMMAND ${target})
     if(ARG_LABELS)

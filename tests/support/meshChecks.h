@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "viz/algorithms/meshFilters.h"
+#include "viz/types/gridHelpers3d.h"
 
 namespace vis::test
 {

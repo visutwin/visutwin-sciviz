@@ -67,8 +67,37 @@ target_link_libraries(visutwin-viz-overlay
         implot::implot
 )
 
+# ── The engine-free core (compiled; the standard library only) ─────────
+#
+# The larger parts of viz's CPU side that are not templates: the mesh filters and the file
+# readers and writers. Most of that side is header-only (viz/types, viz/algorithms, viz/insitu:
+# included and used, nothing to link); these are compiled once here instead of in every file
+# that includes them. Nothing of canvas: the CPU unit tests link it, and so does visutwin-viz.
+find_package(Threads REQUIRED)
+add_library(visutwin-viz-core STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/meshFilters.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/io/volumeFiles.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkLegacy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkXml.cpp
+)
+add_library(visutwin::viz-core ALIAS visutwin-viz-core)
+set_target_properties(visutwin-viz-core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    EXPORT_NAME viz-core)
+target_compile_features(visutwin-viz-core PUBLIC cxx_std_23)
+target_include_directories(visutwin-viz-core
+    PUBLIC
+        $<BUILD_INTERFACE:${VISUTWIN_VIZ_ROOT_DIR}>
+        $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
+target_link_libraries(visutwin-viz-core PUBLIC Threads::Threads)
+
 # ── Static library — compiled sources ──────────────────────────────────
 add_library(visutwin-viz STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/bridge/floodScene.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/bridge/navierStokesScene.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sensorGlyphBridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/loaders/isabelDataLoader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/loaders/pvmLoader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/colorLegend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/volumeAxes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/isosurface.cpp
@@ -92,6 +121,7 @@ target_include_directories(visutwin-viz
 
 target_link_libraries(visutwin-viz
     PUBLIC
+        visutwin::viz-core
         visutwin::viz-insitu
         visutwin::canvas
         visutwin::viz-overlay
