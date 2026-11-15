@@ -3,8 +3,8 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Filters over the cells of an unstructured grid (tetrahedra and hexahedra with a value at every
-// vertex), each giving a grid of the same kind:
+// Filters over the cells of an unstructured grid (tetrahedra, pyramids, wedges and hexahedra with
+// a value at every vertex), each giving a grid of the same kind:
 //
 //   thresholdCells    the cells whose vertex values lie in a range
 //   thresholdVolume   the same of a uniform volume's cells, as hexahedra
@@ -16,11 +16,11 @@
 //                     is drawn of a thresholded or clipped grid, the cut closed by the cells' own
 //                     faces
 //
-// A crossed hexahedron is split into the six tetrahedra around its 0-6 diagonal first (as
-// unstructuredContour3d.h splits it), and what a cut leaves of a tetrahedron (a tetrahedron or a
-// prism) into tetrahedra whose diagonals start at the lowest-numbered vertex of each face, so
-// neighbouring cells agree on the faces they share (Dompierre et al., "How to subdivide pyramids,
-// prisms and hexahedra into tetrahedra", 1999).
+// A crossed cell is split into tetrahedra first (cellTetrahedra), and what a cut leaves of a
+// tetrahedron (a tetrahedron or a prism) into tetrahedra again, every diagonal across a
+// quadrilateral from its lowest-numbered vertex, so neighbouring cells agree on the faces they
+// share (Dompierre et al., "How to subdivide pyramids, prisms and hexahedra into tetrahedra",
+// 1999).
 //
 // They follow VTK's vtkThreshold, vtkClipDataSet and vtkDataSetSurfaceFilter in what they do; no
 // VTK code is included.
@@ -57,7 +57,7 @@ namespace vis
         inline float scalarOf(const float v) { return v; }
         inline float scalarOf(const Vec3f& v) { return length(v); }
 
-        inline int vertexCountOf(const CellType type) { return static_cast<int>(type); }
+        inline int vertexCountOf(const CellType type) { return cellVertexCount(type); }
 
         /// Adds vertices of `from` to `to` as they are first used.
         template <class Grid>
@@ -101,10 +101,6 @@ namespace vis
             grid.updateDomain();
             ++grid.version;
         }
-
-        /// The six tetrahedra of a hexahedron (VTK corner order) around its 0-6 diagonal.
-        inline constexpr std::array<std::array<int, 4>, 6> kHexTets{{
-            {0, 1, 2, 6}, {0, 1, 5, 6}, {0, 3, 2, 6}, {0, 3, 7, 6}, {0, 4, 5, 6}, {0, 4, 7, 6}}};
     }
 
     // ── Threshold ───────────────────────────────────────────────────────
@@ -239,23 +235,9 @@ namespace vis
             out.connectivity.insert(out.connectivity.end(), {a, b, c, d});
         };
         // A prism (triangles p0 p1 p2 and p3 p4 p5, p0-p3, p1-p4, p2-p5 its upright edges) as
-        // three tetrahedra, each quad's diagonal from its lowest-numbered vertex.
-        auto prism = [&](std::array<uint32_t, 6> p) {
-            const auto lowest = static_cast<int>(std::min_element(p.begin(), p.end()) - p.begin());
-            if (lowest >= 3) {
-                std::swap_ranges(p.begin(), p.begin() + 3, p.begin() + 3);
-            }
-            const int turn = lowest % 3;
-            std::rotate(p.begin(), p.begin() + turn, p.begin() + 3);
-            std::rotate(p.begin() + 3, p.begin() + 3 + turn, p.end());
-            tetrahedron(p[0], p[4], p[5], p[3]);
-            if (std::min(p[1], p[5]) < std::min(p[2], p[4])) {
-                tetrahedron(p[0], p[1], p[2], p[5]);
-                tetrahedron(p[0], p[1], p[5], p[4]);
-            } else {
-                tetrahedron(p[0], p[1], p[2], p[4]);
-                tetrahedron(p[0], p[4], p[2], p[5]);
-            }
+        // three tetrahedra.
+        auto prism = [&](const std::array<uint32_t, 6>& p) {
+            cellTetrahedra(CellType::Wedge, p.data(), [&](const std::array<uint32_t, 4>& t) { tetrahedron(t[0], t[1], t[2], t[3]); });
         };
         auto clipTetrahedron = [&](const std::array<uint32_t, 4>& tet) {
             std::array<uint32_t, 4> in{}, outside{};
@@ -301,12 +283,8 @@ namespace vis
                 for (int i = 0; i < n; ++i) {
                     out.connectivity.push_back(copy(c[i]));
                 }
-            } else if (cell.type == CellType::Tetrahedron) {
-                clipTetrahedron({c[0], c[1], c[2], c[3]});
-            } else if (cell.type == CellType::Hexahedron) {
-                for (const auto& t : kHexTets) {
-                    clipTetrahedron({c[t[0]], c[t[1]], c[t[2]], c[t[3]]});
-                }
+            } else {
+                cellTetrahedra(cell.type, c, clipTetrahedron);
             }
         }
         finish(out);
@@ -342,7 +320,7 @@ namespace vis
 
     /// The faces of a grid that belong to one cell only, as triangles facing out of it: flat
     /// (each face with vertices of its own, its normal theirs), with the field's value at every
-    /// vertex (a vector field's magnitude). A hexahedron's face against the two triangles of
+    /// vertex (a vector field's magnitude). A quadrilateral face against the two triangles of
     /// tetrahedra that fill it counts as shared.
     template <class Value>
     [[nodiscard]] UnstructuredSlice boundarySurface(const detail_unstructured::UnstructuredGrid3D<Value>& field)
@@ -378,6 +356,17 @@ namespace vis
             } else if (cell.type == CellType::Hexahedron) {
                 for (const auto& f : hexFaces) {
                     addFace({c[f[0]], c[f[1]], c[f[2]], c[f[3]]});
+                }
+            } else if (cell.type == CellType::Wedge) {
+                addFace({c[0], c[1], c[2], UINT32_MAX});
+                addFace({c[3], c[5], c[4], UINT32_MAX});
+                addFace({c[0], c[1], c[4], c[3]});
+                addFace({c[1], c[2], c[5], c[4]});
+                addFace({c[2], c[0], c[3], c[5]});
+            } else if (cell.type == CellType::Pyramid) {
+                addFace({c[0], c[1], c[2], c[3]});
+                for (int i = 0; i < 4; ++i) {
+                    addFace({c[i], c[(i + 1) % 4], c[4], UINT32_MAX});
                 }
             }
         }

@@ -10,7 +10,8 @@
 //   RECTILINEAR_GRID    RectilinearScalarField3D / RectilinearVectorField3D
 //   STRUCTURED_GRID     CurvilinearScalarField3D / CurvilinearVectorField3D
 //   UNSTRUCTURED_GRID   UnstructuredScalarField3D / UnstructuredVectorField3D (tetrahedra, type
-//                       10, and hexahedra, type 12, in VTK's corner order, which is viz's; the
+//                       10, hexahedra, 12, wedges, 13, and pyramids, 14, in VTK's corner order,
+//                       which is viz's, and voxels, 11, as hexahedra; the
 //                       classic CELLS list and the 5.1 OFFSETS / CONNECTIVITY form)
 //
 // The first SCALARS (one component) and the first VECTORS of the POINT_DATA are read; either
@@ -419,15 +420,23 @@ namespace vis::io
                 for (size_t i = 0; i < np; ++i) g.positions[i] = {float(points[3 * i]), float(points[3 * i + 1]), float(points[3 * i + 2])};
                 for (size_t c = 0; c < spans.size(); ++c) {
                     const int type = int(cellTypes[c]);
-                    const CellType ct = type == 10 ? CellType::Tetrahedron : CellType::Hexahedron;
-                    if ((type != 10 && type != 12) || spans[c].second != size_t(type == 10 ? 4 : 8)) {
-                        return "cell type " + std::to_string(type) + " is not read (tetrahedra 10 and hexahedra 12 are)";
+                    // A voxel (11) is a hexahedron with its points in another order.
+                    const auto known = cellTypeFromVtk(type == 11 ? 12 : type);
+                    if (!known || spans[c].second != size_t(cellVertexCount(*known))) {
+                        return "cell type " + std::to_string(type) +
+                               " is not read (tetrahedra 10, voxels 11, hexahedra 12, wedges 13 and pyramids 14 are)";
                     }
+                    const CellType ct = *known;
                     g.cells.push_back({ct, uint32_t(g.connectivity.size())});
                     for (size_t k = 0; k < spans[c].second; ++k) {
                         const double id = ids[spans[c].first + k];
                         if (id < 0 || id >= double(np)) return "a cell names point " + std::to_string(static_cast<long long>(id)) + " of " + std::to_string(np);
                         g.connectivity.push_back(uint32_t(id));
+                    }
+                    if (type == 11) {
+                        const auto first = g.connectivity.end() - 8;
+                        std::swap(first[2], first[3]);
+                        std::swap(first[6], first[7]);
                     }
                 }
                 g.updateDomain();
@@ -565,7 +574,7 @@ namespace vis::io
         for (const auto& c : g.cells) {
             list.push_back(int32_t(c.type));
             for (int k = 0; k < int(c.type); ++k) list.push_back(int32_t(g.connectivity[c.offset + size_t(k)]));
-            types.push_back(c.type == CellType::Tetrahedron ? 10 : 12);
+            types.push_back(vtkCellType(c.type));
         }
         ints(list);
         line(body, "CELL_TYPES " + std::to_string(g.cells.size()) + "\n");

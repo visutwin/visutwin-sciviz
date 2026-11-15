@@ -7,7 +7,8 @@
 //
 // A sphere inside the grid must come out closed and consistently wound: every edge shared by
 // exactly two triangles, once in each direction. That holds only if neighbouring hexahedra split
-// their shared faces the same way, which is what the Kuhn split is for. The same grid given as
+// their shared faces the same way, which is what splitting from the lowest-numbered vertex is for
+// (and holds for cells of every kind, however the vertices are numbered). The same grid given as
 // hexahedra and as their tetrahedra must give the same surface. A slice of a linear field lies on
 // its plane, covers the cross-section and carries the field's exact values.
 
@@ -16,7 +17,10 @@
 #include <map>
 #include <utility>
 
+#include <string>
+
 #include "support/check.h"
+#include "support/mixedGrid.h"
 #include "viz/algorithms/unstructuredContour3d.h"
 
 using namespace vis;
@@ -124,6 +128,38 @@ int main()
         const auto same = UnstructuredContour3D::isosurface(tets, params);
         check(same.triangleCount() == sphere.triangleCount() && same.vertexCount() == sphere.vertexCount(),
             "the same grid as explicit tetrahedra gives the same surface");
+    }
+
+    std::cout << "\nevery kind of cell\n";
+    {
+        struct Case { MixedCells kinds; bool shuffled; const char* what; };
+        for (const Case& c : {Case{MixedCells::All, false, "hexahedra, wedges and pyramids together"},
+                 Case{MixedCells::All, true, "the same with its vertices numbered at random"},
+                 Case{MixedCells::Hexahedra, true, "hexahedra numbered at random"},
+                 Case{MixedCells::Wedges, true, "wedges numbered at random"},
+                 Case{MixedCells::Pyramids, true, "pyramids numbered at random"}}) {
+            const auto field = mixedGrid<UnstructuredScalarField3D>(radius, N, c.kinds, c.shuffled);
+            const auto surface = UnstructuredContour3D::isosurface(field, params);
+            float worst = 0.0f;
+            for (const auto& v : surface.vertices) {
+                worst = std::max(worst, std::abs(radius(v.position) - 0.6f));
+            }
+            check(surface.triangleCount() > 500 && worst < 0.03f && closedAndOriented(surface.indices),
+                std::string("the sphere, closed across every shared face: ") + c.what);
+        }
+        const auto mixed = mixedGrid<UnstructuredScalarField3D>([](const Vec3f& p) { return p[0] + 2.0f * p[1]; }, N, MixedCells::All, true);
+        const auto cut = UnstructuredContour3D::slice(mixed, {0.3f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+        float area = 0.0f;
+        bool exact = true;
+        for (size_t t = 0; t + 2 < cut.indices.size(); t += 3) {
+            const Vec3f& a = cut.positions[cut.indices[t]];
+            area += 0.5f * vecmath::length(vecmath::cross(vecmath::sub(cut.positions[cut.indices[t + 1]], a),
+                              vecmath::sub(cut.positions[cut.indices[t + 2]], a)));
+        }
+        for (size_t i = 0; i < cut.positions.size(); ++i) {
+            exact = exact && near(cut.values[i], cut.positions[i][0] + 2.0f * cut.positions[i][1], 1e-4f);
+        }
+        check(near(area, 4.0f, 1e-3f) && exact, "a slice of the mixed cube covers its cross-section, with the field's values");
     }
 
     std::cout << "\nslice\n";

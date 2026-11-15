@@ -9,7 +9,8 @@
 //   .vtr  RectilinearGrid    RectilinearScalarField3D / RectilinearVectorField3D
 //   .vts  StructuredGrid     CurvilinearScalarField3D / CurvilinearVectorField3D
 //   .vtu  UnstructuredGrid   UnstructuredScalarField3D / UnstructuredVectorField3D (tetrahedra,
-//                            type 10, and hexahedra, type 12)
+//                            type 10, hexahedra, 12, wedges, 13, pyramids, 14, and voxels, 11,
+//                            as hexahedra)
 //   .pvd  Collection         the time steps of a series: a time and a file each (readPvd)
 //
 // Every way the format stores an array is read: ascii, binary (base64 in the element) and
@@ -1102,15 +1103,23 @@ namespace vis::io
                 for (size_t c = 0; c < cellCount; ++c) {
                     const size_t end = size_t(offsets[c]);
                     const int64_t t = types[c];
-                    if ((t != 10 && t != 12) || end - begin != size_t(t == 10 ? 4 : 8)) {
-                        return fail("cell type " + std::to_string(t) + " is not read (tetrahedra 10 and hexahedra 12 are)");
+                    // A voxel (11) is a hexahedron with its points in another order.
+                    const auto known = cellTypeFromVtk(t == 11 ? 12 : t);
+                    if (!known || end - begin != size_t(cellVertexCount(*known))) {
+                        return fail("cell type " + std::to_string(t) +
+                                    " is not read (tetrahedra 10, voxels 11, hexahedra 12, wedges 13 and pyramids 14 are)");
                     }
-                    cells.push_back({t == 10 ? CellType::Tetrahedron : CellType::Hexahedron, uint32_t(connectivity.size())});
+                    cells.push_back({*known, uint32_t(connectivity.size())});
                     for (size_t k = begin; k < end; ++k) {
                         if (ids[k] < 0 || ids[k] >= int64_t(pointCount)) {
                             return fail("a cell names point " + std::to_string(ids[k]) + " of " + std::to_string(pointCount));
                         }
                         connectivity.push_back(uint32_t(ids[k]));
+                    }
+                    if (t == 11) {
+                        const auto first = connectivity.end() - 8;
+                        std::swap(first[2], first[3]);
+                        std::swap(first[6], first[7]);
                     }
                     begin = end;
                 }

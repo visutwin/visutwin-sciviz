@@ -245,6 +245,21 @@ int main()
         check(u && u->positions == g.positions && u->values == g.values && u->connectivity == g.connectivity &&
                   u->cells.size() == 2 && u->cells[1].type == CellType::Tetrahedron,
             "unstructured: hexahedron and tetrahedron round trip" + mode);
+
+        // A wedge on a pyramid.
+        UnstructuredScalarField3D w;
+        w.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0.5f, 0.5f, 1}, {0, 0, -1}, {1, 0, -1}, {0, 1, -1}};
+        w.values = {0, 1, 2, 3, 4, 5, 6, 7};
+        w.cells = {{CellType::Pyramid, 0}, {CellType::Wedge, 5}};
+        w.connectivity = {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 3};
+        w.updateDomain();
+        writeVtk(file("w.vtk"), w, binary, "t");
+        const auto rw = readVtk(file("w.vtk"));
+        const auto& uw = rw.value ? rw.value->unstructuredScalars : nullptr;
+        check(uw && uw->positions == w.positions && uw->values == w.values && uw->connectivity == w.connectivity &&
+                  uw->cells.size() == 2 && uw->cells[0].type == CellType::Pyramid && uw->cells[1].type == CellType::Wedge &&
+                  uw->cells[1].offset == 5,
+            "unstructured: pyramid and wedge round trip" + mode);
     }
     {
         write("rect.vtk", "# vtk DataFile Version 3.0\nrect\nASCII\nDATASET RECTILINEAR_GRID\nDIMENSIONS 2 3 1\n"
@@ -274,6 +289,17 @@ int main()
         check(r && r.value->unstructuredScalars && r.value->unstructuredScalars->cells.size() == 1, "the 5.1 OFFSETS / CONNECTIVITY cells");
     }
     {
+        write("vox.vtk", "# vtk DataFile Version 3.0\nvoxel and wedge\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 10 float\n"
+                         "0 0 0 1 0 0 0 1 0 1 1 0 0 0 1 1 0 1 0 1 1 1 1 1 2 0 0 2 0 1\n"
+                         "CELLS 2 16\n8 0 1 2 3 4 5 6 7\n6 1 8 3 5 9 7\nCELL_TYPES 2\n11\n13\n"
+                         "POINT_DATA 10\nSCALARS x float 1\nLOOKUP_TABLE default\n0 1 0 1 0 1 0 1 2 2\n");
+        const auto rvox = readVtk(file("vox.vtk"));
+        const auto& vox = rvox.value ? rvox.value->unstructuredScalars : nullptr;
+        check(vox && vox->cells.size() == 2 && vox->cells[0].type == CellType::Hexahedron && vox->cells[1].type == CellType::Wedge &&
+                  vox->connectivity == std::vector<uint32_t>{0, 1, 3, 2, 4, 5, 7, 6, 1, 8, 3, 5, 9, 7},
+            "a voxel (type 11) is read as a hexahedron, its points reordered; a wedge (13) as it is");
+        check(vox && near(vox->sampleAt({0.25f, 0.5f, 0.75f}), 0.25f, 1e-5f) && near(vox->sampleAt({1.5f, 0.2f, 0.5f}), 1.5f, 1e-5f),
+            "and both sample the field x they carry");
         write("tri.vtk", "# vtk DataFile Version 3.0\ntri\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 3 float\n0 0 0 1 0 0 0 1 0\n"
                          "CELLS 1 4\n3 0 1 2\nCELL_TYPES 1\n5\nPOINT_DATA 3\nSCALARS s float 1\nLOOKUP_TABLE default\n0 1 2\n");
         const auto r = readVtk(file("tri.vtk"));
@@ -432,6 +458,14 @@ int main()
         const auto& u = ru.value ? ru.value->unstructuredScalars : nullptr;
         check(u && u->valid() && u->cells.size() == 2 && u->cells[1].offset == 4 && u->connectivity[7] == 4 && u->values[4] == 4.0f,
             "an unstructured grid: two tetrahedra, their offsets being where each one ends");
+        write("p.vtu", vtu("0 1 2 3 4 0 1 2 3", "5 9", "14 10", 2));
+        const auto rp = readVtkXml(file("p.vtu"));
+        const auto& up = rp.value ? rp.value->unstructuredScalars : nullptr;
+        check(up && up->cells.size() == 2 && up->cells[0].type == CellType::Pyramid && up->cells[1].type == CellType::Tetrahedron &&
+                  up->cells[1].offset == 5,
+            "a pyramid (type 14) beside a tetrahedron");
+        write("badp.vtu", vtu("0 1 2 3", "4", "14", 1));
+        check(!readVtkXml(file("badp.vtu")), "a pyramid of four points is refused");
         write("tri.vtu", vtu("0 1 2", "3", "5", 1));
         const auto rt = readVtkXml(file("tri.vtu"));
         check(!rt && rt.error.find("cell type 5") != std::string::npos, "a triangle cell is refused, by type");

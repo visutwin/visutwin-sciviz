@@ -1,14 +1,20 @@
 //
 // Unstructured 3D grids: explicit vertex positions and cell connectivity tables.
 //
-// Supports tetrahedral (4 vertices) and hexahedral (8 vertices) cells with
-// mixed cell types in the same mesh.  Field data is vertex-centered.
+// Supports tetrahedra (4 vertices), pyramids (5), wedges (6) and hexahedra (8), mixed in the
+// same mesh, their vertices in VTK's order.  Field data is vertex-centered.
 //
 // Point location uses a uniform grid acceleration structure that is built
 // lazily on first sample and rebuilt when the version changes.
 //
 // Tetrahedral cells use exact barycentric interpolation (linear).
-// Hexahedral cells use Newton iteration on isoparametric coordinates.
+// The other cells use Newton iteration on isoparametric coordinates.
+//
+// cellTetrahedra() splits any cell into tetrahedra, for the algorithms that work on those
+// (contouring, clipping). The diagonal it puts across a quadrilateral face starts at the face's
+// lowest-numbered vertex, whatever the cell, so two cells that share a face split it alike and
+// what is built from the tetrahedra closes across it (Dompierre et al., "How to subdivide
+// pyramids, prisms and hexahedra into tetrahedra", 1999).
 //
 // The vector and the scalar field are one implementation (detail_unstructured::UnstructuredGrid3D)
 // over their value type: the geometry, the locator, the containment tests and the
@@ -20,6 +26,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <cmath>
@@ -35,12 +42,100 @@
 
 namespace vis
 {
-    /// Cell types supported by the unstructured grids.
+    /// Cell types supported by the unstructured grids. A type's value is its vertex count. The
+    /// vertices are in VTK's order: a pyramid's base 0-3 round, then its apex; a wedge's one
+    /// triangle 0-2, then the other 3-5 with 3 over 0; a hexahedron's bottom 0-3 round, then its
+    /// top 4-7 with 4 over 0.
     enum class CellType : uint8_t
     {
-        Tetrahedron = 4,    ///< 4 vertices, linear (barycentric) interpolation
-        Hexahedron  = 8,    ///< 8 vertices, trilinear (isoparametric) interpolation
+        Tetrahedron = 4,    ///< linear (barycentric) interpolation
+        Pyramid     = 5,    ///< bilinear base, linear to the apex
+        Wedge       = 6,    ///< linear in its triangles, linear between them
+        Hexahedron  = 8,    ///< trilinear
     };
+
+    /// How many vertices a cell of the type has.
+    [[nodiscard]] constexpr int cellVertexCount(const CellType type) { return static_cast<int>(type); }
+
+    /// VTK's number for a cell type (10 tetrahedron, 12 hexahedron, 13 wedge, 14 pyramid).
+    [[nodiscard]] constexpr int vtkCellType(const CellType type)
+    {
+        switch (type) {
+            case CellType::Tetrahedron: return 10;
+            case CellType::Hexahedron: return 12;
+            case CellType::Wedge: return 13;
+            case CellType::Pyramid: return 14;
+        }
+        return 0;
+    }
+
+    /// The cell type of a VTK cell number, or none for one the grids do not hold.
+    [[nodiscard]] constexpr std::optional<CellType> cellTypeFromVtk(const long long vtkType)
+    {
+        switch (vtkType) {
+            case 10: return CellType::Tetrahedron;
+            case 12: return CellType::Hexahedron;
+            case 13: return CellType::Wedge;
+            case 14: return CellType::Pyramid;
+            default: return std::nullopt;
+        }
+    }
+
+    /// emit({a, b, c, d}) for each tetrahedron a cell (its vertex numbers at `c`) splits into:
+    /// 1 for a tetrahedron, 2 for a pyramid, 3 for a wedge, 6 for a hexahedron. The diagonal
+    /// across each quadrilateral face starts at the face's lowest-numbered vertex, so cells that
+    /// share a face split it alike. A grid numbered like a structured one gets its hexahedra
+    /// split round their 0-6 diagonal. The tetrahedra are not wound one way.
+    template <class Emit>
+    void cellTetrahedra(const CellType type, const uint32_t* c, Emit&& emit)
+    {
+        using Tet = std::array<uint32_t, 4>;
+        // The two triangles of the quad a b c d (round), split from its lowest vertex, each with
+        // the apex.
+        auto quad = [&](const uint32_t a, const uint32_t b, const uint32_t cc, const uint32_t d, const uint32_t apex) {
+            if (std::min(a, cc) < std::min(b, d)) {
+                emit(Tet{a, b, cc, apex});
+                emit(Tet{a, cc, d, apex});
+            } else {
+                emit(Tet{b, cc, d, apex});
+                emit(Tet{b, d, a, apex});
+            }
+        };
+        switch (type) {
+            case CellType::Tetrahedron:
+                emit(Tet{c[0], c[1], c[2], c[3]});
+                break;
+            case CellType::Pyramid:
+                quad(c[0], c[1], c[2], c[3], c[4]);
+                break;
+            case CellType::Wedge: {
+                // Turned (and its triangles swapped) so that the lowest vertex is p[0]: the two
+                // quads on it are then split from it, which leaves a pyramid over the third.
+                std::array<uint32_t, 6> p{c[0], c[1], c[2], c[3], c[4], c[5]};
+                const auto lowest = static_cast<int>(std::min_element(p.begin(), p.end()) - p.begin());
+                if (lowest >= 3) {
+                    std::swap_ranges(p.begin(), p.begin() + 3, p.begin() + 3);
+                }
+                std::rotate(p.begin(), p.begin() + lowest % 3, p.begin() + 3);
+                std::rotate(p.begin() + 3, p.begin() + 3 + lowest % 3, p.end());
+                emit(Tet{p[0], p[4], p[5], p[3]});
+                quad(p[1], p[2], p[5], p[4], p[0]);
+                break;
+            }
+            case CellType::Hexahedron: {
+                // From the lowest vertex, a pyramid to each of the three faces it is not on.
+                constexpr std::array<std::array<int, 4>, 6> faces{{{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5},
+                    {2, 3, 7, 6}, {3, 0, 4, 7}}};
+                const auto lowest = static_cast<int>(std::min_element(c, c + 8) - c);
+                for (const auto& f : faces) {
+                    if (f[0] != lowest && f[1] != lowest && f[2] != lowest && f[3] != lowest) {
+                        quad(c[f[0]], c[f[1]], c[f[2]], c[f[3]], c[lowest]);
+                    }
+                }
+                break;
+            }
+        }
+    }
 
     /// Descriptor for a single cell: its type and offset into the connectivity array.
     struct CellDescriptor
@@ -123,6 +218,78 @@ namespace vis
             }
         }
 
+        // ── Wedge and pyramid geometry ─────────────────────────────────────
+
+        /// The shape functions of a wedge or a pyramid at parametric (r, s, t), and their
+        /// derivatives by r, s and t. A wedge: (r, s) over the triangle r, s >= 0, r + s <= 1 and
+        /// t from 0 (vertices 0-2) to 1 (3-5). A pyramid: (r, s) over the base's unit square, t
+        /// from 0 (the base) to 1 (the apex).
+        inline void shapeFunctions(const CellType type, const float r, const float s, const float t, float w[6], float d[6][3])
+        {
+            if (type == CellType::Wedge) {
+                const float l = 1.0f - r - s, b = 1.0f - t;
+                const float weights[6] = {l * b, r * b, s * b, l * t, r * t, s * t};
+                const float derivatives[6][3] = {{-b, -b, -l}, {b, 0, -r}, {0, b, -s}, {-t, -t, l}, {t, 0, r}, {0, t, s}};
+                std::copy(weights, weights + 6, w);
+                std::copy(&derivatives[0][0], &derivatives[0][0] + 18, &d[0][0]);
+            } else {
+                const float a = 1.0f - r, b = 1.0f - s, c = 1.0f - t;
+                const float weights[6] = {a * b * c, r * b * c, r * s * c, a * s * c, t, 0};
+                const float derivatives[6][3] = {{-b * c, -a * c, -a * b}, {b * c, -r * c, -r * b}, {s * c, r * c, -r * s},
+                    {-s * c, a * c, -a * s}, {0, 0, 1}, {0, 0, 0}};
+                std::copy(weights, weights + 6, w);
+                std::copy(&derivatives[0][0], &derivatives[0][0] + 18, &d[0][0]);
+            }
+        }
+
+        /// The parametric coordinates of a point in a wedge or a pyramid, by Newton iteration
+        /// from its middle. False when it does not get there (a point well outside, where the
+        /// mapping has no inverse to find).
+        inline bool cellParametric(const CellType type, const Vec3f* verts, const Vec3f& worldPos, float& r, float& s, float& t)
+        {
+            using namespace vecmath;
+            const int n = cellVertexCount(type);
+            float size = 0.0f;
+            for (int i = 1; i < n; ++i) {
+                size = std::max(size, length(sub(verts[i], verts[0])));
+            }
+            if (type == CellType::Wedge) {
+                r = s = 1.0f / 3.0f;
+                t = 0.5f;
+            } else {
+                r = s = 0.5f;
+                t = 0.25f;
+            }
+            float residualLength = 0.0f;
+            for (int iter = 0; iter < 20; ++iter) {
+                float w[6], d[6][3];
+                shapeFunctions(type, r, s, t, w, d);
+                Vec3f mapped{0.0f, 0.0f, 0.0f};
+                Mat3f J{};
+                for (int i = 0; i < n; ++i) {
+                    addWeighted(mapped, w[i], verts[i]);
+                    for (int row = 0; row < 3; ++row) {
+                        for (int col = 0; col < 3; ++col) {
+                            J.m[row * 3 + col] += d[i][col] * verts[i][static_cast<size_t>(row)];
+                        }
+                    }
+                }
+                const Vec3f residual = sub(mapped, worldPos);
+                residualLength = length(residual);
+                if (residualLength <= 1.0e-6f * size) {
+                    return true;
+                }
+                const Vec3f delta = solve3x3(J, residual);
+                r -= delta[0];
+                s -= delta[1];
+                t -= delta[2];
+                if (!std::isfinite(r) || !std::isfinite(s) || !std::isfinite(t)) {
+                    return false;
+                }
+            }
+            return residualLength <= 1.0e-4f * size;
+        }
+
         /// The barycentric coordinates of a point in a tetrahedron; false for a degenerate one.
         inline bool tetBarycentric(const Vec3f& v0, const Vec3f& v1, const Vec3f& v2, const Vec3f& v3,
             const Vec3f& worldPos, float b[4])
@@ -144,8 +311,8 @@ namespace vis
             return true;
         }
 
-        /// An unstructured grid of tetrahedra and hexahedra with a `Value` (float or Vec3f) at
-        /// every vertex.
+        /// An unstructured grid of tetrahedra, pyramids, wedges and hexahedra with a `Value`
+        /// (float or Vec3f) at every vertex.
         ///
         /// Layout:
         ///   positions[i]     = world position of vertex i
@@ -221,7 +388,7 @@ namespace vis
             }
 
             /// Whether the cell contains the point (barycentric for a tetrahedron, parametric for
-            /// a hexahedron, after its bounding box), with a small tolerance on the faces.
+            /// the others, after their bounding box), with a small tolerance on the faces.
             [[nodiscard]] bool cellContains(const uint32_t cellIdx, const Vec3f& worldPos) const
             {
                 const auto& cell = cells[cellIdx];
@@ -235,17 +402,18 @@ namespace vis
                     }
                     return b[0] >= eps && b[1] >= eps && b[2] >= eps && b[3] >= eps;
                 }
-                if (cell.type != CellType::Hexahedron) {
+                const int n = cellVertexCount(cell.type);
+                if (n != 5 && n != 6 && n != 8) {
                     return false;
                 }
                 Vec3f verts[8];
-                for (int i = 0; i < 8; ++i) {
+                for (int i = 0; i < n; ++i) {
                     verts[i] = positions[connectivity[cell.offset + i]];
                 }
                 constexpr float pad = 1.0e-6f;
                 for (int a = 0; a < 3; ++a) {
                     float lo = verts[0][a], hi = verts[0][a];
-                    for (int i = 1; i < 8; ++i) {
+                    for (int i = 1; i < n; ++i) {
                         lo = std::min(lo, verts[i][a]);
                         hi = std::max(hi, verts[i][a]);
                     }
@@ -254,9 +422,19 @@ namespace vis
                     }
                 }
                 float r, s, t;
-                hexParametric(verts, worldPos, r, s, t);
-                constexpr float margin = 1.0f + 1.0e-4f;
-                return r >= -margin && r <= margin && s >= -margin && s <= margin && t >= -margin && t <= margin;
+                if (cell.type == CellType::Hexahedron) {
+                    hexParametric(verts, worldPos, r, s, t);
+                    constexpr float margin = 1.0f + 1.0e-4f;
+                    return r >= -margin && r <= margin && s >= -margin && s <= margin && t >= -margin && t <= margin;
+                }
+                if (!cellParametric(cell.type, verts, worldPos, r, s, t)) {
+                    return false;
+                }
+                constexpr float m = 1.0e-4f;
+                if (cell.type == CellType::Wedge) {
+                    return r >= -m && s >= -m && r + s <= 1.0f + m && t >= -m && t <= 1.0f + m;
+                }
+                return r >= -m && r <= 1.0f + m && s >= -m && s <= 1.0f + m && t >= -m && t <= 1.0f + m;
             }
 
         private:
@@ -284,6 +462,28 @@ namespace vis
                     float w[8];
                     hexWeights(std::clamp(r, -1.0f, 1.0f), std::clamp(s, -1.0f, 1.0f), std::clamp(t, -1.0f, 1.0f), w);
                     for (int i = 0; i < 8; ++i) {
+                        addWeighted(result, w[i], values[connectivity[cell.offset + i]]);
+                    }
+                } else if (cell.type == CellType::Wedge || cell.type == CellType::Pyramid) {
+                    const int n = cellVertexCount(cell.type);
+                    Vec3f verts[6];
+                    for (int i = 0; i < n; ++i) {
+                        verts[i] = positions[connectivity[cell.offset + i]];
+                    }
+                    float r, s, t;
+                    cellParametric(cell.type, verts, worldPos, r, s, t);
+                    // Kept inside the cell, for a point found within the faces' tolerance.
+                    r = std::clamp(r, 0.0f, 1.0f);
+                    s = std::clamp(s, 0.0f, 1.0f);
+                    t = std::clamp(t, 0.0f, 1.0f);
+                    if (cell.type == CellType::Wedge && r + s > 1.0f) {
+                        const float sum = r + s;
+                        r /= sum;
+                        s /= sum;
+                    }
+                    float w[6], d[6][3];
+                    shapeFunctions(cell.type, r, s, t, w, d);
+                    for (int i = 0; i < n; ++i) {
                         addWeighted(result, w[i], values[connectivity[cell.offset + i]]);
                     }
                 }
@@ -396,7 +596,7 @@ namespace vis
         };
     }
 
-    /// Unstructured 3D vector field: a Vec3f at every vertex of tetrahedra and hexahedra.
+    /// Unstructured 3D vector field: a Vec3f at every vertex of its cells.
     struct UnstructuredVectorField3D : public IVectorField3D, public detail_unstructured::UnstructuredGrid3D<Vec3f>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }
@@ -404,7 +604,7 @@ namespace vis
         [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override { return sampleTrilinear(worldPos); }
     };
 
-    /// Unstructured 3D scalar field: a float at every vertex of tetrahedra and hexahedra.
+    /// Unstructured 3D scalar field: a float at every vertex of its cells.
     struct UnstructuredScalarField3D : public IScalarField3D, public detail_unstructured::UnstructuredGrid3D<float>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }

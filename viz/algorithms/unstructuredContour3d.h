@@ -4,10 +4,10 @@
 // Created by Arnis Lektauers on 10.11.2026
 //
 // Isosurfaces and plane slices of unstructured scalar fields (UnstructuredScalarField3D), by
-// marching tetrahedra. A hexahedron is split into the six tetrahedra around its 0-6 diagonal (the
-// Kuhn split), which neighbouring hexahedra of a structured-like mesh split the same way along
-// their shared faces, so the surface closes across them. Vertices on a grid edge are shared, so
-// the result is one connected mesh.
+// marching tetrahedra. A pyramid, a wedge and a hexahedron are split into tetrahedra first
+// (cellTetrahedra), the diagonal across each quadrilateral face from its lowest-numbered vertex,
+// so that cells of any kind split the faces they share alike and the surface closes across them.
+// Vertices on a grid edge are shared, so the result is one connected mesh.
 //
 // The isosurface faces as the uniform-grid extractors' do (MarchingCubesParams::flipNormals):
 // triangles and normals toward lower values by default. A slice faces along the plane's normal,
@@ -98,10 +98,6 @@ namespace vis
         }
 
     private:
-        /// The six tetrahedra of a hexahedron (VTK corner order) around its 0-6 diagonal.
-        static constexpr std::array<std::array<int, 4>, 6> kHexTets{{
-            {0, 1, 2, 6}, {0, 1, 5, 6}, {0, 3, 2, 6}, {0, 3, 7, 6}, {0, 4, 5, 6}, {0, 4, 7, 6}}};
-
         /// For every tetrahedron the level set crosses: its vertices, them reordered with the
         /// `inside` ones (level >= iso) first, and the crossed edges as pairs into that order.
         template <class Level, class Emit>
@@ -135,14 +131,7 @@ namespace vis
                 emit(tet, order, inside, edges, edgeCount);
             };
             for (const auto& cell : field.cells) {
-                const uint32_t* c = &field.connectivity[cell.offset];
-                if (cell.type == CellType::Tetrahedron) {
-                    tetrahedron({c[0], c[1], c[2], c[3]});
-                } else if (cell.type == CellType::Hexahedron) {
-                    for (const auto& t : kHexTets) {
-                        tetrahedron({c[t[0]], c[t[1]], c[t[2]], c[t[3]]});
-                    }
-                }
+                cellTetrahedra(cell.type, &field.connectivity[cell.offset], tetrahedron);
             }
         }
 

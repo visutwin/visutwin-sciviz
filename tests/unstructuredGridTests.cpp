@@ -13,7 +13,10 @@
 #include <iostream>
 #include <string>
 
+#include <random>
+#include <numeric>
 #include "support/check.h"
+#include "support/mixedGrid.h"
 #include "viz/types/unstructuredGrid3d.h"
 
 using namespace vis;
@@ -153,6 +156,125 @@ int main()
             exact = exact && near(grid.sampleAt(p), p[0] + 2.0f * p[1] + 3.0f * p[2], 1e-4f);
         }
         check(exact, "a linear field over five tetrahedra is reproduced exactly");
+    }
+
+    std::cout << "\nwedges and pyramids\n";
+    {
+        // A linear field is reproduced by every cell kind, so wherever a point of the cube is
+        // found, and in whichever cell, it must sample exactly: a point that no cell claims
+        // samples as 0, one interpolated wrongly as something else.
+        auto linear = [](const Vec3f& p) { return 3.0f + p[0] + 2.0f * p[1] - 1.5f * p[2]; };
+        std::mt19937 random(3);
+        std::uniform_real_distribution<float> inCube(-1.0f, 1.0f);
+        struct Case { MixedCells kinds; const char* what; };
+        for (const Case& c : {Case{MixedCells::Wedges, "wedges"}, Case{MixedCells::Pyramids, "pyramids"},
+                 Case{MixedCells::All, "hexahedra, wedges and pyramids together"}}) {
+            const auto grid = mixedGrid<UnstructuredScalarField3D>(linear, 4, c.kinds);
+            float worst = 0.0f;
+            for (int i = 0; i < 4000; ++i) {
+                const Vec3f p{inCube(random), inCube(random), inCube(random)};
+                worst = std::max(worst, std::abs(grid.sampleAt(p) - linear(p)));
+            }
+            check(worst < 1e-4f, std::string("a linear field is reproduced everywhere in a cube of ") + c.what);
+            // On vertices, faces and edges: the grid's own points and the cells' centres.
+            float onVertices = 0.0f;
+            for (size_t v = 0; v < grid.vertexCount(); ++v) {
+                onVertices = std::max(onVertices, std::abs(grid.sampleAt(grid.positions[v]) - grid.values[v]));
+            }
+            check(onVertices < 1e-4f, "and at its vertices (a pyramid's apex among them)");
+        }
+        const auto all = mixedGrid<UnstructuredScalarField3D>(linear, 4);
+        check(cellCount(all, CellType::Wedge) > 0 && cellCount(all, CellType::Pyramid) > 0 && cellCount(all, CellType::Hexahedron) > 0 &&
+                  near(float(cellVolume(all)), 8.0f, 1e-4f),
+            "the mixed cube holds every kind, and they fill it");
+        check(all.sampleAt({1.5f, 0.0f, 0.0f}) == 0.0f, "outside it samples as 0");
+
+        // One wedge and one pyramid, not axis-aligned, with a field that is not linear: the
+        // value is the cell's own interpolation of its vertices'.
+        UnstructuredScalarField3D wedge;
+        wedge.positions = {{0, 0, 0}, {2, 0, 0.2f}, {0, 1.5f, 0}, {0.1f, 0, 1}, {2.2f, 0.1f, 1.3f}, {0, 1.4f, 1.1f}};
+        wedge.values = {0, 1, 2, 3, 5, 8};
+        wedge.cells.push_back({CellType::Wedge, 0});
+        wedge.connectivity = {0, 1, 2, 3, 4, 5};
+        wedge.updateDomain();
+        {
+            const float r = 0.3f, s = 0.25f, t = 0.6f, l = 1 - r - s;
+            const float w[6] = {l * (1 - t), r * (1 - t), s * (1 - t), l * t, r * t, s * t};
+            Vec3f p{0, 0, 0};
+            float value = 0.0f;
+            for (int i = 0; i < 6; ++i) {
+                p = vecmath::add(p, vecmath::scale(wedge.positions[size_t(i)], w[i]));
+                value += w[i] * wedge.values[size_t(i)];
+            }
+            check(near(wedge.sampleAt(p), value, 1e-4f), "a skewed wedge interpolates by its shape functions");
+            check(wedge.cellContains(0, p) && !wedge.cellContains(0, {1.9f, 1.3f, 0.5f}),
+                "and holds the points inside it only (not all of its bounding box)");
+        }
+        UnstructuredScalarField3D pyramid;
+        pyramid.positions = {{0, 0, 0}, {2, 0, 0}, {2.2f, 1.8f, 0.3f}, {0, 2, 0}, {0.8f, 0.9f, 1.5f}};
+        pyramid.values = {1, 2, 4, 3, 10};
+        pyramid.cells.push_back({CellType::Pyramid, 0});
+        pyramid.connectivity = {0, 1, 2, 3, 4};
+        pyramid.updateDomain();
+        {
+            bool exact = true;
+            for (const auto [r, s, t] : {std::array{0.3f, 0.6f, 0.2f}, {0.9f, 0.1f, 0.5f}, {0.5f, 0.5f, 0.97f}, {0.2f, 0.8f, 0.0f}}) {
+                const float w[5] = {(1 - r) * (1 - s) * (1 - t), r * (1 - s) * (1 - t), r * s * (1 - t), (1 - r) * s * (1 - t), t};
+                Vec3f p{0, 0, 0};
+                float value = 0.0f;
+                for (int i = 0; i < 5; ++i) {
+                    p = vecmath::add(p, vecmath::scale(pyramid.positions[size_t(i)], w[i]));
+                    value += w[i] * pyramid.values[size_t(i)];
+                }
+                exact = exact && near(pyramid.sampleAt(p), value, 2e-4f);
+            }
+            check(exact, "a pyramid with a warped base interpolates by its shape functions, near its apex too");
+            check(near(pyramid.sampleAt(pyramid.positions[4]), 10.0f, 1e-4f) && !pyramid.cellContains(0, {0.1f, 0.1f, 1.4f}),
+                "at the apex it has the apex's value; beside the apex, in the box, it holds nothing");
+        }
+        const auto flow = mixedGrid<UnstructuredVectorField3D>([](const Vec3f& p) { return Vec3f{p[1], -p[0], 0.5f * p[2]}; }, 4);
+        const Vec3f at{0.31f, -0.52f, 0.77f};
+        const Vec3f sampled = flow.sampleAt(at);
+        check(near(sampled[0], at[1], 1e-4f) && near(sampled[1], -at[0], 1e-4f) && near(sampled[2], 0.5f * at[2], 1e-4f),
+            "a vector field over the mixed cube likewise");
+    }
+
+    std::cout << "\nsplitting into tetrahedra\n";
+    {
+        // Each kind's tetrahedra fill it: their volume is the cell's.
+        auto one = [](const CellType type, std::vector<Vec3f> positions, const double volume, const size_t count) {
+            UnstructuredScalarField3D g;
+            g.positions = std::move(positions);
+            g.values.assign(g.positions.size(), 0.0f);
+            g.cells.push_back({type, 0});
+            g.connectivity.resize(g.positions.size());
+            std::iota(g.connectivity.begin(), g.connectivity.end(), 0u);
+            bool every = true;
+            // Whatever the vertices' numbers: every way of numbering the same cell.
+            std::vector<uint32_t> numbers(g.positions.size());
+            std::iota(numbers.begin(), numbers.end(), 0u);
+            std::mt19937 random(5);
+            for (int trial = 0; trial < 50; ++trial) {
+                std::shuffle(numbers.begin(), numbers.end(), random);
+                UnstructuredScalarField3D h = g;
+                for (size_t v = 0; v < numbers.size(); ++v) h.positions[numbers[v]] = g.positions[v];
+                h.connectivity = numbers;
+                size_t tets = 0;
+                cellTetrahedra(type, h.connectivity.data(), [&](const std::array<uint32_t, 4>&) { ++tets; });
+                every = every && tets == count && near(float(cellVolume(h)), float(volume), 1e-5f);
+            }
+            return every;
+        };
+        check(one(CellType::Pyramid, {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0.5f, 0.5f, 1}}, 1.0 / 3.0, 2),
+            "a pyramid: two tetrahedra with its volume, however its vertices are numbered");
+        check(one(CellType::Wedge, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}}, 0.5, 3),
+            "a wedge: three");
+        check(one(CellType::Hexahedron, {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}, 1.0, 6),
+            "a hexahedron: six");
+        check(vtkCellType(CellType::Wedge) == 13 && vtkCellType(CellType::Pyramid) == 14 && cellTypeFromVtk(13) == CellType::Wedge &&
+                  cellTypeFromVtk(14) == CellType::Pyramid && cellTypeFromVtk(10) == CellType::Tetrahedron && !cellTypeFromVtk(5) &&
+                  cellVertexCount(CellType::Pyramid) == 5 && cellVertexCount(CellType::Wedge) == 6,
+            "the kinds have VTK's numbers and their vertex counts");
     }
 
     return finish("unstructured-grid");

@@ -15,6 +15,7 @@
 
 #include "support/check.h"
 #include "support/meshChecks.h"
+#include "support/mixedGrid.h"
 #include "viz/algorithms/unstructuredFilters.h"
 
 using namespace vis;
@@ -58,37 +59,9 @@ namespace
         return g;
     }
 
-    /// The cells' volume: a tetrahedron's, a hexahedron's as its six tetrahedra.
-    template <class Grid>
-    double cellVolume(const Grid& g)
-    {
-        using namespace vecmath;
-        auto tet = [&](const uint32_t a, const uint32_t b, const uint32_t c, const uint32_t d) {
-            return std::abs(double(dot(sub(g.positions[b], g.positions[a]),
-                       cross(sub(g.positions[c], g.positions[a]), sub(g.positions[d], g.positions[a]))))) / 6.0;
-        };
-        double volume = 0.0;
-        for (const auto& cell : g.cells) {
-            const uint32_t* c = &g.connectivity[cell.offset];
-            if (cell.type == CellType::Tetrahedron) {
-                volume += tet(c[0], c[1], c[2], c[3]);
-            } else {
-                for (const auto& t : kTets) volume += tet(c[t[0]], c[t[1]], c[t[2]], c[t[3]]);
-            }
-        }
-        return volume;
-    }
-
     bool rel(const double value, const double expected, const double tolerance)
     {
         return std::abs(value - expected) <= tolerance * std::abs(expected);
-    }
-
-    size_t count(const UnstructuredScalarField3D& g, const CellType type)
-    {
-        size_t n = 0;
-        for (const auto& cell : g.cells) n += cell.type == type;
-        return n;
     }
 }
 
@@ -130,7 +103,7 @@ int main()
             for (int y = 0; y <= N; ++y)
                 for (int x = 0; x <= N; ++x) volume.at(x, y, z) = -1.0f + 2.0f * x / N;
         const auto fromVolume = thresholdVolume(volume, -0.5f, 0.5f);
-        check(fromVolume.cellCount() == 4 * N * N && count(fromVolume, CellType::Hexahedron) == fromVolume.cellCount() &&
+        check(fromVolume.cellCount() == 4 * N * N && cellCount(fromVolume, CellType::Hexahedron) == fromVolume.cellCount() &&
                   rel(cellVolume(fromVolume), 4.0, 1e-5) && near(fromVolume.sampleAt({0.3f, 0.2f, -0.7f}), 0.3f, 1e-5f),
             "a uniform volume's cells in the range, as hexahedra at their places");
         volume.missing.assign(volume.data.size(), 0);
@@ -162,7 +135,7 @@ int main()
         const auto part = clipByPlane(g, {{0.1f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}});
         check(rel(cellVolume(part), 3.6, 1e-4), "the cells' volume is the kept part's" + which);
         if (!tets) {
-            check(count(part, CellType::Hexahedron) == 3 * N * N && count(part, CellType::Tetrahedron) > 0,
+            check(cellCount(part, CellType::Hexahedron) == 3 * N * N && cellCount(part, CellType::Tetrahedron) > 0,
                 "cells wholly kept stay hexahedra, the cut ones become tetrahedra");
         }
         float lowest = 1.0f;
@@ -210,6 +183,39 @@ int main()
             "its boundary surface closed, the sphere");
         const auto rest = clipByScalar(g, 0.8f);
         check(rel(cellVolume(rest) + cellVolume(ball), 8.0, 1e-4), "what is above and what is below make up the cube");
+    }
+
+    std::cout << "\nevery kind of cell\n";
+    for (const bool shuffled : {false, true}) {
+        const std::string which = shuffled ? " (vertices numbered at random)" : "";
+        const auto g = mixedGrid<UnstructuredScalarField3D>(xOf, N, MixedCells::All, shuffled);
+        const IsosurfaceMesh whole = toIsosurfaceMesh(boundarySurface(g));
+        check(isClosed(whole) && rel(meshArea(whole), 24.0, 1e-5) && rel(meshVolume(whole), 8.0, 1e-5),
+            "the boundary surface of hexahedra, wedges and pyramids together is the cube's" + which);
+        const auto slab = thresholdCells(g, -0.5f, 0.5f);
+        check(rel(cellVolume(slab), 4.0, 1e-5) && cellCount(slab, CellType::Wedge) > 0 &&
+                  cellCount(slab, CellType::Pyramid) > 0 && cellCount(slab, CellType::Hexahedron) > 0,
+            "a threshold keeps the slab's cells, of every kind");
+        const auto part = clipByPlane(g, {{0.1f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}});
+        const IsosurfaceMesh skin = toIsosurfaceMesh(boundarySurface(part));
+        check(rel(cellVolume(part), 3.6, 1e-4) && cellCount(part, CellType::Wedge) > 0 &&
+                  cellCount(part, CellType::Pyramid) > 0,
+            "a plane's clip keeps the part's volume, the cells it does not cross as they were");
+        check(isClosed(skin) && rel(meshArea(skin), 15.2, 1e-4) && rel(meshVolume(skin), 3.6, 1e-4),
+            "and its boundary surface is the box, closed: cut cells of every kind agree on their faces");
+        const auto half = clipByPlane(g, {{0.0f, 0.0f, 0.0f}, {1.0f, 2.0f, 3.0f}});
+        const IsosurfaceMesh halfSkin = toIsosurfaceMesh(boundarySurface(half));
+        check(rel(cellVolume(half), 4.0, 1e-4) && isClosed(halfSkin) && rel(meshVolume(halfSkin), 4.0, 1e-4),
+            "an oblique plane through the centre keeps half, closed");
+        check(near(part.sampleAt({0.5f, 0.3f, -0.2f}), 0.5f, 1e-4f) && near(part.sampleAt({0.13f, -0.6f, 0.4f}), 0.13f, 1e-4f),
+            "the clipped grid samples as a grid");
+    }
+    {
+        const auto g = mixedGrid<UnstructuredScalarField3D>([](const Vec3f& p) { return vecmath::length(p); }, 16, MixedCells::All, true);
+        const auto ball = clipByScalar(g, 0.8f, false);
+        const IsosurfaceMesh skin = toIsosurfaceMesh(boundarySurface(ball));
+        check(rel(cellVolume(ball), 4.0 / 3.0 * pi * 0.512, 0.03) && isClosed(skin) && rel(meshVolume(skin), cellVolume(ball), 1e-4),
+            "clipped by the field's value: the ball, its boundary surface closed");
     }
 
     return finish("unstructured filters");
