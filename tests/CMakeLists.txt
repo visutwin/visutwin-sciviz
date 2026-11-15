@@ -73,6 +73,8 @@ visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-co
     isosurfaceComponentTests.cpp ENGINE LABELS engine)
 visutwin_viz_add_unit_test(visutwin-viz-streamlines-component-tests streamlines-component
     streamlinesComponentTests.cpp ENGINE LABELS engine)
+visutwin_viz_add_unit_test(visutwin-viz-hyperstreamlines-component-tests hyperstreamlines-component
+    hyperstreamlinesComponentTests.cpp ENGINE LABELS engine)
 
 # The C API, from C99 on the null backend, with canvas's C API beside it.
 if(TARGET visutwin-viz-c)

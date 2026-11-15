@@ -20,6 +20,7 @@
 #include "colorLegend.h"
 #include "isosurface.h"
 #include "pathlines.h"
+#include "hyperstreamlines.h"
 #include "streamSurface.h"
 #include "streamlines.h"
 #include "volumeAxes.h"
@@ -412,6 +413,59 @@ namespace vis
                     .describe("Its last.");
         }
 
+        void registerHyperStreamlines(PropertyRegistry& registry)
+        {
+            using S = HyperStreamlines;
+            auto type = registry.registerType<S>("hyperstreamlines",
+                "Hyperstreamlines of a symmetric tensor field: lines along one of its eigenvector fields, drawn as "
+                "tubes whose cross-section is an ellipse along the other two eigenvectors, as wide each way as "
+                "that eigenvalue is large, coloured by the eigenvalue followed. A line ends where it leaves the "
+                "box or reaches a degenerate point. The field is set from C++ (HyperStreamlines::setField) or "
+                "through the C API. Drawn by the entity's render component; a script on its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("along", &S::along, &S::setAlong)
+                    .options({{static_cast<int>(TensorEigenvector::Major), "major"}, {static_cast<int>(TensorEigenvector::Medium), "medium"},
+                        {static_cast<int>(TensorEigenvector::Minor), "minor"}})
+                    .describe("The eigenvector field the lines follow, by its eigenvalue's rank.")
+                .property("seedCount", &S::seedCount, &S::setSeedCount)
+                    .range(1.0f, 2000.0f, 1.0f)
+                    .describe("Seeds spread evenly through the seed box.")
+                .property("seedMin", &S::seedMin, &S::setSeedMin)
+                    .describe("The seed box's low corner, as fractions (0 to 1) of the field's box.")
+                .property("seedMax", &S::seedMax, &S::setSeedMax)
+                    .describe("Its high corner.")
+                .property("steps", &S::steps, &S::setSteps)
+                    .range(1.0f, 5000.0f, 1.0f)
+                    .describe("Steps each way from a seed, at most.")
+                .property("stepSize", &S::stepSize, &S::setStepSize)
+                    .range(0.0005f, 0.05f, 0.0005f)
+                    .describe("One step, as a fraction of the field's longest side.")
+                .property("radius", &S::radius, &S::setRadius)
+                    .range(0.001f, 0.2f, 0.001f)
+                    .describe("The half-width the largest cross eigenvalue is drawn with, as a fraction of the "
+                              "field's longest side; the others in proportion.")
+                .property("segments", &S::segments, &S::setSegments)
+                    .range(3.0f, 64.0f, 1.0f)
+                    .describe("Round a tube's cross-section.")
+                .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
+                    [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                .property("opacity", &S::opacity, &S::setOpacity)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("gloss", &S::gloss, &S::setGloss)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("lineCount", &S::lineCount)
+                    .describe("Lines traced (seeds that gave one).")
+                .property("vertexCount", &S::vertexCount)
+                .property("triangleCount", &S::triangleCount)
+                .property("valueMin", &S::valueMin)
+                    .describe("The eigenvalue followed, at its least along the lines.")
+                .property("valueMax", &S::valueMax)
+                    .describe("And at its largest.");
+        }
+
         void registerStreamSurface(PropertyRegistry& registry)
         {
             using S = StreamSurfaceComponent;
@@ -559,7 +613,7 @@ namespace vis
             using A = VolumeAxes;
             auto type = registry.registerType<A>("volumeAxes",
                 "Ticked axes along the edges of the box of another entity's data (source: its volumeRender, isosurface, "
-                "streamlines, pathlines or streamSurface): one edge for each of x, y and z, ticked at round numbers in "
+                "streamlines, pathlines, streamSurface or hyperstreamlines): one edge for each of x, y and z, ticked at round numbers in "
                 "the data's own coordinates and titled with the axis's name and unit. A script on an entity of its "
                 "own; the lines are drawn in the world, the labels on a screen (a screen component, added when the "
                 "entity has none) where the camera sees their ticks. The text needs a font file (fontFile) and a "
@@ -636,6 +690,9 @@ namespace vis
             }
             if (!registry.type("streamSurface")) {
                 registerStreamSurface(registry);
+            }
+            if (!registry.type("hyperstreamlines")) {
+                registerHyperStreamlines(registry);
             }
             if (!registry.type("colorLegend")) {
                 registerColorLegend(registry);

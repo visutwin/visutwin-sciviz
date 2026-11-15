@@ -35,6 +35,7 @@
 
 #include "viz/components/isosurface.h"
 #include "viz/components/pathlines.h"
+#include "viz/components/hyperstreamlines.h"
 #include "viz/components/streamSurface.h"
 #include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
@@ -57,6 +58,7 @@ namespace
         std::unordered_map<vtv_volume, std::shared_ptr<vis::Volume3D>> volumes;
         std::unordered_map<vtv_vector_field, std::shared_ptr<vis::VectorField3D>> fields;
         std::unordered_map<vtv_selection, std::shared_ptr<vis::Selection>> selections;
+        std::unordered_map<vtv_tensor_field, std::shared_ptr<vis::TensorField3D>> tensors;
     };
 
     // Per engine handle; an entry goes when its engine is destroyed (onEngineDestroyed). Only
@@ -1101,6 +1103,139 @@ vt_status vtv_volume_render_set_gradient_opacity_function(vt_engine* engine, con
         [](vis::VolumeRender& render, std::vector<vis::OpacityStop> placed, const vis::VolumeRender::StopSpace placedSpace) {
             render.setGradientOpacityStops(std::move(placed), placedSpace);
         });
+}
+
+// ---- Tensor fields and hyperstreamlines ---------------------------------------------------------
+
+vt_status vtv_tensor_field_create(vt_engine* engine, const vtv_tensor_field_desc* desc, vtv_tensor_field* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        if (!desc) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no tensor field desc");
+        }
+        if (desc->size < sizeof(vtv_tensor_field_desc)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_tensor_field_desc.size is " + std::to_string(desc->size) +
+                ", less than this library's " + std::to_string(sizeof(vtv_tensor_field_desc)));
+        }
+        uint64_t count = 1;
+        for (int axis = 0; axis < 3; ++axis) {
+            if (desc->dims[axis] < 2) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "tensor field dims must each be at least 2");
+            }
+            count *= static_cast<uint64_t>(desc->dims[axis]);
+            if (count > std::numeric_limits<size_t>::max() / (6 * sizeof(float))) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "tensor field dims too large");
+            }
+        }
+        if (!desc->data) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no tensor field data");
+        }
+        if (desc->count != 6 * count) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "tensor field data holds " + std::to_string(desc->count) +
+                " floats, the dims need " + std::to_string(6 * count) + " (six per sample)");
+        }
+        vis::Domain3D domain;
+        if (const vt_status status = domainFrom(desc->domain_min, desc->domain_max, domain, "tensor field"); status != VT_OK) {
+            return status;
+        }
+        auto field = std::make_shared<vis::TensorField3D>();
+        field->dims = {desc->dims[0], desc->dims[1], desc->dims[2]};
+        field->domain = domain;
+        field->values.resize(static_cast<size_t>(count));
+        for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
+            for (size_t k = 0; k < 6; ++k) {
+                const float value = desc->data[6 * i + k];
+                if (!std::isfinite(value)) {
+                    return fail(VT_ERROR_INVALID_ARGUMENT, "tensor " + std::to_string(i) + " is not all finite numbers");
+                }
+                field->values[i][k] = value;
+            }
+        }
+        const vtv_tensor_field id = nextVolume.fetch_add(1);
+        field->version = id;    // no two fields of the process share one
+        const std::lock_guard lock(enginesMutex);
+        volumes->tensors.emplace(id, std::move(field));
+        *out = id;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_tensor_field_release(vt_engine* engine, const vtv_tensor_field field)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->tensors.erase(field) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no tensor field " + std::to_string(field) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_hyperstreamlines_set_field(vt_engine* engine, const vt_entity entity, const vtv_tensor_field field)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::HyperStreamlines>(*e);
+        if (!lines) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no hyperstreamlines");
+        }
+        std::shared_ptr<vis::TensorField3D> source;
+        if (field != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->tensors.find(field);
+            if (it == volumes->tensors.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no tensor field " + std::to_string(field) + " in this engine");
+            }
+            source = it->second;
+        }
+        lines->setField(source);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_hyperstreamlines_set_seeds(vt_engine* engine, const vt_entity entity, const vt_vec3* seeds, const size_t count)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::HyperStreamlines>(*e);
+        if (!lines) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no hyperstreamlines");
+        }
+        if (count > 0 && !seeds) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no seeds");
+        }
+        std::vector<vis::Vec3f> points;
+        points.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(seeds[i].x) || !std::isfinite(seeds[i].y) || !std::isfinite(seeds[i].z)) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "seed " + std::to_string(i) + " is not finite numbers");
+            }
+            points.push_back({seeds[i].x, seeds[i].y, seeds[i].z});
+        }
+        lines->setSeeds(std::move(points));
+        return VT_OK;
+    });
 }
 
 // ---- Several volumes in one march ---------------------------------------------------------------

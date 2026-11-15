@@ -915,6 +915,56 @@ int main(void)
         check(vt_entity_bounds(engine, sheet, &c, &h) == VT_OK && fabsf(h.x - 0.6f) < 0.03f && fabsf(h.y - 0.6f) < 0.03f &&
             h.z < 0.01f, "sweeps the annulus out to radius 0.6, flat in z");
 
+        /* Hyperstreamlines of a uniform tensor, eigenvalues 3, 2, 1 along x, y, z: the major
+         * line through a seed runs along x from face to face, twice as wide in y as in z. */
+        {
+            enum { TN = 5 };
+            static float tensors[6 * TN * TN * TN];
+            vtv_tensor_field_desc tdesc;
+            vtv_tensor_field stress = 0;
+            vt_entity hyper = 0;
+            const vt_vec3 at = {0.0f, 0.25f, -0.5f};
+            int t;
+            for (t = 0; t < TN * TN * TN; ++t) {
+                tensors[6 * t] = 3.0f;
+                tensors[6 * t + 1] = 2.0f;
+                tensors[6 * t + 2] = 1.0f;
+                tensors[6 * t + 3] = tensors[6 * t + 4] = tensors[6 * t + 5] = 0.0f;
+            }
+            memset(&tdesc, 0, sizeof(tdesc));
+            tdesc.size = sizeof(tdesc);
+            tdesc.dims[0] = tdesc.dims[1] = tdesc.dims[2] = TN;
+            tdesc.data = tensors;
+            tdesc.count = 6 * TN * TN * TN;
+            tdesc.domain_min = (vt_vec3){-1, -1, -1};
+            tdesc.domain_max = (vt_vec3){1, 1, 1};
+            check(vt_type_find("hyperstreamlines", &type) == VT_OK && vtv_tensor_field_create(engine, &tdesc, &stress) == VT_OK &&
+                stress != 0, "a tensor field, and canvas's schema lists hyperstreamlines");
+            check(vt_entity_create(engine, 0, "Stress", &hyper) == VT_OK && vt_component_add(engine, hyper, "hyperstreamlines") == VT_OK &&
+                vtv_hyperstreamlines_set_field(engine, hyper, stress) == VT_OK &&
+                vtv_hyperstreamlines_set_seeds(engine, hyper, &at, 1) == VT_OK &&
+                vt_set_float(engine, hyper, property("hyperstreamlines.radius"), 0.05f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, hyper, "hyperstreamlines.lineCount") == 1, "hyperstreamlines through it from one seed: one line");
+            check(vt_entity_bounds(engine, hyper, &c, &h) == VT_OK && fabsf(c.y - 0.25f) < 0.01f && fabsf(c.z + 0.5f) < 0.01f &&
+                fabsf(h.x - 1.0f) < 0.03f && fabsf(h.y - 0.1f) < 0.005f && fabsf(h.z - 0.05f) < 0.005f,
+                "along x from face to face, an ellipse 2 : 1 across");
+            check(fabsf(floatProperty(engine, hyper, "hyperstreamlines.valueMax") - 3.0f) < 1e-4f &&
+                vt_set_text(engine, hyper, property("hyperstreamlines.along"), "minor") == VT_OK && vt_update(engine, dt) == VT_OK &&
+                fabsf(floatProperty(engine, hyper, "hyperstreamlines.valueMax") - 1.0f) < 1e-4f &&
+                vt_entity_bounds(engine, hyper, &c, &h) == VT_OK && fabsf(h.z - 1.0f) < 0.03f,
+                "it follows the eigenvalue 3; set to minor, the eigenvalue 1 along z");
+            check(vtv_hyperstreamlines_set_field(engine, sheet, stress) == VT_ERROR_NO_TARGET &&
+                vtv_hyperstreamlines_set_field(engine, hyper, 987654) == VT_ERROR_NOT_FOUND,
+                "an entity without hyperstreamlines and an unknown field are refused");
+            tdesc.count = 5;
+            check(vtv_tensor_field_create(engine, &tdesc, &stress) == VT_ERROR_INVALID_ARGUMENT, "and so is a desc whose count is not six per sample");
+            tdesc.count = 6 * TN * TN * TN;
+            check(vtv_hyperstreamlines_set_field(engine, hyper, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, hyper, "hyperstreamlines.lineCount") == 0, "field 0: nothing drawn");
+            check(vtv_tensor_field_release(engine, stress) == VT_OK && vtv_tensor_field_release(engine, stress) == VT_ERROR_NOT_FOUND,
+                "released once");
+        }
+
         /* World seeds on a moved entity land through its transform. */
         check(vt_entity_create(engine, 0, "Moved", &moved) == VT_OK && vt_component_add(engine, moved, "streamlines") == VT_OK &&
             vtv_entity_set_vector_field(engine, moved, swirl) == VT_OK &&

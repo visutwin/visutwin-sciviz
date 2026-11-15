@@ -26,6 +26,7 @@
 #include "scene/scene.h"
 #include "spdlog/spdlog.h"
 
+#include "hyperstreamlines.h"
 #include "isosurface.h"
 #include "pathlines.h"
 #include "streamSurface.h"
@@ -118,6 +119,8 @@ namespace vis
             } else if (const auto* sheet = scriptOf<StreamSurfaceComponent>(*source); sheet && sheet->field()) {
                 domain = &sheet->field()->domain;
                 field = sheet->field().get();
+            } else if (const auto* hyper = scriptOf<HyperStreamlines>(*source); hyper && hyper->field()) {
+                domain = &hyper->field()->domain;   // a tensor field's axes have no names
             }
             if (field) {
                 names = field->axisNames;

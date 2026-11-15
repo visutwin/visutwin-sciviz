@@ -26,6 +26,7 @@
 #include "spdlog/spdlog.h"
 
 #include "../data/axisTicks.h"
+#include "hyperstreamlines.h"
 #include "pathlines.h"
 #include "streamlines.h"
 #include "volumeRender.h"
@@ -113,6 +114,9 @@ namespace vis
         }
         if (const auto* paths = scriptOf<Pathlines>(*source)) {
             return paths->colorScale();
+        }
+        if (const auto* hyper = scriptOf<HyperStreamlines>(*source)) {
+            return hyper->colorScale();
         }
         return {};
     }

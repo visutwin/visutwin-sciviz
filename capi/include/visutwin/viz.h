@@ -51,14 +51,14 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 7
+#define VTV_API_VERSION_MINOR 8
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
 
 /** Registers viz's component types with the shared property table: "isosurface",
  *  "volumeRender" (direct volume rendering), (0.4) "streamlines", (0.5) "pathlines" and
- *  "streamSurface", (0.6) "colorLegend" and (0.7) "volumeAxes". Call it once
+ *  "streamSurface", (0.6) "colorLegend", (0.7) "volumeAxes" and (0.8) "hyperstreamlines". Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -397,6 +397,45 @@ VTV_API vt_status vtv_volume_render_set_opacity_function(vt_engine* engine, vt_e
  *  of 0 goes back to the ramp. Errors as vtv_volume_render_set_opacity_function. */
 VTV_API vt_status vtv_volume_render_set_gradient_opacity_function(vt_engine* engine, vt_entity entity,
     const vtv_opacity_stop* stops, size_t count, vtv_stop_space space);
+
+/* ---- Tensor fields and hyperstreamlines (0.8) ----------------------------------------------- */
+
+/* A tensor field is a 3D grid of symmetric 3 x 3 tensors (a stress, a strain, a diffusion tensor),
+ * named by an id unique in the process among volumes and fields alike; it lives as a volume does:
+ * until vtv_tensor_field_release and, after that, for as long as a hyperstreamlines component
+ * still traces through it. */
+typedef uint64_t vtv_tensor_field;
+
+typedef struct vtv_tensor_field_desc
+{
+    uint32_t size;          /* sizeof(vtv_tensor_field_desc) */
+    int32_t dims[3];        /* samples along x, y and z; each at least 2 */
+    const float* data;      /* 6 * dims[0] * dims[1] * dims[2] floats: each sample's xx, yy, zz, xy,
+                               xz and yz together, the samples x fastest, then y, then z: a Julia
+                               array of size (6, nx, ny, nz) as it is */
+    size_t count;           /* how many floats `data` holds: 6 times the product of dims */
+    vt_vec3 domain_min;     /* the world box from the first sample to the last, as for a volume */
+    vt_vec3 domain_max;
+} vtv_tensor_field_desc;
+
+/** A tensor field from an array (copied during the call). VT_ERROR_INVALID_ARGUMENT for a
+ *  component that is not a finite number. */
+VTV_API vt_status vtv_tensor_field_create(vt_engine* engine, const vtv_tensor_field_desc* desc,
+    vtv_tensor_field* out);
+
+/** Gives up the caller's reference; hyperstreamlines still tracing through it keep it alive. */
+VTV_API vt_status vtv_tensor_field_release(vt_engine* engine, vtv_tensor_field field);
+
+/** The field an entity's hyperstreamlines (vt_component_add(..., "hyperstreamlines")) follow; 0 for
+ *  none, which draws nothing. VT_ERROR_NO_TARGET when the entity has no hyperstreamlines. Which
+ *  eigenvector they follow, seeding and look are its properties ("hyperstreamlines.along",
+ *  "hyperstreamlines.seedCount", "hyperstreamlines.radius", ...). */
+VTV_API vt_status vtv_hyperstreamlines_set_field(vt_engine* engine, vt_entity entity, vtv_tensor_field field);
+
+/** Seeds for an entity's hyperstreamlines, in the field's own coordinates (copied), used instead
+ *  of the seed box; a count of 0 goes back to the box. */
+VTV_API vt_status vtv_hyperstreamlines_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds,
+    size_t count);
 
 /* ---- Several volumes in one march (0.7) ----------------------------------------------------- */
 

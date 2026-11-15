@@ -75,6 +75,7 @@ add_library(visutwin-viz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/components/pathlines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/streamlines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/streamSurface.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/components/hyperstreamlines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/tracedLines.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/volumeRender.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/components/vizTypes.cpp
@@ -178,6 +179,13 @@ add_executable(visutwin-lic MACOSX_BUNDLE
 )
 target_link_libraries(visutwin-lic PRIVATE visutwin-viz)
 visutwin_viz_interactive(visutwin-lic com.visutwin.lic)
+
+# ── 12. visutwin-hyperstreamlines (a stress tensor field as hyperstreamlines) ──
+add_executable(visutwin-hyperstreamlines MACOSX_BUNDLE
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/hyperstreamlines-example.cpp
+)
+target_link_libraries(visutwin-hyperstreamlines PRIVATE visutwin-viz)
+visutwin_viz_interactive(visutwin-hyperstreamlines com.visutwin.hyperstreamlines)
 
 # ── Install and export ─────────────────────────────────────────────────
 # Packaged: the in-situ API (header-only, no dependencies, which is what a simulation coupling
