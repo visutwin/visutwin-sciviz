@@ -75,11 +75,16 @@ target_link_libraries(visutwin-viz-overlay
 # that includes them. Nothing of canvas: the CPU unit tests link it, and so does visutwin-viz.
 find_package(Threads REQUIRED)
 add_library(visutwin-viz-core STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/contourExtractor3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/cuttingPlane3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/flyingEdges3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/ftleComputer3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/glyphGenerator3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/hyperstreamlines3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/marchingCubes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/meshFilters.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/particleSystem3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/surfaceLIC.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/generators/tubeMeshGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/volumeFiles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkLegacy.cpp
