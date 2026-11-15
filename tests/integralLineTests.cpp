@@ -18,7 +18,9 @@
 #include "viz/algorithms/odeIntegrator2d.h"
 #include "viz/algorithms/odeIntegrator3d.h"
 #include "viz/algorithms/pathlineTracer3d.h"
+#include "viz/types/curvilinearGrid3d.h"
 #include "viz/types/lineScalars.h"
+#include "viz/types/rectilinearGrid3d.h"
 #include "viz/volume.h"
 
 using namespace vis;
@@ -281,6 +283,95 @@ int main()
             "one that does not hold a value per vertex is refused");
         set.add(IntegralLineTracer3D{}.trace(turn, Vec3f{0.1f, 0.0f, 0.0f}, p, 2));
         check(set.channels.empty(), "adding a line drops the channels: they described the lines as they were");
+    }
+
+    std::cout << "\nsteps in cell lengths\n";
+    {
+        // A grid 24 cells long in x, each 1.3 times the one before (the last some 400 times the
+        // first), thin in y and z so that a cell's length is mostly its width in x; the flow along x.
+        RectilinearVectorField3D graded;
+        float x = 0.0f, width = 1.0f;
+        graded.xCoords.push_back(0.0f);
+        for (int i = 0; i < 24; ++i) {
+            x += width;
+            width *= 1.3f;
+            graded.xCoords.push_back(x);
+        }
+        for (auto& c : graded.xCoords) c /= x;
+        graded.yCoords = {0.0f, 1.0e-4f};
+        graded.zCoords = {0.0f, 1.0e-4f};
+        graded.values.assign(graded.xCoords.size() * 4, Vec3f{1.0f, 0.0f, 0.0f});
+        graded.updateDomain();
+        const float first = graded.xCoords[1] - graded.xCoords[0], last = graded.xCoords[24] - graded.xCoords[23];
+        auto diagonalOf = [](const float w) { return std::sqrt(w * w + 2.0e-8f); };
+        check(near(graded.cellLengthAt({0.5f * first, 5.0e-5f, 5.0e-5f}), diagonalOf(first), 1e-4f * first) &&
+                  near(graded.cellLengthAt({1.0f - 0.5f * last, 5.0e-5f, 5.0e-5f}), diagonalOf(last), 1e-4f * last) &&
+                  graded.cellLengthAt({2.0f, 0.0f, 0.0f}) == 0.0f,
+            "a rectilinear grid's cell length is the diagonal of the cell there, 0 outside it");
+
+        IntegralLineTrace3DParams p;
+        p.direction = TraceDirection3D::Forward;
+        p.normalizeSamples = true;
+        p.steps = 100000;
+        p.stepUnit = StepUnit3D::CellLength;
+        p.stepSize = 0.5f;
+        const Vec3f seed{1.0e-6f, 5.0e-5f, 5.0e-5f};
+        const IVectorField3D& asField = graded;
+        const Polyline3D line = IntegralLineTracer3D{}.trace(asField, seed, p);
+        bool byCell = line.vertices.size() > 2;
+        for (size_t i = 0; i + 1 < line.vertices.size(); ++i) {
+            const float step = line.vertices[i + 1].position[0] - line.vertices[i].position[0];
+            const float cell = graded.cellLengthAt(line.vertices[i].position);
+            byCell = byCell && near(step, 0.5f * cell, 1e-3f * cell);
+        }
+        check(byCell, "half a cell length a step: every step half the length of the cell it starts in");
+        const float firstStep = line.vertices[1].position[0] - line.vertices[0].position[0];
+        const float lastStep = line.vertices.back().position[0] - line.vertices[line.vertices.size() - 2].position[0];
+        check(line.endForward == LineEnd::LeftDomain && line.vertices.size() >= 24 && line.vertices.size() <= 60 &&
+                  lastStep > 100.0f * firstStep && near(line.vertices.back().time, line.vertices.back().position[0] - seed[0], 1e-4f),
+            "the line crosses the grid in about two steps a cell, small where cells are small, its time the length gone");
+        p.stepUnit = StepUnit3D::Length;
+        p.stepSize = 0.5f * first;
+        const Polyline3D even = IntegralLineTracer3D{}.trace(asField, seed, p);
+        check(even.vertices.size() > 20 * line.vertices.size(), "a length fit for the smallest cell takes many times the steps");
+
+        // The other grids know their cells too.
+        const VectorField3D uniform = space(0.0f);
+        const float diagonal = std::sqrt(2.0f * (2.0f / 32.0f) * (2.0f / 32.0f) + 0.5f * 0.5f);
+        check(near(uniform.cellLengthAt({0.1f, 0.2f, 0.3f}), diagonal, 1e-5f) && uniform.cellLengthAt({3.0f, 0.0f, 0.0f}) == 0.0f,
+            "a uniform grid's cells are all one size");
+        CurvilinearVectorField3D bent;
+        bent.dims = {5, 3, 3};
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 3; ++j)
+                for (int i = 0; i < 5; ++i) {
+                    bent.positions.push_back({float(i * i), float(j), float(k)});   // cells 1, 3, 5, 7 wide
+                    bent.values.push_back({1.0f, 0.0f, 0.0f});
+                }
+        bent.updateDomain();
+        check(near(bent.cellLengthAt({0.5f, 0.5f, 0.5f}), std::sqrt(3.0f), 1e-4f) &&
+                  near(bent.cellLengthAt({12.0f, 1.5f, 0.5f}), std::sqrt(51.0f), 1e-4f) && bent.cellLengthAt({-1.0f, 0.0f, 0.0f}) == 0.0f,
+            "a curvilinear grid's cell length is the diagonal of the box about the cell's corners");
+        p.stepUnit = StepUnit3D::CellLength;
+        p.stepSize = 0.25f;
+        const Polyline3D across = IntegralLineTracer3D{}.trace(static_cast<const IVectorField3D&>(bent), Vec3f{0.01f, 1.0f, 1.0f}, p);
+        check(across.endForward == LineEnd::LeftDomain && across.vertices.size() > 8 && across.vertices.size() < 40 &&
+                  near(across.vertices[1].position[0] - across.vertices[0].position[0], 0.25f * std::sqrt(3.0f), 1e-3f),
+            "and a line across it steps by them");
+
+        // A field with no cells: the step is a length, as if never asked otherwise.
+        AnalyticVectorField3D analytic;
+        analytic.domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        analytic.sampleFn = [](const Vec3f&, float, const void*) { return Vec3f{1.0f, 0.0f, 0.0f}; };
+        IntegralLineTrace3DParams q;
+        q.direction = TraceDirection3D::Forward;
+        q.stepSize = 0.1f;
+        const Polyline3D plain = IntegralLineTracer3D{}.trace(static_cast<const IVectorField3D&>(analytic), Vec3f{-0.95f, 0.0f, 0.0f}, q);
+        q.stepUnit = StepUnit3D::CellLength;
+        const Polyline3D asked = IntegralLineTracer3D{}.trace(static_cast<const IVectorField3D&>(analytic), Vec3f{-0.95f, 0.0f, 0.0f}, q);
+        check(analytic.cellLengthAt({0.0f, 0.0f, 0.0f}) == 0.0f && plain.vertices.size() == asked.vertices.size() && plain.vertices.size() > 10 &&
+                  asked.vertices.back().position == plain.vertices.back().position,
+            "a field with no cells is stepped by length whatever was asked");
     }
     return finish("integral-lines");
 }

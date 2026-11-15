@@ -56,6 +56,12 @@ namespace vis
         /// outside the bounds is defined by the concrete implementation
         /// (typically clamped edge sampling).
         [[nodiscard]] virtual Vec3f sampleAt(const Vec3f& worldPos) const = 0;
+
+        /// The size of the grid cell at a world-space position: the diagonal of its bounding
+        /// box (as VTK measures a cell's length), so a tracer can step by a fraction of a cell
+        /// wherever the grid is fine or coarse. 0 where there is no cell: outside the grid, or
+        /// in a field with no grid at all (an analytic one).
+        [[nodiscard]] virtual float cellLengthAt(const Vec3f& /*worldPos*/) const { return 0.0f; }
     };
 
     /// Abstract interface for 3D scalar fields.

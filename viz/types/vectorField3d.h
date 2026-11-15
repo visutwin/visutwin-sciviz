@@ -253,6 +253,17 @@ namespace vis
         {
             return sampleTrilinear(worldPos);
         }
+        /// Every cell is the same box: its diagonal, inside the domain.
+        [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override
+        {
+            if (!valid() || !domain.contains(worldPos)) {
+                return 0.0f;
+            }
+            const float hx = domain.extentX() / static_cast<float>(std::max(dims[0] - 1, 1));
+            const float hy = domain.extentY() / static_cast<float>(std::max(dims[1] - 1, 1));
+            const float hz = domain.extentZ() / static_cast<float>(std::max(dims[2] - 1, 1));
+            return std::sqrt(hx * hx + hy * hy + hz * hz);
+        }
 
     private:
         [[nodiscard]] static float toUnit(const float world, const float domainMin, const float extent)

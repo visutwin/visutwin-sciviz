@@ -239,6 +239,72 @@ int main()
             "a vector field over the mixed cube likewise");
     }
 
+    std::cout << "\ncells of very different sizes\n";
+    {
+        // 24^3 hexahedra, each 1.25 times the one before along every axis: the first corner's
+        // cells are thousands of times smaller than the last's, and thousands of them fall into
+        // one bucket of a uniform grid.
+        auto build = [](const float ratio) {
+            constexpr int n = 24;
+            std::vector<float> c{0.0f};
+            float x = 0.0f, width = 1.0f;
+            for (int i = 0; i < n; ++i) {
+                x += width;
+                width *= ratio;
+                c.push_back(x);
+            }
+            for (auto& v : c) v /= x;
+            UnstructuredScalarField3D g;
+            for (int k = 0; k <= n; ++k)
+                for (int j = 0; j <= n; ++j)
+                    for (int i = 0; i <= n; ++i) {
+                        g.positions.push_back({c[size_t(i)], c[size_t(j)], c[size_t(k)]});
+                        g.values.push_back(c[size_t(i)] + 2.0f * c[size_t(j)] + 3.0f * c[size_t(k)]);
+                    }
+            auto id = [](const int i, const int j, const int k) { return static_cast<uint32_t>((k * (n + 1) + j) * (n + 1) + i); };
+            constexpr std::array<std::array<int, 3>, 8> corner{{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}};
+            for (int k = 0; k < n; ++k)
+                for (int j = 0; j < n; ++j)
+                    for (int i = 0; i < n; ++i) {
+                        g.cells.push_back({CellType::Hexahedron, static_cast<uint32_t>(g.connectivity.size())});
+                        for (const auto& o : corner) g.connectivity.push_back(id(i + o[0], j + o[1], k + o[2]));
+                    }
+            g.updateDomain();
+            return g;
+        };
+        const auto even = build(1.0f);
+        const auto graded = build(1.25f);
+        check(even.locatorKind() == CellLocatorKind::Buckets, "cells of one size are found through buckets");
+        check(graded.locatorKind() == CellLocatorKind::Tree, "a mesh refined toward a corner through a tree");
+        std::mt19937 random(9);
+        for (const auto* grid : {&even, &graded}) {
+            float worst = 0.0f;
+            // Everywhere, and in the corner where the small cells are.
+            for (const float span : {1.0f, 0.01f}) {
+                std::uniform_real_distribution<float> in(0.0f, span);
+                for (int i = 0; i < 3000; ++i) {
+                    const Vec3f p{in(random), in(random), in(random)};
+                    worst = std::max(worst, std::abs(grid->sampleAt(p) - (p[0] + 2.0f * p[1] + 3.0f * p[2])));
+                }
+            }
+            for (size_t v = 0; v < grid->vertexCount(); v += 7) {
+                worst = std::max(worst, std::abs(grid->sampleAt(grid->positions[v]) - grid->values[v]));
+            }
+            check(worst < 1e-4f, grid == &even ? "every point is found and sampled (buckets)" : "every point is found and sampled (tree)");
+        }
+        const Vec3f inSmall{0.5f * graded.positions[1][0], 0.5f * graded.positions[1][0], 0.5f * graded.positions[1][0]};
+        const auto cell = graded.findCell(inSmall);
+        check(cell && *cell == 0 && near(graded.cellLengthAt(inSmall), std::sqrt(3.0f) * graded.positions[1][0], 1e-6f) &&
+                  !graded.findCell({2.0f, 0.0f, 0.0f}) && graded.cellLengthAt({2.0f, 0.0f, 0.0f}) == 0.0f,
+            "findCell names the cell at a point, cellLengthAt its diagonal; neither finds one outside");
+        auto moved = graded;
+        for (auto& p : moved.positions) p[0] += 5.0f;
+        moved.updateDomain();
+        ++moved.version;
+        check(moved.locatorKind() == CellLocatorKind::Tree && near(moved.sampleAt({5.5f, 0.5f, 0.5f}), 0.5f + 1.0f + 1.5f, 1e-4f),
+            "a version bump rebuilds the tree for moved geometry");
+    }
+
     std::cout << "\nsplitting into tetrahedra\n";
     {
         // Each kind's tetrahedra fill it: their volume is the cell's.

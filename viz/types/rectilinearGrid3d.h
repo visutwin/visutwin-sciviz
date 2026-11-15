@@ -139,6 +139,20 @@ namespace vis
                 return lerp(c0, c1, tz);
             }
 
+            /// The diagonal of the cell holding the point; 0 outside the grid.
+            [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
+            {
+                if (!valid() || !domain.contains(worldPos)) {
+                    return 0.0f;
+                }
+                auto width = [](const std::vector<float>& coords, const float value) {
+                    const int i = findCell(coords, value).first;
+                    return coords[static_cast<size_t>(i) + 1] - coords[static_cast<size_t>(i)];
+                };
+                const float hx = width(xCoords, worldPos[0]), hy = width(yCoords, worldPos[1]), hz = width(zCoords, worldPos[2]);
+                return std::sqrt(hx * hx + hy * hy + hz * hz);
+            }
+
             /// The value at the node nearest to the point.
             [[nodiscard]] Value sampleNearest(const Vec3f& worldPos) const
             {
@@ -157,6 +171,7 @@ namespace vis
         [[nodiscard]] bool isValid() const override { return valid(); }
         [[nodiscard]] const Domain3D& bounds() const override { return domain; }
         [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override { return sampleTrilinear(worldPos); }
+        [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override { return RectilinearGrid3D::cellLengthAt(worldPos); }
     };
 
     /// Rectilinear 3D scalar field: non-uniform axis spacing with float data.

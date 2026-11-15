@@ -91,8 +91,41 @@ namespace vis
             /// the grid.
             [[nodiscard]] Value sampleTrilinear(const Vec3f& worldPos) const
             {
-                if (!valid() || !domain.contains(worldPos)) {
+                int ci = 0, cj = 0, ck = 0;
+                float u = 0.5f, v = 0.5f, w = 0.5f;
+                if (!locate(worldPos, ci, cj, ck, u, v, w)) {
                     return vecmath::zeroValue<Value>();
+                }
+                return interpolate(ci, cj, ck, std::clamp(u, 0.0f, 1.0f), std::clamp(v, 0.0f, 1.0f), std::clamp(w, 0.0f, 1.0f), values);
+            }
+
+            /// The size of the cell holding a world position: the diagonal of the bounding box
+            /// of its eight corners. 0 outside the grid.
+            [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
+            {
+                int ci = 0, cj = 0, ck = 0;
+                float u = 0.5f, v = 0.5f, w = 0.5f;
+                if (!locate(worldPos, ci, cj, ck, u, v, w)) {
+                    return 0.0f;
+                }
+                Vec3f lo = positionAt(ci, cj, ck), hi = lo;
+                for (int c = 1; c < 8; ++c) {
+                    const Vec3f& p = positionAt(ci + (c & 1), cj + ((c >> 1) & 1), ck + ((c >> 2) & 1));
+                    for (size_t a = 0; a < 3; ++a) {
+                        lo[a] = std::min(lo[a], p[a]);
+                        hi[a] = std::max(hi[a], p[a]);
+                    }
+                }
+                return vecmath::length(vecmath::sub(hi, lo));
+            }
+
+        private:
+            /// The cell holding a world position and its parametric coordinates in it; false
+            /// outside the grid.
+            [[nodiscard]] bool locate(const Vec3f& worldPos, int& ci, int& cj, int& ck, float& u, float& v, float& w) const
+            {
+                if (!valid() || !domain.contains(worldPos)) {
+                    return false;
                 }
 
                 // First guess: the bounding box mapped linearly onto the index space.
@@ -101,19 +134,18 @@ namespace vis
                                     static_cast<float>(dims[axis] - 1);
                     return std::clamp(static_cast<int>(std::floor(f)), 0, dims[axis] - 2);
                 };
-                int ci = guess(0, domain.extentX());
-                int cj = guess(1, domain.extentY());
-                int ck = guess(2, domain.extentZ());
+                ci = guess(0, domain.extentX());
+                cj = guess(1, domain.extentY());
+                ck = guess(2, domain.extentZ());
 
                 constexpr int maxHops = 8;
                 constexpr float slack = 0.01f;   // parametric slack on the faces
                 for (int hop = 0; hop < maxHops; ++hop) {
-                    float u = 0.5f, v = 0.5f, w = 0.5f;
+                    u = v = w = 0.5f;
                     const bool converged = newtonInCell(ci, cj, ck, worldPos, u, v, w);
                     if (converged && u >= -slack && u <= 1 + slack && v >= -slack && v <= 1 + slack &&
                         w >= -slack && w <= 1 + slack) {
-                        return interpolate(ci, cj, ck, std::clamp(u, 0.0f, 1.0f), std::clamp(v, 0.0f, 1.0f),
-                            std::clamp(w, 0.0f, 1.0f), values);
+                        return true;
                     }
                     // Walk toward the parametric coordinate that is out of range.
                     bool moved = false;
@@ -127,10 +159,9 @@ namespace vis
                         break;
                     }
                 }
-                return vecmath::zeroValue<Value>();
+                return false;
             }
 
-        private:
             /// Newton iteration for (u, v, w) such that cell (ci, cj, ck) maps them to worldPos.
             /// Converged once the residual is within what the positions can resolve: a fraction of
             /// the cell, or a few float steps at the point's magnitude, whichever is larger. (An
@@ -209,6 +240,7 @@ namespace vis
         [[nodiscard]] bool isValid() const override { return valid(); }
         [[nodiscard]] const Domain3D& bounds() const override { return domain; }
         [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override { return sampleTrilinear(worldPos); }
+        [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override { return CurvilinearGrid3D::cellLengthAt(worldPos); }
     };
 
     /// Curvilinear 3D scalar field: body-fitted grid with float data.

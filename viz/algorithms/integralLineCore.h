@@ -18,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -101,9 +102,13 @@ namespace vis::lines
     /// point, `inside(x)` whether x is in the field's domain. Vertex has position, velocity,
     /// speed and time; time is the arc length (h a step). `end`, when given, says why the line
     /// ended (LineEnd::Closed: it closed on its seed).
-    template <class Vertex, size_t N, class Sample, class Step, class Inside>
+    ///
+    /// `stepScale(x)`, when given, scales the step taken from x: the size of the grid's cell
+    /// there, for a step that is a fraction of a cell wherever cells are small or large. Where
+    /// it gives nothing (0: no cell) the scale before is kept.
+    template <class Vertex, size_t N, class Sample, class Step, class Inside, class StepScale = std::nullptr_t>
     [[nodiscard]] std::vector<Vertex> traceOneDirection(Sample&& sample, Step&& step, Inside&& inside,
-        const Vec<N>& seed, const LoopParams& params, const float sign, LineEnd* end = nullptr)
+        const Vec<N>& seed, const LoopParams& params, const float sign, LineEnd* end = nullptr, StepScale&& stepScale = nullptr)
     {
         LineEnd why = LineEnd::StepLimit;   // what it is when no step below says otherwise
         const auto ended = [&](const LineEnd reason) { if (end) *end = reason; };
@@ -117,10 +122,16 @@ namespace vis::lines
         if (speed0 < params.minVelocity) { ended(LineEnd::SlowSample); return out; }
         out.push_back(Vertex{.position = pos, .velocity = v0, .speed = speed0, .time = t});
 
-        const float h = sign * params.stepSize;
-        const float minProgress = std::max(params.minProgressFraction, 0.0f) * params.stepSize;
+        float stepLength = params.stepSize;
         float farthest = 0.0f;
         for (int i = 0; i < params.steps; ++i) {
+            if constexpr (!std::is_null_pointer_v<std::remove_cvref_t<StepScale>>) {
+                if (const float scale = stepScale(pos); scale > 0.0f) {
+                    stepLength = params.stepSize * scale;
+                }
+            }
+            const float h = sign * stepLength;
+            const float minProgress = std::max(params.minProgressFraction, 0.0f) * stepLength;
             const Vec<N> next = step(pos, h);
             if (!inside(next)) { why = LineEnd::LeftDomain; break; }
             const float advanced = distance(next, pos);
@@ -138,7 +149,7 @@ namespace vis::lines
             const Vec<N> v = sample(next);
             const float speed = length(v);
             if (speed < params.minVelocity) { why = LineEnd::SlowSample; break; }
-            t += params.stepSize;   // arc length: unsigned, whichever way it runs
+            t += stepLength;   // arc length: unsigned, whichever way it runs
             out.push_back(Vertex{.position = next, .velocity = v, .speed = speed, .time = t});
             pos = next;
         }

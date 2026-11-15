@@ -4,8 +4,8 @@
 // Supports tetrahedra (4 vertices), pyramids (5), wedges (6) and hexahedra (8), mixed in the
 // same mesh, their vertices in VTK's order.  Field data is vertex-centered.
 //
-// Point location uses a uniform grid acceleration structure that is built
-// lazily on first sample and rebuilt when the version changes.
+// Point location is built lazily on first sample and rebuilt when the version changes: a
+// uniform grid of buckets, or a tree of boxes for a mesh whose cells differ much in size.
 //
 // Tetrahedral cells use exact barycentric interpolation (linear).
 // The other cells use Newton iteration on isoparametric coordinates.
@@ -136,6 +136,13 @@ namespace vis
             }
         }
     }
+
+    /// How an unstructured grid finds the cell a point is in.
+    enum class CellLocatorKind
+    {
+        Buckets,    ///< A uniform grid of buckets over the box, each listing the cells that reach into it.
+        Tree        ///< A tree of boxes over the cells (a bounding-volume hierarchy).
+    };
 
     /// Descriptor for a single cell: its type and offset into the connectivity array.
     struct CellDescriptor
@@ -373,19 +380,42 @@ namespace vis
                 if (!valid() || !domain.contains(worldPos)) {
                     return zeroValue<Value>();
                 }
-                // Built on first use (whatever the version, 0 included) and after a change, by
-                // whichever thread samples first; the rest wait for it, then read it unlocked.
-                const uint64_t wanted = version + 1;
-                if (cache_.ready.load(std::memory_order_acquire) != wanted) {
-                    const std::lock_guard lock(cache_.mutex);
-                    if (cache_.ready.load(std::memory_order_relaxed) != wanted) {
-                        cache_.locator.build(*this);
-                        cache_.ready.store(wanted, std::memory_order_release);
-                    }
-                }
-                const auto cellIdx = cache_.locator.findCell(*this, worldPos);
+                const auto cellIdx = locator().findCell(*this, worldPos);
                 return cellIdx ? interpolateInCell(*cellIdx, worldPos) : zeroValue<Value>();
             }
+
+            /// The cell that holds a world position, or none.
+            [[nodiscard]] std::optional<uint32_t> findCell(const Vec3f& worldPos) const
+            {
+                if (!valid() || !domain.contains(worldPos)) {
+                    return std::nullopt;
+                }
+                return locator().findCell(*this, worldPos);
+            }
+
+            /// The size of the cell at a world position: the diagonal of its bounding box, as
+            /// VTK measures a cell's length. 0 where there is no cell.
+            [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
+            {
+                const auto cellIdx = findCell(worldPos);
+                if (!cellIdx) {
+                    return 0.0f;
+                }
+                const auto& cell = cells[*cellIdx];
+                Vec3f lo = positions[connectivity[cell.offset]], hi = lo;
+                for (int i = 1; i < cellVertexCount(cell.type); ++i) {
+                    const Vec3f& p = positions[connectivity[cell.offset + static_cast<uint32_t>(i)]];
+                    for (size_t a = 0; a < 3; ++a) {
+                        lo[a] = std::min(lo[a], p[a]);
+                        hi[a] = std::max(hi[a], p[a]);
+                    }
+                }
+                return vecmath::length(vecmath::sub(hi, lo));
+            }
+
+            /// How points are located (built now if it was not): buckets for a mesh whose cells
+            /// are of like size, a tree for one where they are not.
+            [[nodiscard]] CellLocatorKind locatorKind() const { return locator().tree ? CellLocatorKind::Tree : CellLocatorKind::Buckets; }
 
             /// Whether the cell contains the point (barycentric for a tetrahedron, parametric for
             /// the others, after their bounding box), with a small tolerance on the faces.
@@ -490,18 +520,42 @@ namespace vis
                 return result;
             }
 
-            /// A uniform grid of buckets over the domain, each listing the cells whose bounding
-            /// box overlaps it.
+            /// Finds the cell a point is in. A uniform grid of buckets over the domain, each
+            /// listing the cells whose bounding box overlaps it: one bucket to look in, which is
+            /// as fast as it gets while cells are of like size. Where they are not (a mesh
+            /// refined toward a wall: thousands of its small cells in one bucket, every one to be
+            /// tried), a tree of boxes over the cells instead, each split at the median of its
+            /// cells' centres, which finds the few cells around a point however sizes vary. The
+            /// tree is taken when some bucket holds more than kCrowded cells. Follows the idea of
+            /// VTK's cell locators (vtkStaticCellLocator's buckets, vtkCellTreeLocator's tree);
+            /// no VTK code is included.
             struct CellLocator
             {
+                static constexpr size_t kCrowded = 128;
+
                 int res = 0;
                 Domain3D gridDomain{};
                 Vec3f cellSize{0.0f, 0.0f, 0.0f};
                 std::vector<std::vector<uint32_t>> buckets;
 
+                /// A box of the tree: a leaf lists `count` cells from order[first]; a box that
+                /// is none (count 0) has its two halves at nodes[first] and nodes[first + 1].
+                struct Node
+                {
+                    Vec3f lo, hi;
+                    uint32_t first = 0;
+                    uint32_t count = 0;
+                };
+                bool tree = false;
+                std::vector<Node> nodes;
+                std::vector<uint32_t> order;
+
                 void build(const UnstructuredGrid3D& grid)
                 {
                     buckets.clear();
+                    nodes.clear();
+                    order.clear();
+                    tree = false;
                     res = 0;
                     if (grid.cells.empty() || grid.positions.empty()) {
                         return;
@@ -540,11 +594,119 @@ namespace vis
                             }
                         }
                     }
+                    size_t fullest = 0;
+                    for (const auto& bucket : buckets) {
+                        fullest = std::max(fullest, bucket.size());
+                    }
+                    if (fullest > kCrowded) {
+                        buildTree(grid);
+                        buckets.clear();
+                        buckets.shrink_to_fit();
+                    }
+                }
+
+                void buildTree(const UnstructuredGrid3D& grid)
+                {
+                    const auto count = static_cast<uint32_t>(grid.cells.size());
+                    std::vector<Vec3f> lo(count), hi(count), centre(count);
+                    for (uint32_t c = 0; c < count; ++c) {
+                        const auto& cell = grid.cells[c];
+                        lo[c] = hi[c] = grid.positions[grid.connectivity[cell.offset]];
+                        for (int v = 1; v < cellVertexCount(cell.type); ++v) {
+                            const Vec3f& p = grid.positions[grid.connectivity[cell.offset + v]];
+                            for (int a = 0; a < 3; ++a) {
+                                lo[c][a] = std::min(lo[c][a], p[a]);
+                                hi[c][a] = std::max(hi[c][a], p[a]);
+                            }
+                        }
+                        centre[c] = vecmath::scale(vecmath::add(lo[c], hi[c]), 0.5f);
+                    }
+                    order.resize(count);
+                    for (uint32_t c = 0; c < count; ++c) {
+                        order[c] = c;
+                    }
+                    constexpr uint32_t leafCells = 4;
+                    constexpr float pad = 1.0e-5f;   // as the buckets' box: a point on a face is inside
+                    nodes.reserve(static_cast<size_t>(count) / 2 + 2);
+                    nodes.push_back({});
+                    struct Todo
+                    {
+                        uint32_t node, first, count;
+                    };
+                    std::vector<Todo> todo{{0, 0, count}};
+                    while (!todo.empty()) {
+                        const Todo at = todo.back();
+                        todo.pop_back();
+                        Vec3f boxLo = lo[order[at.first]], boxHi = hi[order[at.first]];
+                        Vec3f centreLo = centre[order[at.first]], centreHi = centreLo;
+                        for (uint32_t i = at.first; i < at.first + at.count; ++i) {
+                            const uint32_t c = order[i];
+                            for (int a = 0; a < 3; ++a) {
+                                boxLo[a] = std::min(boxLo[a], lo[c][a]);
+                                boxHi[a] = std::max(boxHi[a], hi[c][a]);
+                                centreLo[a] = std::min(centreLo[a], centre[c][a]);
+                                centreHi[a] = std::max(centreHi[a], centre[c][a]);
+                            }
+                        }
+                        Node node;
+                        for (int a = 0; a < 3; ++a) {
+                            node.lo[a] = boxLo[a] - pad;
+                            node.hi[a] = boxHi[a] + pad;
+                        }
+                        // Split across the axis the centres spread over most; cells whose
+                        // centres all coincide stay one leaf, however many.
+                        int axis = 0;
+                        for (int a = 1; a < 3; ++a) {
+                            if (centreHi[a] - centreLo[a] > centreHi[axis] - centreLo[axis]) axis = a;
+                        }
+                        if (at.count <= leafCells || !(centreHi[axis] > centreLo[axis])) {
+                            node.first = at.first;
+                            node.count = at.count;
+                            nodes[at.node] = node;
+                            continue;
+                        }
+                        const uint32_t half = at.count / 2;
+                        std::nth_element(order.begin() + at.first, order.begin() + at.first + half, order.begin() + at.first + at.count,
+                            [&](const uint32_t a, const uint32_t b) { return centre[a][axis] < centre[b][axis]; });
+                        node.first = static_cast<uint32_t>(nodes.size());
+                        node.count = 0;
+                        nodes[at.node] = node;
+                        nodes.push_back({});
+                        nodes.push_back({});
+                        todo.push_back({node.first, at.first, half});
+                        todo.push_back({node.first + 1, at.first + half, at.count - half});
+                    }
+                    tree = true;
                 }
 
                 /// The cell containing the point, or none.
                 [[nodiscard]] std::optional<uint32_t> findCell(const UnstructuredGrid3D& grid, const Vec3f& worldPos) const
                 {
+                    if (tree) {
+                        // Median splits halve the cells: the tree is no deeper than 32 for any
+                        // count a uint32_t numbers, and a walk holds at most a box for each level.
+                        uint32_t stack[64];
+                        int top = 0;
+                        stack[top++] = 0;
+                        while (top > 0) {
+                            const Node& node = nodes[stack[--top]];
+                            if (worldPos[0] < node.lo[0] || worldPos[0] > node.hi[0] || worldPos[1] < node.lo[1] ||
+                                worldPos[1] > node.hi[1] || worldPos[2] < node.lo[2] || worldPos[2] > node.hi[2]) {
+                                continue;
+                            }
+                            if (node.count > 0) {
+                                for (uint32_t i = node.first; i < node.first + node.count; ++i) {
+                                    if (grid.cellContains(order[i], worldPos)) {
+                                        return order[i];
+                                    }
+                                }
+                            } else if (top + 2 <= 64) {
+                                stack[top++] = node.first + 1;
+                                stack[top++] = node.first;
+                            }
+                        }
+                        return std::nullopt;
+                    }
                     if (buckets.empty()) {
                         return std::nullopt;
                     }
@@ -593,6 +755,22 @@ namespace vis
                 }
             };
             mutable LocatorCache cache_;
+
+            /// The locator for the geometry as it is: built on first use (whatever the version,
+            /// 0 included) and after a change, by whichever thread asks first; the rest wait for
+            /// it, then read it unlocked.
+            [[nodiscard]] const CellLocator& locator() const
+            {
+                const uint64_t wanted = version + 1;
+                if (cache_.ready.load(std::memory_order_acquire) != wanted) {
+                    const std::lock_guard lock(cache_.mutex);
+                    if (cache_.ready.load(std::memory_order_relaxed) != wanted) {
+                        cache_.locator.build(*this);
+                        cache_.ready.store(wanted, std::memory_order_release);
+                    }
+                }
+                return cache_.locator;
+            }
         };
     }
 
@@ -602,6 +780,7 @@ namespace vis
         [[nodiscard]] bool isValid() const override { return valid(); }
         [[nodiscard]] const Domain3D& bounds() const override { return domain; }
         [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override { return sampleTrilinear(worldPos); }
+        [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override { return UnstructuredGrid3D::cellLengthAt(worldPos); }
     };
 
     /// Unstructured 3D scalar field: a float at every vertex of its cells.

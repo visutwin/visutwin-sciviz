@@ -23,6 +23,12 @@ an opacity function apart from the colours, and gradient opacity) follow the
 scalar-opacity and gradient-opacity functions of VTK's vtkVolumeProperty; no
 VTK source code is included.
 
+Hyperstreamlines (viz/algorithms/hyperstreamlines3d.h) follow Delmarcelle and
+Hesselink (1993) and VTK's vtkHyperStreamline; the tracer's steps in cell
+lengths follow vtkStreamTracer's; the unstructured grids' choice between a
+bucket and a tree locator follows the idea of VTK's cell locators. No VTK
+source code is included.
+
 The mesh and cell filters (viz/algorithms/meshFilters.h,
 viz/algorithms/unstructuredFilters.h) do what VTK's vtkConnectivityFilter,
 vtkClipPolyData, vtkWindowedSincPolyDataFilter, vtkQuadricDecimation,

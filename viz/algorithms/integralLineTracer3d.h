@@ -34,10 +34,25 @@ namespace vis
         Bidirectional
     };
 
+    /// What a step size is measured in.
+    enum class StepUnit3D
+    {
+        Length,         ///< A distance (times the sample's speed, unless samples are normalized).
+        CellLength      ///< A fraction of the grid cell the step starts in (its diagonal).
+    };
+
     struct IntegralLineTrace3DParams
     {
         int steps = 200;
         float stepSize = 0.01f;
+        /// With CellLength, stepSize is a fraction of the cell the step starts in (0.5: two
+        /// steps to a cell), so a line takes small steps where the grid is fine and large ones
+        /// where it is coarse: what a stretched curvilinear grid or a refined mesh needs, where
+        /// no one length suits every cell. Needs `cellLength`, which trace(IVectorField3D) sets;
+        /// without it (or where the field has no cells) a step is a length.
+        StepUnit3D stepUnit = StepUnit3D::Length;
+        /// The size of the grid cell at a position (IVectorField3D::cellLengthAt), 0 for none.
+        std::function<float(const Vec3f&)> cellLength;
         TraceDirection3D direction = TraceDirection3D::Bidirectional;
         TraceIntegrationScheme3D scheme = TraceIntegrationScheme3D::RK4;
         bool normalizeSamples = false;
@@ -153,7 +168,7 @@ namespace vis
                 return Polyline3D{};
             }
             auto sampler = makeSampler(field, params.normalizeSamples);
-            return trace(sampler, field.domain, seedWorld, params, seedIndex);
+            return trace(sampler, field.domain, seedWorld, withCells(field, params), seedIndex);
         }
 
         [[nodiscard]] LineSet3D trace(const VectorField3D& field, const SeedSet3D& seeds,
@@ -163,7 +178,29 @@ namespace vis
                 return LineSet3D{};
             }
             auto sampler = makeSampler(field, params.normalizeSamples);
-            return trace(sampler, field.domain, seeds, params);
+            return trace(sampler, field.domain, seeds, withCells(field, params));
+        }
+
+        // ── Any field, through its interface ────────────────────────────
+
+        /// Traces on any vector field (a rectilinear, curvilinear or unstructured grid among
+        /// them). For a step in cell lengths the field's own cells are asked.
+        [[nodiscard]] Polyline3D trace(const IVectorField3D& field, const Vec3f& seedWorld,
+                                       const IntegralLineTrace3DParams& params, const size_t seedIndex = 0) const
+        {
+            if (!field.isValid()) {
+                return Polyline3D{};
+            }
+            return trace(makeSampler(field, params.normalizeSamples), field.bounds(), seedWorld, withCells(field, params), seedIndex);
+        }
+
+        [[nodiscard]] LineSet3D trace(const IVectorField3D& field, const SeedSet3D& seeds,
+                                      const IntegralLineTrace3DParams& params) const
+        {
+            if (!field.isValid()) {
+                return LineSet3D{};
+            }
+            return trace(makeSampler(field, params.normalizeSamples), field.bounds(), seeds, withCells(field, params));
         }
 
         // ── Convenience: trace on an AnalyticVectorField3D ──────────────
@@ -208,6 +245,31 @@ namespace vis
             };
         }
 
+        [[nodiscard]] static VelocitySampler3D makeSampler(const IVectorField3D& field, const bool normalize)
+        {
+            return [&field, normalize](const Vec3f& pos) -> Vec3f {
+                Vec3f v = field.sampleAt(pos);
+                if (normalize) {
+                    const float l = length(v);
+                    if (l > 0.0f) {
+                        v[0] /= l;
+                        v[1] /= l;
+                        v[2] /= l;
+                    }
+                }
+                return v;
+            };
+        }
+
+        /// The params with the field's cells to measure steps by, when none were given.
+        [[nodiscard]] static IntegralLineTrace3DParams withCells(const IVectorField3D& field, IntegralLineTrace3DParams params)
+        {
+            if (params.stepUnit == StepUnit3D::CellLength && !params.cellLength) {
+                params.cellLength = [&field](const Vec3f& pos) { return field.cellLengthAt(pos); };
+            }
+            return params;
+        }
+
         [[nodiscard]] static VelocitySampler3D makeAnalyticSampler(const AnalyticVectorField3D& field,
                                                                     const bool normalize)
         {
@@ -236,12 +298,14 @@ namespace vis
             const bool rk4 = params.scheme == TraceIntegrationScheme3D::RK4;
             const lines::LoopParams loop{params.steps, params.stepSize, params.minVelocity, params.minProgressFraction,
                 params.closeLoops};
-            return lines::traceOneDirection<LineVertex3D, 3>(
-                sampler,
-                [&](const Vec3f& x, const float h) {
-                    return rk4 ? lines::rk4Step<3>(steady, x, 0.0f, h) : lines::eulerStep<3>(steady, x, 0.0f, h);
-                },
-                [&domain](const Vec3f& x) { return domain.contains(x); }, seedWorld, loop, sign, end);
+            const auto step = [&](const Vec3f& x, const float h) {
+                return rk4 ? lines::rk4Step<3>(steady, x, 0.0f, h) : lines::eulerStep<3>(steady, x, 0.0f, h);
+            };
+            const auto inside = [&domain](const Vec3f& x) { return domain.contains(x); };
+            if (params.stepUnit == StepUnit3D::CellLength && params.cellLength) {
+                return lines::traceOneDirection<LineVertex3D, 3>(sampler, step, inside, seedWorld, loop, sign, end, params.cellLength);
+            }
+            return lines::traceOneDirection<LineVertex3D, 3>(sampler, step, inside, seedWorld, loop, sign, end);
         }
 
         // ── Coordinate conversion ──────────────────────────────────────
