@@ -95,7 +95,7 @@ namespace vis
         if (_lines.empty()) {
             return scale;
         }
-        scale.colors = presets::byName(presets::names()[static_cast<size_t>(_transferFunction)]);
+        scale.colors = hyperStreamColors(presets::byName(presets::names()[static_cast<size_t>(_transferFunction)]), _exponent);
         scale.min = _valueMin;
         scale.max = _valueMax;
         scale.quantity = kAlongNames[static_cast<size_t>(_along)];
@@ -120,7 +120,7 @@ namespace vis
         }
         const TraceKey traceKey{_field.get(), _field->version, _seedsVersion, _seedCount, _seedMin, _seedMax, _along, _steps,
             _stepSize};
-        const BuildKey buildKey{_radius, _widthExponent, _segments, _transferFunction};
+        const BuildKey buildKey{_radius, _exponent, _segments, _transferFunction};
         const bool retrace = !_hasTraced || !(traceKey == _traced);
         if (!retrace && buildKey == _built) {
             return;
@@ -196,7 +196,8 @@ namespace vis
         const Domain3D& d = _field->domain;
         HyperStreamTubeParams params;
         params.radius = _radius * std::max({d.extentX(), d.extentY(), d.extentZ()});
-        params.widthExponent = _widthExponent;
+        params.widthExponent = _exponent;
+        params.colorExponent = _exponent;
         params.segments = _segments;
         params.transferFn = presets::byName(presets::names()[static_cast<size_t>(_transferFunction)]);
         const TubeMesh tubes = hyperStreamTubes(_lines, params);

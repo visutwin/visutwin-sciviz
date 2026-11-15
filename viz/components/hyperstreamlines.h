@@ -15,7 +15,7 @@
 // side), and ends where it leaves the box or reaches a degenerate point, where the eigenvalue it
 // follows meets another. `radius` (the same fraction) is the half-width the largest cross
 // eigenvalue of all the lines is drawn with; the others are in proportion, or evened out by
-// `widthExponent` where they span too wide a range to show. Traced on the CPU, in parallel over the seeds, and
+// `exponent` (widths and colours alike) where they span too wide a range to show. Traced on the CPU, in parallel over the seeds, and
 // only when the field, the seeds or the tracing change. Registered as "hyperstreamlines".
 //
 #pragma once
@@ -81,11 +81,15 @@ namespace vis
         /// field's longest side.
         [[nodiscard]] float radius() const { return _radius; }
         void setRadius(float value) { _radius = std::clamp(value, 1.0e-5f, 1.0f); }
-        /// How the other half-widths follow the largest: in proportion to their eigenvalues at 1,
-        /// more evenly below it (0.5: by their square roots), down to 0.05. For a field whose
-        /// eigenvalues span a wide range, where all but the largest tubes would be threads.
-        [[nodiscard]] float widthExponent() const { return _widthExponent; }
-        void setWidthExponent(float value) { _widthExponent = std::clamp(value, 0.05f, 1.0f); }
+        /// How eigenvalues are drawn across a wide range, in width and in colour alike. At 1
+        /// half-widths are in proportion to their eigenvalues and colours run evenly over the
+        /// eigenvalue followed; below it (0.5: square roots; down to 0.05) the small ones are
+        /// given more: a half-width is the radius times its eigenvalue's share of the largest to
+        /// this power, a colour is taken at the eigenvalue's way across its range to this power.
+        /// For a field where all but the largest tubes would be threads in one colour. The
+        /// colour scale (and a legend showing it) follows.
+        [[nodiscard]] float exponent() const { return _exponent; }
+        void setExponent(float value) { _exponent = std::clamp(value, 0.05f, 1.0f); }
         /// Round a tube's cross-section.
         [[nodiscard]] int segments() const { return _segments; }
         void setSegments(int value) { _segments = std::clamp(value, 3, 64); }
@@ -98,8 +102,8 @@ namespace vis
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
 
-        /// What the colours mean now: the transfer function over the range of the eigenvalue
-        /// followed along the lines drawn. Not valid with no lines.
+        /// What the colours mean now: the transfer function (as `exponent` bunches it) over the
+        /// range of the eigenvalue followed along the lines drawn. Not valid with no lines.
         [[nodiscard]] ColorScale colorScale() const;
 
         [[nodiscard]] int lineCount() const { return static_cast<int>(_lines.size()); }
@@ -135,7 +139,7 @@ namespace vis
         int _steps = 300;
         float _stepSize = 0.005f;
         float _radius = 0.02f;
-        float _widthExponent = 1.0f;
+        float _exponent = 1.0f;
         int _segments = 12;
         int _transferFunction = 0;
 
@@ -158,7 +162,7 @@ namespace vis
         struct BuildKey
         {
             float radius = 0.0f;
-            float widthExponent = 1.0f;
+            float exponent = 1.0f;
             int segments = 0;
             int transferFunction = 0;
             bool operator==(const BuildKey&) const = default;

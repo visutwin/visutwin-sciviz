@@ -151,6 +151,34 @@ int main()
                   widthOfSecond(0.25f) > widthOfSecond(0.5f),
             "a tube a hundredth as wide in proportion is a tenth as wide by square roots, wider still below");
         tube.widthExponent = 1.0f;
+        // Colours by the same kind of exponent: of two lines following eigenvalues 0 and 4 with
+        // one of 1 between, the one between sits a quarter of the way across, and is coloured
+        // from halfway along the transfer function by square roots.
+        {
+            HyperStreamlineSet three;
+            for (const float value : {0.0f, 1.0f, 4.0f}) {
+                three.lines.push_back(line);
+                for (auto& v : three.lines.back().vertices) v.eigenvalue = value;
+            }
+            HyperStreamTubeParams colored;
+            colored.transferFn = TransferFunction1D({{0.0f, {0, 0, 0, 1}}, {1.0f, {1, 1, 1, 1}}});
+            auto colorOfMiddle = [&](const float exponent) {
+                colored.colorExponent = exponent;
+                for (const auto& v : hyperStreamTubes(three, colored).vertices) {
+                    if (v.uv1[0] == 1.0f) return v.color[0];
+                }
+                return -1.0f;
+            };
+            check(near(colorOfMiddle(1.0f), 0.25f, 1e-5f) && near(colorOfMiddle(0.5f), 0.5f, 1e-5f),
+                "with a colour exponent of 0.5 a value a quarter of the way across is coloured from halfway");
+            const TransferFunction1D shown = hyperStreamColors(colored.transferFn, 0.5f);
+            bool legend = true;
+            for (const float p : {0.0f, 0.01f, 0.25f, 0.49f, 1.0f}) {
+                legend = legend && near(shown.sample(p)[0], std::sqrt(p), 0.01f);
+            }
+            check(legend && hyperStreamColors(colored.transferFn, 1.0f).stopCount() == 2,
+                "hyperStreamColors gives the transfer function that comes to, over the values themselves, for a legend");
+        }
         tube.capEnds = false;
         check(openEdges(asSurface(hyperStreamTubes(set, tube))) == 32, "without caps the two ends are open");
         check(hyperStreamTubes(HyperStreamlineSet{}, tube).empty(), "no lines, no mesh");

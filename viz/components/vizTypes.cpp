@@ -446,11 +446,12 @@ namespace vis
                     .range(0.001f, 0.2f, 0.001f)
                     .describe("The half-width the largest cross eigenvalue is drawn with, as a fraction of the "
                               "field's longest side; the others in proportion.")
-                .property("widthExponent", &S::widthExponent, &S::setWidthExponent)
+                .property("exponent", &S::exponent, &S::setExponent)
                     .range(0.05f, 1.0f, 0.05f)
-                    .describe("How the other half-widths follow the largest: in proportion to their eigenvalues at 1, "
-                              "more evenly below it (0.5: by their square roots). For eigenvalues that span a wide "
-                              "range, where all but the largest tubes would be threads.")
+                    .describe("How eigenvalues are drawn across a wide range, in width and in colour alike: in "
+                              "proportion at 1, the small ones given more below it (0.5: by square roots). For a "
+                              "field where all but the largest tubes would be threads in one colour; the colour "
+                              "scale follows.")
                 .property("segments", &S::segments, &S::setSegments)
                     .range(3.0f, 64.0f, 1.0f)
                     .describe("Round a tube's cross-section.")

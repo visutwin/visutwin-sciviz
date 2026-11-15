@@ -272,6 +272,11 @@ namespace vis
         /// proportions are evened out with it: they then show which eigenvalue is larger, not by
         /// how much.
         float widthExponent = 1.0f;
+        /// The same for the colours: the eigenvalue followed is placed across the transfer
+        /// function at (its way from valueMin to valueMax) to this power, so with less than 1
+        /// the low end of a wide range is spread over more of the colours. hyperStreamColors()
+        /// gives the transfer function this comes to over the values themselves, for a legend.
+        float colorExponent = 1.0f;
         /// No half-width is drawn smaller than this fraction of `radius`: a tube whose cross
         /// eigenvalue passes through zero keeps a thread of itself.
         float minRadiusFraction = 0.02f;
@@ -282,6 +287,27 @@ namespace vis
         TransferFunction1D transferFn;
         float valueMin = 0.0f, valueMax = 0.0f;
     };
+
+    /// The transfer function a colour exponent comes to over the values themselves: the colour
+    /// at a place p (0 to 1 across the value range) is `colors` at p to the power `exponent`.
+    /// What a legend must show for tubes coloured with HyperStreamTubeParams::colorExponent: its
+    /// values run evenly along the bar, the colours bunched as the tubes' are. Stops are placed
+    /// where the colours change fastest, toward the low end.
+    [[nodiscard]] inline TransferFunction1D hyperStreamColors(const TransferFunction1D& colors, const float exponent, const int stops = 256)
+    {
+        const float e = std::clamp(exponent, 0.01f, 1.0f);
+        if (e == 1.0f) {
+            return colors;
+        }
+        std::vector<TFStop> placed;
+        placed.reserve(static_cast<size_t>(std::max(stops, 2)));
+        for (int i = 0; i < std::max(stops, 2); ++i) {
+            // Evenly along the colours: at p = u^(1 / e), where p^e = u.
+            const float u = static_cast<float>(i) / static_cast<float>(std::max(stops, 2) - 1);
+            placed.push_back({std::pow(u, 1.0f / e), colors.sample(u)});
+        }
+        return TransferFunction1D(std::move(placed), colors.name());
+    }
 
     /// The tubes of a set of hyperstreamlines, as a mesh the tube bridge draws. A vertex's uv is
     /// (the way along its line, the way round its ring), each 0 to 1; its uv1.x is the eigenvalue
@@ -306,6 +332,7 @@ namespace vis
         const int segments = std::max(params.segments, 3);
         const float least = std::max(params.minRadiusFraction, 0.0f) * params.radius;
         const float exponent = std::clamp(params.widthExponent, 0.01f, 1.0f);
+        const float colorExponent = std::clamp(params.colorExponent, 0.01f, 1.0f);
         auto halfWidth = [&](const float eigenvalue) {
             if (!(largest > 0.0f)) {
                 return params.radius;
@@ -323,7 +350,8 @@ namespace vis
             for (const auto& v : line.vertices) {
                 const float r0 = std::max(halfWidth(v.crossEigenvalues[0]), least);
                 const float r1 = std::max(halfWidth(v.crossEigenvalues[1]), least);
-                const float t = hi > lo ? std::clamp((v.eigenvalue - lo) / (hi - lo), 0.0f, 1.0f) : 0.5f;
+                const float across = hi > lo ? std::clamp((v.eigenvalue - lo) / (hi - lo), 0.0f, 1.0f) : 0.5f;
+                const float t = colorExponent == 1.0f ? across : std::pow(across, colorExponent);
                 const Vec4f color = params.transferFn.stopCount() > 0 ? params.transferFn.sample(t) : colormaps::viridis(t);
                 for (int k = 0; k <= segments; ++k) {
                     const float angle = tau * static_cast<float>(k % segments) / static_cast<float>(segments);
