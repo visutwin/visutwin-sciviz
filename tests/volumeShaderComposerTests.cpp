@@ -85,7 +85,7 @@ int main()
             "pieces run by priority, lowest first; equal priorities in the order the components were given");
         check(shader.key == "late+first+tieA+tieB", "the key is the ids in the order given");
         check(composeVolumeShader(list).source == s, "composed again, the same text");
-        const size_t loop = at(s, "for (int i = 0; i < steps; i++)");
+        const size_t loop = at(s, "for (int i = 0; i < steps; i = next)");
         check(loop < at(s, "// mark first") && at(s, "// mark late") < at(s, "previousValue = value;"),
             "Sample pieces sit inside the march, before the sample becomes the previous one");
 
@@ -185,7 +185,7 @@ int main()
                   at(t, "float3 volumeShade(") < at(t, "float3 vizChannelGradient1(float3 f)") &&
                   at(t, "float3 vizChannelGradient2(float3 f)") < at(t, "[shader(\"vertex\")]"),
             "shaded channels declare a gradient each, after the shared shading");
-        check(at(t, "float channelPrevious2 = 0.0;") < at(t, "for (int i = 0; i < steps; i++)") &&
+        check(at(t, "float channelPrevious2 = 0.0;") < at(t, "for (int i = 0; i < steps; i = next)") &&
                   at(t, "// -- channels2s (250)") < at(t, "// -- channels2s (310)") &&
                   at(t, "// -- channels2s (310)") < at(t, "// -- composite (400)") &&
                   at(t, "// -- composite (500)") < at(t, "// -- channels2s (900)") &&
@@ -241,6 +241,25 @@ int main()
             "a detail volume scales the mixed sample before it is lit, from the next free slot");
         check(composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()}).textures.empty(),
             "a shader with no such component has none");
+
+        // Empty-space skipping, given last: before the volume is read, and the others' slots kept.
+        auto skip = std::make_shared<VolumeSkipComponent>();
+        skip->cells = {6.0f, 5.0f, 4.0f};
+        List skippedList = streakedList;
+        skippedList.push_back(skip);
+        const auto skipped = composeVolumeShader(skippedList);
+        std::vector<float> skipValues(skipped.uniformFloatCount, -1.0f);
+        skipped.writeUniforms(skipValues);
+        const std::string& k = skipped.source;
+        check(skipped.key == "composite+channels2+detail+lit+shading+skip" && skipped.error.empty() &&
+                  skipped.textureSlot("DETAIL") == 7 && skipped.textureSlot("OCCUPANCY") == 13,
+            "skipping takes the slot after the others', which keep theirs");
+        check(at(k, "for (int i = 0; i < steps; i = next)") < at(k, "// -- skip (500)") &&
+                  at(k, "// -- skip (500)") < at(k, "const float value = VIZ_VOLUME(uvw);") && has(k, "next = max(next,") &&
+                  !has(streaked.source, "VIZ_TEXTURE_OCCUPANCY"),
+            "its piece runs once a sample, before the volume is read, and may raise the sample marched to next");
+        check(skipValues[skipValues.size() - 4] == 6.0f && skipValues[skipValues.size() - 3] == 5.0f &&
+                  skipValues[skipValues.size() - 2] == 4.0f, "its uniform is the grid's cells");
     }
     return finish("volume-shader-composer");
 }

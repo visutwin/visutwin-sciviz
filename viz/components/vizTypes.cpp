@@ -204,6 +204,17 @@ namespace vis
                 .property("steps", &VolumeRender::steps, &VolumeRender::setSteps)
                     .range(8.0f, 2048.0f, 8.0f)
                     .describe("Samples along each ray through the box.")
+                .property("emptySpaceSkipping", &VolumeRender::emptySpaceSkipping, &VolumeRender::setEmptySpaceSkipping)
+                    .describe("Rays pass over the parts of the box where nothing would show (composite mode); the "
+                        "picture is the same either way.")
+                .property("emptySpace", &VolumeRender::emptySpace)
+                    .describe("The part of the box (0 to 1) rays pass over now.")
+                .property("interactiveQuality", &VolumeRender::interactiveQuality, &VolumeRender::setInteractiveQuality)
+                    .range(0.1f, 1.0f, 0.05f)
+                    .describe("The fraction of steps a ray takes while the camera or the entity moves; all of them "
+                        "once the view has stood still for a moment. 1 leaves them alone.")
+                .property("stepsInUse", &VolumeRender::stepsInUse)
+                    .describe("The samples a ray takes this frame.")
                 .property("autoWindow", &VolumeRender::autoWindow, &VolumeRender::setAutoWindow)
                     .describe("The value window is the volume's range; off, windowMin and windowMax hold.")
                 .property("windowMin", &VolumeRender::windowMin, &VolumeRender::setWindowMin)

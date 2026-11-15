@@ -4,7 +4,8 @@
 // Created by Arnis Lektauers on 13.11.2026
 //
 // The components the volume raymarch shader is composed of (volumeShaderComposer.h says how, and
-// what a piece of Slang may use). A sample's pieces run in this order:
+// what a piece of Slang may use). Before a sample is read, skip (VolumeSkipComponent) may send
+// the march past what cannot show. A sample's pieces then run in this order:
 //
 //   300  isosurface   a surface crossed since the sample before is drawn at the crossing
 //   400  classify     the sample's colour and opacity from the transfer function (composite),
@@ -250,6 +251,58 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             out[5] = dims[1];
             out[6] = dims[2];
             out[7] = 0.0f;
+        }
+    };
+
+    /// Empty-space skipping: a coarse grid of cells over the box (a texture, 1 where something in
+    /// the cell can show and 0 where nothing can: rendering/volumeOccupancy.h), and a march that,
+    /// landing in a cell where nothing can, goes on to the last sample still in that cell. The
+    /// samples it lands on are taken as any other, so the one before a sample that does show is
+    /// always the one a step back, and a surface crossed between the two is found as without
+    /// skipping: the picture is the same, the samples that could add nothing to it left out.
+    class VolumeSkipComponent final : public VolumeShaderComponent
+    {
+    public:
+        std::array<float, 3> cells{1.0f, 1.0f, 1.0f};   ///< The grid's cells along each axis.
+
+        [[nodiscard]] static std::string textureName() { return "OCCUPANCY"; }
+
+        [[nodiscard]] std::string id() const override { return "skip"; }
+
+        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
+        {
+            return {{VolumeShaderSlot::Step, 500, R"slang(        {
+            const float3 skipCells = volumeData.vizSkip.xyz;
+            const float3 cell = clamp(floor(f * skipCells), float3(0.0, 0.0, 0.0), skipCells - 1.0);
+            // Read at the cell's centre: its own value, however the texture is filtered.
+            if (VIZ_TEXTURE_OCCUPANCY((cell + 0.5) / skipCells) < 0.5) {
+                // Where the ray leaves the cell, and the last sample before that.
+                const float3 cellLo = volumeData.boxMin.xyz + boxSize * (cell / skipCells);
+                const float3 cellHi = volumeData.boxMin.xyz + boxSize * ((cell + 1.0) / skipCells);
+                const float3 along = float3(abs(dir.x) > 1.0e-20 ? invDir.x : 1.0e30, abs(dir.y) > 1.0e-20 ? invDir.y : 1.0e30,
+                    abs(dir.z) > 1.0e-20 ? invDir.z : 1.0e30);
+                const float3 tFar = max((cellLo - origin) * along, (cellHi - origin) * along);
+                const float tLeave = min(min(tFar.x, tFar.y), tFar.z);
+                const float last = floor((tLeave - tEnter) / stepLength - jitter);
+                next = max(next, int(clamp(last, 0.0, float(steps))));
+            }
+        }
+)slang"}};
+        }
+
+        [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
+        {
+            return {{textureName(), VolumeShaderTexture::Kind::Volume}};
+        }
+
+        [[nodiscard]] std::vector<std::string> uniforms() const override { return {"vizSkip"}; }
+
+        void writeUniforms(const std::span<float> out) const override
+        {
+            out[0] = cells[0];
+            out[1] = cells[1];
+            out[2] = cells[2];
+            out[3] = 0.0f;
         }
     };
 

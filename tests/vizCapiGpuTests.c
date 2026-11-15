@@ -886,9 +886,145 @@ static void selection(void)
     free(image);
 }
 
+/* Empty-space skipping: a small ball in a large empty box, seen at an angle, drawn with rays
+ * passing over the empty cells and with every sample marched. The two frames must be the same.
+ * Then fewer samples while the view moves. */
+#define SPARSE 48
+static int framesDiffer(const uint8_t* a, const uint8_t* b)
+{
+    int worst = 0;
+    size_t i;
+    for (i = 0; i < (size_t)WIDTH * HEIGHT * 4; ++i) {
+        const int d = abs((int)a[i] - (int)b[i]);
+        if (d > worst) worst = d;
+    }
+    return worst;
+}
+
+static void skipping(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity cloud = 0, camera = 0;
+    vtv_volume field = 0;
+    vtv_volume_desc vdesc;
+    float* data = (float*)malloc(sizeof(float) * SPARSE * SPARSE * SPARSE);
+    uint8_t* skipped = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint8_t* marched = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, steps = 0;
+    float empty = 0.0f;
+    int i, x, y, z, lit = 0;
+    const vtv_color_stop stops[4] = {{0.0f, {0, 0, 1, 0}}, {0.3f, {0, 0, 1, 0}}, {0.5f, {1, 1, 0, 0.6f}}, {1.0f, {1, 0, 0, 1}}};
+
+    printf("\nempty-space skipping and fewer samples while the view moves\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(skipped);
+        free(marched);
+        return;
+    }
+    for (z = 0; z < SPARSE; ++z) {
+        for (y = 0; y < SPARSE; ++y) {
+            for (x = 0; x < SPARSE; ++x) {
+                const float px = (float)x / (SPARSE - 1) - 0.62f, py = (float)y / (SPARSE - 1) - 0.45f, pz = (float)z / (SPARSE - 1) - 0.4f;
+                const float v = 1.0f - sqrtf(px * px + py * py + pz * pz) / 0.3f;
+                data[((size_t)z * SPARSE + y) * SPARSE + x] = v > 0.0f ? v : 0.0f;
+            }
+        }
+    }
+    memset(&vdesc, 0, sizeof(vdesc));
+    vdesc.size = sizeof(vdesc);
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = SPARSE;
+    vdesc.data = data;
+    vdesc.count = (size_t)SPARSE * SPARSE * SPARSE;
+    vdesc.domain_min = (vt_vec3){-1, -1, -1};
+    vdesc.domain_max = (vt_vec3){1, 1, 1};
+    check(vtv_volume_create(engine, &vdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK &&
+        vt_component_add(engine, cloud, "volumeRender") == VT_OK && vtv_entity_set_volume(engine, cloud, field) == VT_OK,
+        "a ball in a box that is mostly empty");
+    vt_set_bool(engine, cloud, property("volumeRender.autoWindow"), 0);
+    vt_set_float(engine, cloud, property("volumeRender.windowMin"), 0.0f);
+    vt_set_float(engine, cloud, property("volumeRender.windowMax"), 1.0f);
+    vt_set_float(engine, cloud, property("volumeRender.density"), 3.0f);
+    vt_set_float(engine, cloud, property("volumeRender.threshold"), 0.2f);
+    vt_set_int(engine, cloud, property("volumeRender.steps"), 160);
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0.5f, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0.9f, 0.6f, 3.2f}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera off the box's axis, offscreen");
+
+#define BOTH(what)                                                                                 \
+    vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 1);                    \
+    for (i = 0; i < 6; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);                                 \
+    vt_camera_read_pixels(engine, camera, skipped, (size_t)WIDTH * HEIGHT * 4, &w, &h);            \
+    vt_get_float(engine, cloud, property("volumeRender.emptySpace"), &empty);                      \
+    vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 0);                    \
+    for (i = 0; i < 6; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);                                 \
+    vt_camera_read_pixels(engine, camera, marched, (size_t)WIDTH * HEIGHT * 4, &w, &h);            \
+    lit = 0;                                                                                       \
+    for (i = 0; i < WIDTH * HEIGHT; ++i) lit += marched[i * 4] > 40 || marched[i * 4 + 1] > 40;    \
+    printf("  %s: %.0f%% of the box passed over, %d pixels of the ball, frames differ by %d\n", what, \
+        100.0 * empty, lit, framesDiffer(skipped, marched));
+
+    BOTH("ramp")
+    check(empty > 0.6f && lit > 500 && framesDiffer(skipped, marched) <= 1, "the ramp's haze: most of the box passed over, the same frame");
+    vt_set_bool(engine, cloud, property("volumeRender.lighting"), 1);
+    vt_set_bool(engine, cloud, property("volumeRender.isosurface"), 1);
+    vt_set_float(engine, cloud, property("volumeRender.isovalue"), 0.55f);
+    vt_set_float(engine, cloud, property("volumeRender.threshold"), 0.9f);
+    BOTH("isosurface")
+    check(empty > 0.6f && lit > 300 && framesDiffer(skipped, marched) <= 1,
+        "a lit isosurface below the ramp's threshold: its cells are kept, the same frame");
+    vt_set_bool(engine, cloud, property("volumeRender.isosurface"), 0);
+    vt_set_bool(engine, cloud, property("volumeRender.lighting"), 0);
+    vtv_volume_render_set_transfer_function(engine, cloud, stops, 4, VTV_STOPS_WINDOW);
+    vt_set_text(engine, cloud, property("volumeRender.opacityFrom"), "transferFunction");
+    BOTH("transfer function")
+    check(empty > 0.6f && lit > 300 && framesDiffer(skipped, marched) <= 1,
+        "opacity from a transfer function clear below 0.3: the same frame");
+    vt_set_float(engine, cloud, property("volumeRender.density"), 0.0f);
+    BOTH("density 0")
+    check(empty == 1.0f && lit == 0 && framesDiffer(skipped, marched) == 0, "at density 0 the whole box is passed over");
+    vt_set_float(engine, cloud, property("volumeRender.density"), 3.0f);
+    vt_set_text(engine, cloud, property("volumeRender.mode"), "maximum");
+    vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 1);
+    for (i = 0; i < 3; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);
+    check(vt_get_float(engine, cloud, property("volumeRender.emptySpace"), &empty) == VT_OK && empty == 0.0f,
+        "the maximum mode looks at every sample");
+    vt_set_text(engine, cloud, property("volumeRender.mode"), "composite");
+
+    /* The view moves: half the samples; it stands still: all of them again. */
+    vt_set_float(engine, cloud, property("volumeRender.interactiveQuality"), 0.5f);
+    for (i = 0; i < 12; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);
+    check(vt_get_int(engine, cloud, property("volumeRender.stepsInUse"), &steps) == VT_OK && steps == 160, "standing still: all 160 samples");
+    vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){1.0f, 0.6f, 3.2f});
+    vt_frame(engine, 1.0f / 60.0f, &quit);
+    check(vt_get_int(engine, cloud, property("volumeRender.stepsInUse"), &steps) == VT_OK && steps == 80, "the camera moved: half of them");
+    vt_frame(engine, 1.0f / 60.0f, &quit);
+    check(vt_get_int(engine, cloud, property("volumeRender.stepsInUse"), &steps) == VT_OK && steps == 80, "a frame later: still half");
+    for (i = 0; i < 12; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);
+    check(vt_get_int(engine, cloud, property("volumeRender.stepsInUse"), &steps) == VT_OK && steps == 160,
+        "a fifth of a second later: all of them again");
+#undef BOTH
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(skipped);
+    free(marched);
+}
+
 int main(void)
 {
     vtv_register_types();
+    skipping();
     channels();
     selection();
     legend();

@@ -11,6 +11,7 @@
 //
 //   Declarations   functions, after the uniforms and bindings
 //   Setup          once a ray, before the march
+//   Step           once a sample, before the volume is read there
 //   Sample         once a sample that holds data
 //   Post           once a ray, after the march
 //
@@ -26,8 +27,12 @@
 //   Setup on       origin, dir (the ray: origin + dir * t), viewDir (unit, toward the eye),
 //                  tEnter, tExit, steps, stepLength, boxSize, density, brightness, threshold,
 //                  alphaFromTransfer; to write: color (premultiplied), transmittance
-//   Sample         t, f (the sample as fractions of the box, 0 to 1 on each axis), uvw (the
-//                  same as the volume's texture coordinate), value, s (value across the
+//   Step on        i (the sample's number along the ray, from 0), t, f (the sample as
+//                  fractions of the box, 0 to 1 on each axis), uvw (the same as the volume's
+//                  texture coordinate), invDir, jitter; to write: next (the sample marched to
+//                  after this one, i + 1 as it comes: a piece that knows nothing lies between may
+//                  raise it, and must leave the samples it lands on to be taken as any other)
+//   Sample         value, s (value across the
 //                  window, 0 to 1), previousValue and
 //                  havePrevious (the sample before, when it held data); to write: sampleColor,
 //                  sampleOpacity (per unit of distance), color, transmittance. Never `continue`:
@@ -63,6 +68,7 @@ namespace vis
     {
         Declarations,
         Setup,
+        Step,
         Sample,
         Post
     };
@@ -264,12 +270,15 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     float previousValue = 0.0;
     bool havePrevious = false;
 //@SETUP
-    for (int i = 0; i < steps; i++) {
+    int next = 0;
+    for (int i = 0; i < steps; i = next) {
+        next = i + 1;
         const float t = tEnter + (float(i) + jitter) * stepLength;
         // The box runs from the first sample's centre to the last's; texture coordinates 0 and
         // 1 are the outer faces of the first and last voxels, half a voxel further out.
         const float3 f = (origin + dir * t - volumeData.boxMin.xyz) / boxSize;
         const float3 uvw = (f * (volumeData.volumeDims.xyz - 1.0) + 0.5) / volumeData.volumeDims.xyz;
+//@STEP
         const float value = VIZ_VOLUME(uvw);
         // A missing sample is uploaded far below any data, and filtering drags every sample
         // that touches one down with it: those are skipped, and what follows has no sample
@@ -387,6 +396,7 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         detail_volumeShader::replace(out.source, "//@TEXTURES\n", textureDefines);
         detail_volumeShader::replace(out.source, "//@DECLARATIONS\n", slotText(VolumeShaderSlot::Declarations));
         detail_volumeShader::replace(out.source, "//@SETUP\n", slotText(VolumeShaderSlot::Setup));
+        detail_volumeShader::replace(out.source, "//@STEP\n", slotText(VolumeShaderSlot::Step));
         detail_volumeShader::replace(out.source, "//@SAMPLE\n", slotText(VolumeShaderSlot::Sample));
         detail_volumeShader::replace(out.source, "//@POST\n", slotText(VolumeShaderSlot::Post));
         return out;

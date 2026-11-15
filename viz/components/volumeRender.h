@@ -44,6 +44,13 @@
 // convolution of a vector field (algorithms/lic3d.h) over a volume of the field's speed, the
 // result is streaks along the flow in the speed's colours.
 //
+// Two things make it faster without the caller doing anything else. Empty space is skipped
+// (emptySpaceSkipping, on as it comes): the box is cut into coarse cells, and a ray passes over the
+// cells where nothing would show under the look in use, the picture staying what marching every
+// sample gives (rendering/volumeOccupancy.h). And while the view moves (the camera or the entity)
+// a ray can take fewer samples (interactiveQuality, a fraction of steps; 1, as it comes, leaves
+// them alone), going back to all of them once it has stood still for a moment.
+//
 // Missing samples (Volume3D::missing) are transparent: a ray skips every sample that touches
 // one, so the volume ends half a voxel short of a gap, as an isosurface does. They are uploaded
 // as a value far below any real one (kMissingValue) for the shader to tell; data really below
@@ -66,6 +73,7 @@
 
 #include "../data/colorScale.h"
 #include "../data/transferFunction.h"
+#include "../rendering/volumeOccupancy.h"
 #include "../volume.h"
 
 namespace visutwin::canvas
@@ -84,6 +92,7 @@ namespace vis
     class VolumeIsosurfaceComponent;
     class VolumeChannelsComponent;
     class VolumeDetailComponent;
+    class VolumeSkipComponent;
 
     class VolumeRender : public visutwin::canvas::Script
     {
@@ -241,6 +250,20 @@ namespace vis
         [[nodiscard]] int steps() const { return _steps; }
         void setSteps(int value) { _steps = std::clamp(value, 8, 2048); }
 
+        /// Rays pass over the parts of the box where nothing would show (composite mode; the
+        /// maximum mode has to look at every sample). The picture is the same either way.
+        [[nodiscard]] bool emptySpaceSkipping() const { return _skipEmpty; }
+        void setEmptySpaceSkipping(bool value) { _skipEmpty = value; }
+        /// The part of the box (0 to 1, by cells) rays pass over now; 0 when skipping is off.
+        [[nodiscard]] float emptySpace() const { return _emptySpace; }
+
+        /// The fraction of `steps` a ray takes while the view moves: 1 for all of them always,
+        /// 0.5 for half while the camera or the entity moves and all once they stand still.
+        [[nodiscard]] float interactiveQuality() const { return _interactiveQuality; }
+        void setInteractiveQuality(float value) { _interactiveQuality = std::clamp(value, 0.1f, 1.0f); }
+        /// The samples a ray takes this frame.
+        [[nodiscard]] int stepsInUse() const { return _stepsInUse; }
+
         /// The value window follows the volume's range; off, windowMin / windowMax hold.
         [[nodiscard]] bool autoWindow() const { return _autoWindow; }
         void setAutoWindow(bool value);
@@ -275,6 +298,7 @@ namespace vis
 
     private:
         void syncTextures();
+        void syncOccupancy();
         void ensureDrawn();
         [[nodiscard]] std::string wantedVariant() const;
         [[nodiscard]] TransferFunction1D transferFunctionInUse() const;
@@ -340,6 +364,30 @@ namespace vis
         float _valueMin = 0.0f, _valueMax = 0.0f;
         float _clipMin[3] = {0.0f, 0.0f, 0.0f};
         float _clipMax[3] = {1.0f, 1.0f, 1.0f};
+
+        // Empty-space skipping: each drawn volume's range grid (kept while the volume is the
+        // same), the cells marked from them, and the texture the shader reads.
+        struct Ranges
+        {
+            const Volume3D* volume = nullptr;
+            uint64_t version = 0;
+            VolumeRangeGrid grid;
+        };
+        bool _skipEmpty = true;
+        float _emptySpace = 0.0f;
+        std::shared_ptr<VolumeSkipComponent> _skipComponent;
+        std::array<Ranges, kMaxChannels + 1> _ranges;      // [0]: the volume's own
+        std::vector<float> _occupancyKey;                   // what the marks were made for
+        std::vector<uint8_t> _occupancy;
+        Vec3i _occupancyCells{0, 0, 0};
+        std::shared_ptr<visutwin::canvas::Texture> _occupancyTexture;
+
+        // Fewer samples while the view moves.
+        float _interactiveQuality = 1.0f;
+        int _stepsInUse = 192;
+        std::array<float, 32> _lastView{};                  // the camera's and the entity's matrices
+        bool _haveLastView = false;
+        float _stillFor = 0.0f;                             // seconds since they last changed
         visutwin::canvas::EntityId _cameraChoice{};
 
         std::shared_ptr<VolumeRenderMaterial> _material;

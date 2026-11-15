@@ -13,6 +13,11 @@ viz/algorithms/odeIntegrator3d.h and the surface LIC defaults in
 viz/algorithms/surfaceLIC.h follow the design of the corresponding VTK
 classes (https://vtk.org, BSD-3-Clause); no VTK source code is included.
 
+The empty-space skipping of the volume raymarch (viz/rendering/volumeOccupancy.h)
+and its fewer samples while the view moves follow ideas of VTK's GPU volume
+mapper (block min/max structures, interactive sample distances); no VTK source
+code is included.
+
 The VTK XML reader (viz/io/vtkXml.h) reads the file formats VTK defines. Its
 inflater follows the structure of Mark Adler's puff.c, zlib's reference
 decoder (zlib licence); the code is written anew.

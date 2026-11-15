@@ -319,6 +319,7 @@ namespace vis
         // With channels, each field is lit by its own gradient where they are mixed.
         if (_lighting && channels == 0) key += "+lit";
         if (_lighting || _isosurface || shaded) key += "+shading";
+        if (_skipEmpty) key += "+skip";
         return key;
     }
 
@@ -326,6 +327,7 @@ namespace vis
         : _shadingComponent(std::make_shared<VolumeShadingComponent>())
         , _isoComponent(std::make_shared<VolumeIsosurfaceComponent>())
         , _detailComponent(std::make_shared<VolumeDetailComponent>())
+        , _skipComponent(std::make_shared<VolumeSkipComponent>())
     {
         // viridis
         const auto names = presets::names();
@@ -461,7 +463,11 @@ namespace vis
             // With channels, each field is lit by its own gradient where they are mixed.
             if (_lighting && channels == 0) components.push_back(std::make_shared<VolumeLitComponent>());
             if (_lighting || _isosurface || shaded) components.push_back(_shadingComponent);
+            // Last, so the textures of the others keep the slots they had without it.
+            if (_skipEmpty) components.push_back(_skipComponent);
         }
+        _occupancyTexture.reset();   // a material made over is given it anew
+        _occupancyKey.clear();
         _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
         _components = std::move(components);   // the composed shader points at them
         if (!_composed->error.empty()) {
@@ -630,6 +636,112 @@ namespace vis
             _channelsTransferTexture.get());
     }
 
+    void VolumeRender::syncOccupancy()
+    {
+        const int slot = _composed ? _composed->textureSlot(VolumeSkipComponent::textureName()) : -1;
+        Engine* engine = entity() ? entity()->findEngine() : nullptr;
+        if (slot < 0 || !_material || !engine || !engine->graphicsDevice()) {
+            _emptySpace = 0.0f;
+            return;
+        }
+        const bool haveVolume = _volume && _volume->valid();
+        const Vec3i cells = haveVolume ? occupancyCells(_volume->dims) : Vec3i{1, 1, 1};
+        const std::vector<int> drawn = drawnChannels();
+
+        // What each drawn volume shows, as the shader classifies it, and all the marks depend on.
+        struct Marked
+        {
+            size_t ranges;
+            const Volume3D* volume;
+            VolumeVisibility look;
+            uint64_t transfer;      // moves when its transfer function does
+        };
+        std::vector<Marked> marked;
+        if (haveVolume) {
+            Marked own{0, _volume.get(), {}, _transferVersion};
+            own.look.windowMin = effectiveWindowMin();
+            own.look.windowMax = effectiveWindowMax();
+            own.look.density = _density;
+            own.look.threshold = _threshold;
+            own.look.alphaFromTransfer = _opacityFrom == OpacityFrom::TransferFunction;
+            own.look.isosurface = _isosurface;
+            own.look.isovalue = _isovalue;
+            marked.push_back(std::move(own));
+            for (const int index : drawn) {
+                const Channel& c = _channels[static_cast<size_t>(index)];
+                Marked channel{static_cast<size_t>(index) + 1, c.volume.get(), {}, _channelsTransferVersion};
+                channel.look.windowMin = c.windowMin();
+                channel.look.windowMax = c.windowMax();
+                channel.look.density = c.look.density;
+                channel.look.threshold = std::min(c.look.threshold, 0.999f);
+                channel.look.alphaFromTransfer = c.look.opacityFrom == OpacityFrom::TransferFunction;
+                channel.look.isosurface = c.look.isosurface;
+                channel.look.isovalue = c.look.isovalue;
+                marked.push_back(std::move(channel));
+            }
+        }
+        std::vector<float> key{static_cast<float>(cells[0]), static_cast<float>(cells[1]), static_cast<float>(cells[2])};
+        for (const Marked& m : marked) {
+            const VolumeVisibility& look = m.look;
+            // The versions as two floats each: enough to tell one from the next.
+            for (const uint64_t n : {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(m.volume)), m.volume->version, m.transfer}) {
+                key.push_back(static_cast<float>(n & 0xffffff));
+                key.push_back(static_cast<float>((n >> 24) & 0xffffff));
+            }
+            key.insert(key.end(), {static_cast<float>(m.ranges), look.windowMin, look.windowMax, look.density, look.threshold,
+                look.alphaFromTransfer ? 1.0f : 0.0f, look.isosurface ? 1.0f : 0.0f, look.isovalue});
+        }
+
+        if (key != _occupancyKey || !_occupancyTexture) {
+            std::vector<uint8_t> occupied(static_cast<size_t>(cells[0]) * static_cast<size_t>(cells[1]) * static_cast<size_t>(cells[2]),
+                haveVolume ? uint8_t{0} : uint8_t{1});
+            for (Marked& m : marked) {
+                Ranges& ranges = _ranges[m.ranges];
+                if (ranges.volume != m.volume || ranges.version != m.volume->version || ranges.grid.cells != cells) {
+                    ranges.grid = volumeRangeGrid(*m.volume, cells);
+                    ranges.volume = m.volume;
+                    ranges.version = m.volume->version;
+                }
+                if (m.look.alphaFromTransfer) {
+                    const TransferFunction1D transfer = m.ranges == 0
+                        ? transferFunctionInUse()
+                        : transferOf(_channels[m.ranges - 1].look.transferFunction, _channels[m.ranges - 1].stops,
+                              _channels[m.ranges - 1].stopSpace);
+                    m.look.setTransferTable(transfer.generateLUTFlat(kTransferTexels));
+                }
+                markVisible(occupied, ranges.grid, m.look);
+            }
+            if (occupied != _occupancy || cells != _occupancyCells || !_occupancyTexture) {
+                const std::vector<float> texels(occupied.begin(), occupied.end());
+                TextureOptions options;
+                options.width = static_cast<uint32_t>(cells[0]);
+                options.height = static_cast<uint32_t>(cells[1]);
+                options.depth = static_cast<uint32_t>(cells[2]);
+                options.format = PixelFormat::PIXELFORMAT_R32F;
+                options.volume = true;
+                options.mipmaps = false;
+                options.numLevels = 1;
+                options.minFilter = FilterMode::FILTER_NEAREST;
+                options.magFilter = FilterMode::FILTER_NEAREST;
+                options.name = "VolumeOccupancy";
+                auto fresh = std::make_shared<Texture>(engine->graphicsDevice().get(), options);
+                fresh->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                fresh->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                fresh->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+                fresh->setLevelData(0, reinterpret_cast<const uint8_t*>(texels.data()), texels.size() * sizeof(float));
+                fresh->upload();
+                _occupancyTexture = std::move(fresh);   // the one before lived until here: never its address again at once
+                _occupancy = std::move(occupied);
+                _occupancyCells = cells;
+                const auto empty = std::count(_occupancy.begin(), _occupancy.end(), uint8_t{0});
+                _emptySpace = static_cast<float>(empty) / static_cast<float>(_occupancy.size());
+            }
+            _occupancyKey = std::move(key);
+        }
+        _material->setComponentTexture(slot, _occupancyTexture.get());
+        _skipComponent->cells = {static_cast<float>(cells[0]), static_cast<float>(cells[1]), static_cast<float>(cells[2])};
+    }
+
     Entity* VolumeRender::findCamera() const
     {
         Engine* engine = entity() ? entity()->findEngine() : nullptr;
@@ -662,7 +774,7 @@ namespace vis
         _depthCamera = {};
     }
 
-    void VolumeRender::postUpdate(float /*dt*/)
+    void VolumeRender::postUpdate(const float dt)
     {
         ensureDrawn();
         if (!_material) {
@@ -691,6 +803,21 @@ namespace vis
         auto& d = _material->data();
         invViewProjection.store(d.invViewProjection);
         entity()->worldTransform().inverse().store(d.worldToLocal);
+
+        // Fewer samples while the view moves, all of them once it has stood still a moment.
+        constexpr float kSettleSeconds = 0.15f;
+        std::array<float, 32> view{};
+        std::copy(std::begin(d.invViewProjection), std::end(d.invViewProjection), view.begin());
+        std::copy(std::begin(d.worldToLocal), std::end(d.worldToLocal), view.begin() + 16);
+        if (_haveLastView && view != _lastView) {
+            _stillFor = 0.0f;
+        } else {
+            _stillFor = _haveLastView ? _stillFor + std::max(dt, 0.0f) : kSettleSeconds;
+        }
+        _lastView = view;
+        _haveLastView = true;
+        const bool moving = _stillFor < kSettleSeconds;
+        _stepsInUse = moving ? std::max(static_cast<int>(std::lround(static_cast<float>(_steps) * _interactiveQuality)), 8) : _steps;
         const Domain3D box = _volume ? _volume->domain : Domain3D{{0, 0, 0}, {1, 1, 1}};
         Domain3D clipped = box;
         for (int a = 0; a < 3; ++a) {
@@ -725,7 +852,7 @@ namespace vis
         d.boxMin[3] = _volume && _volume->valid() ? _density : 0.0f;   // no volume: nothing visible
         d.boxMax[3] = _brightness;
         cameraEntity->position().store(d.viewPosition);
-        d.viewPosition[3] = static_cast<float>(_steps);
+        d.viewPosition[3] = static_cast<float>(_stepsInUse);
         forward.store(d.cameraForward);
         d.cameraForward[3] = _threshold;
         d.volumeDims[3] = _opacityFrom == OpacityFrom::TransferFunction ? 1.0f : 0.0f;
@@ -763,6 +890,7 @@ namespace vis
                 }
             }
         }
+        syncOccupancy();
         if (_composed && _composed->uniformFloatCount > 0) {
             _composed->writeUniforms(_material->componentUniforms(_composed->uniformFloatCount));
         }
