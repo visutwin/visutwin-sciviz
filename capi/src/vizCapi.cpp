@@ -35,7 +35,10 @@
 
 #include "viz/components/isosurface.h"
 #include "viz/components/pathlines.h"
+#include "viz/components/glyphs.h"
 #include "viz/components/hyperstreamlines.h"
+#include "viz/components/slice.h"
+#include "viz/components/unstructuredGrid.h"
 #include "viz/components/streamSurface.h"
 #include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
@@ -59,6 +62,12 @@ namespace
         std::unordered_map<vtv_vector_field, std::shared_ptr<vis::VectorField3D>> fields;
         std::unordered_map<vtv_selection, std::shared_ptr<vis::Selection>> selections;
         std::unordered_map<vtv_tensor_field, std::shared_ptr<vis::TensorField3D>> tensors;
+        struct Grid
+        {
+            std::shared_ptr<vis::UnstructuredScalarField3D> field;
+            std::string quantity, unit;     // what a file said the scalars are
+        };
+        std::unordered_map<vtv_unstructured_grid, Grid> grids;
     };
 
     // Per engine handle; an entry goes when its engine is destroyed (onEngineDestroyed). Only
@@ -472,8 +481,9 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
         auto* scripts = e->script();
         auto* isosurface = scripts ? dynamic_cast<vis::Isosurface*>(scripts->get(vis::Isosurface::scriptName())) : nullptr;
         auto* render = scripts ? dynamic_cast<vis::VolumeRender*>(scripts->get(vis::VolumeRender::scriptName())) : nullptr;
-        if (!isosurface && !render) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface or volumeRender");
+        auto* slice = viz<vis::Slice>(*e);
+        if (!isosurface && !render && !slice) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface, volumeRender or slice");
         }
         std::shared_ptr<vis::Volume3D> source;
         if (volume != 0) {
@@ -486,6 +496,7 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
         }
         if (isosurface) isosurface->setVolume(source);
         if (render) render->setVolume(source);
+        if (slice) slice->setVolume(source);
         return VT_OK;
     });
 }
@@ -722,8 +733,9 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         }
         auto* lines = viz<vis::Streamlines>(*e);
         auto* surface = viz<vis::StreamSurfaceComponent>(*e);
-        if (!lines && !surface) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or streamSurface" +
+        auto* glyphs = viz<vis::Glyphs>(*e);
+        if (!lines && !surface && !glyphs) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface or glyphs" +
                 (viz<vis::Pathlines>(*e) ? " (pathlines take a series: vtv_pathlines_set_fields)" : ""));
         }
         std::shared_ptr<vis::VectorField3D> source;
@@ -732,6 +744,7 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         }
         if (lines) lines->setField(source);
         if (surface) surface->setField(source);
+        if (glyphs) glyphs->setField(source);
         return VT_OK;
     });
 }
@@ -1234,6 +1247,243 @@ vt_status vtv_hyperstreamlines_set_seeds(vt_engine* engine, const vt_entity enti
             points.push_back({seeds[i].x, seeds[i].y, seeds[i].z});
         }
         lines->setSeeds(std::move(points));
+        return VT_OK;
+    });
+}
+
+// ---- Slices, glyphs and unstructured grids ------------------------------------------------------
+
+vt_status vtv_entity_set_tensor_field(vt_engine* engine, const vt_entity entity, const vtv_tensor_field field)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* lines = viz<vis::HyperStreamlines>(*e);
+        auto* glyphs = viz<vis::Glyphs>(*e);
+        if (!lines && !glyphs) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no hyperstreamlines or glyphs");
+        }
+        std::shared_ptr<vis::TensorField3D> source;
+        if (field != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->tensors.find(field);
+            if (it == volumes->tensors.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no tensor field " + std::to_string(field) + " in this engine");
+            }
+            source = it->second;
+        }
+        if (lines) lines->setField(source);
+        if (glyphs) glyphs->setTensorField(source);
+        return VT_OK;
+    });
+}
+
+namespace
+{
+    // Keeps a grid under a new id.
+    vt_status keepGrid(EngineVolumes& volumes, std::shared_ptr<vis::UnstructuredScalarField3D> field, std::string quantity,
+        std::string unit, vtv_unstructured_grid* out)
+    {
+        const vtv_unstructured_grid id = nextVolume.fetch_add(1);
+        field->version = id;    // no two grids of the process share one
+        const std::lock_guard lock(enginesMutex);
+        volumes.grids.emplace(id, EngineVolumes::Grid{std::move(field), std::move(quantity), std::move(unit)});
+        *out = id;
+        return VT_OK;
+    }
+}
+
+vt_status vtv_unstructured_grid_create(vt_engine* engine, const vtv_unstructured_grid_desc* desc, vtv_unstructured_grid* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        if (!desc) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no unstructured grid desc");
+        }
+        if (desc->size < sizeof(vtv_unstructured_grid_desc)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_unstructured_grid_desc.size is " + std::to_string(desc->size) +
+                ", less than this library's " + std::to_string(sizeof(vtv_unstructured_grid_desc)));
+        }
+        if (desc->point_count == 0 || desc->cell_count == 0 || !desc->positions || !desc->values || !desc->cell_types ||
+            !desc->connectivity) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an unstructured grid needs points, values, cells and their connectivity");
+        }
+        if (desc->point_count > std::numeric_limits<uint32_t>::max() || desc->connectivity_count > std::numeric_limits<uint32_t>::max()) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an unstructured grid holds at most 2^32 points and indices");
+        }
+        auto field = std::make_shared<vis::UnstructuredScalarField3D>();
+        field->positions.resize(desc->point_count);
+        field->values.resize(desc->point_count);
+        for (size_t i = 0; i < desc->point_count; ++i) {
+            const float x = desc->positions[3 * i], y = desc->positions[3 * i + 1], z = desc->positions[3 * i + 2];
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(desc->values[i])) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "point " + std::to_string(i) + " is not all finite numbers");
+            }
+            field->positions[i] = {x, y, z};
+            field->values[i] = desc->values[i];
+        }
+        size_t at = 0;
+        field->cells.reserve(desc->cell_count);
+        for (size_t c = 0; c < desc->cell_count; ++c) {
+            const auto type = vis::cellTypeFromVtk(desc->cell_types[c]);
+            if (!type) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "cell " + std::to_string(c) + " is of type " +
+                    std::to_string(desc->cell_types[c]) + ": tetrahedra 10, hexahedra 12, wedges 13 and pyramids 14 are taken");
+            }
+            const auto count = static_cast<size_t>(vis::cellVertexCount(*type));
+            if (at + count > desc->connectivity_count) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "the connectivity ends inside cell " + std::to_string(c));
+            }
+            field->cells.push_back({*type, static_cast<uint32_t>(at)});
+            for (size_t k = 0; k < count; ++k) {
+                if (desc->connectivity[at + k] >= desc->point_count) {
+                    return fail(VT_ERROR_INVALID_ARGUMENT, "cell " + std::to_string(c) + " names point " +
+                        std::to_string(desc->connectivity[at + k]) + " of " + std::to_string(desc->point_count));
+                }
+            }
+            at += count;
+        }
+        if (at != desc->connectivity_count) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the connectivity holds " + std::to_string(desc->connectivity_count) +
+                " indices, the cells need " + std::to_string(at));
+        }
+        field->connectivity.assign(desc->connectivity, desc->connectivity + desc->connectivity_count);
+        field->updateDomain();
+        return keepGrid(*volumes, std::move(field), {}, {}, out);
+    });
+}
+
+vt_status vtv_unstructured_grid_load(vt_engine* engine, const char* path, vtv_unstructured_grid* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!path || !out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no path or no output");
+        }
+        const std::string file = path;
+        if (!std::filesystem::is_regular_file(file)) {
+            return fail(VT_ERROR_NOT_FOUND, "no file " + file);
+        }
+        std::string extension = std::filesystem::path(file).extension().string();
+        for (auto& c : extension) c = char(std::tolower(static_cast<unsigned char>(c)));
+        std::shared_ptr<vis::UnstructuredScalarField3D> field;
+        std::string quantity, unit, dataset;
+        if (extension == ".vtk") {
+            auto r = vis::io::readVtk(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            field = r.value->unstructuredScalars;
+            quantity = r.value->scalarName;
+            dataset = r.value->dataset;
+        } else if (extension == ".vtu") {
+            auto r = vis::io::readVtkXml(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            field = r.value->unstructuredScalars;
+            quantity = r.value->scalarName;
+            unit = r.value->scalarUnit;
+            dataset = r.value->dataset;
+        } else {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an unstructured grid is read from .vtk or .vtu, not " + extension);
+        }
+        if (!field || !field->valid()) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no unstructured grid with point scalars (it is " + dataset + ")");
+        }
+        if (quantity == "scalars") {
+            quantity.clear();   // the writers' placeholder says nothing
+        }
+        return keepGrid(*volumes, std::move(field), std::move(quantity), std::move(unit), out);
+    });
+}
+
+vt_status vtv_unstructured_grid_get_info(vt_engine* engine, const vtv_unstructured_grid grid, vtv_unstructured_grid_info* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out || out->size < sizeof(vtv_unstructured_grid_info)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output, or vtv_unstructured_grid_info.size too small");
+        }
+        std::shared_ptr<vis::UnstructuredScalarField3D> field;
+        {
+            const std::lock_guard lock(enginesMutex);
+            if (const auto it = volumes->grids.find(grid); it != volumes->grids.end()) field = it->second.field;
+        }
+        if (!field) {
+            return fail(VT_ERROR_NOT_FOUND, "no unstructured grid " + std::to_string(grid) + " in this engine");
+        }
+        float lo = std::numeric_limits<float>::infinity(), hi = -lo;
+        for (const float v : field->values) {
+            if (std::isfinite(v)) {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+        }
+        out->point_count = field->vertexCount();
+        out->cell_count = field->cellCount();
+        out->domain_min = {field->domain.min[0], field->domain.min[1], field->domain.min[2]};
+        out->domain_max = {field->domain.max[0], field->domain.max[1], field->domain.max[2]};
+        out->value_min = lo <= hi ? lo : 0.0f;
+        out->value_max = lo <= hi ? hi : 0.0f;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_unstructured_grid_release(vt_engine* engine, const vtv_unstructured_grid grid)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->grids.erase(grid) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no unstructured grid " + std::to_string(grid) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_unstructured_grid(vt_engine* engine, const vt_entity entity, const vtv_unstructured_grid grid)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* component = viz<vis::UnstructuredGrid>(*e);
+        if (!component) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no unstructuredGrid");
+        }
+        EngineVolumes::Grid source;
+        if (grid != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->grids.find(grid);
+            if (it == volumes->grids.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no unstructured grid " + std::to_string(grid) + " in this engine");
+            }
+            source = it->second;
+        }
+        component->setField(source.field, source.quantity, source.unit);
         return VT_OK;
     });
 }

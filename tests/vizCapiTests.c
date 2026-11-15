@@ -965,6 +965,146 @@ int main(void)
                 "released once");
         }
 
+        /* A slice, glyphs and an unstructured grid, each given its data and read back by its box. */
+        {
+            enum { SN = 9 };
+            static float ramp[SN * SN * SN];
+            static float tensors[6 * SN * SN * SN];
+            vtv_volume_desc sdesc;
+            vtv_tensor_field_desc tdesc;
+            vtv_volume field = 0;
+            vtv_tensor_field stress = 0;
+            vtv_unstructured_grid mesh = 0, loaded = 0;
+            vtv_unstructured_grid_desc gdesc;
+            vtv_unstructured_grid_info info;
+            vt_entity plane = 0, arrows = 0, cells = 0;
+            /* Two hexahedra side by side along x (0 to 2), the field x at their twelve points. */
+            const float points[36] = {0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0,
+                                      0, 0, 1, 1, 0, 1, 2, 0, 1, 0, 1, 1, 1, 1, 1, 2, 1, 1};
+            const float values[12] = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2};
+            const uint8_t types[2] = {12, 12};
+            const uint32_t connectivity[16] = {0, 1, 4, 3, 6, 7, 10, 9, 1, 2, 5, 4, 7, 8, 11, 10};
+            uint8_t badTypes[2] = {12, 5};
+            FILE* file;
+            int i, x, y, z;
+
+            for (z = 0; z < SN; ++z) {
+                for (y = 0; y < SN; ++y) {
+                    for (x = 0; x < SN; ++x) {
+                        const size_t at = ((size_t)z * SN + y) * SN + x;
+                        ramp[at] = (float)x / (SN - 1);
+                        tensors[6 * at] = 3.0f;
+                        tensors[6 * at + 1] = 2.0f;
+                        tensors[6 * at + 2] = 1.0f;
+                        tensors[6 * at + 3] = tensors[6 * at + 4] = tensors[6 * at + 5] = 0.0f;
+                    }
+                }
+            }
+            memset(&sdesc, 0, sizeof(sdesc));
+            sdesc.size = sizeof(sdesc);
+            sdesc.dims[0] = sdesc.dims[1] = sdesc.dims[2] = SN;
+            sdesc.data = ramp;
+            sdesc.count = SN * SN * SN;
+            sdesc.domain_min = (vt_vec3){-1, -1, -1};
+            sdesc.domain_max = (vt_vec3){1, 1, 1};
+            check(vt_type_find("slice", &type) == VT_OK && vt_type_find("glyphs", &type) == VT_OK &&
+                vt_type_find("unstructuredGrid", &type) == VT_OK, "canvas's schema lists slice, glyphs and unstructuredGrid");
+            check(vtv_volume_create(engine, &sdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Plane", &plane) == VT_OK &&
+                vt_component_add(engine, plane, "slice") == VT_OK && vtv_entity_set_volume(engine, plane, field) == VT_OK &&
+                vt_set_vec3(engine, plane, property("slice.normal"), (vt_vec3){1, 0, 0}) == VT_OK &&
+                vt_set_vec3(engine, plane, property("slice.position"), (vt_vec3){0.75f, 0.5f, 0.5f}) == VT_OK &&
+                vt_update(engine, dt) == VT_OK, "a slice of a volume, across x at three quarters of its box");
+            check(vt_entity_bounds(engine, plane, &c, &h) == VT_OK && fabsf(c.x - 0.5f) < 0.01f && h.x < 0.01f &&
+                fabsf(h.y - 1.0f) < 0.01f && fabsf(h.z - 1.0f) < 0.01f &&
+                fabsf(floatProperty(engine, plane, "slice.valueMax") - 0.75f) < 1e-3f,
+                "is the plane x = 0.5 cut to the box, where the ramp is 0.75");
+            check(vt_set_int(engine, plane, property("slice.contours"), 3) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, plane, "slice.contourLineCount") == 0 &&
+                vt_set_vec3(engine, plane, property("slice.normal"), (vt_vec3){0, 0, 1}) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, plane, "slice.contourLineCount") == 3,
+                "contours: none where the value is even, three across the ramp");
+
+            check(vt_entity_create(engine, 0, "Arrows", &arrows) == VT_OK && vt_component_add(engine, arrows, "glyphs") == VT_OK &&
+                vtv_entity_set_vector_field(engine, arrows, swirl) == VT_OK && vt_set_int(engine, arrows, property("glyphs.stride"), 8) == VT_OK &&
+                vt_update(engine, dt) == VT_OK && intProperty(engine, arrows, "glyphs.glyphCount") > 0,
+                "glyphs of a vector field: arrows");
+            i = intProperty(engine, arrows, "glyphs.glyphCount");
+            memset(&tdesc, 0, sizeof(tdesc));
+            tdesc.size = sizeof(tdesc);
+            tdesc.dims[0] = tdesc.dims[1] = tdesc.dims[2] = SN;
+            tdesc.data = tensors;
+            tdesc.count = 6 * SN * SN * SN;
+            tdesc.domain_min = (vt_vec3){-1, -1, -1};
+            tdesc.domain_max = (vt_vec3){1, 1, 1};
+            check(vtv_tensor_field_create(engine, &tdesc, &stress) == VT_OK && vtv_entity_set_tensor_field(engine, arrows, stress) == VT_OK &&
+                vt_update(engine, dt) == VT_OK && intProperty(engine, arrows, "glyphs.glyphCount") == 8 &&
+                fabsf(floatProperty(engine, arrows, "glyphs.valueMax") - 3.0f) < 1e-4f,
+                "given a tensor field instead: ellipsoids, up to the largest eigenvalue");
+            check(i > 0 && vtv_entity_set_tensor_field(engine, plane, stress) == VT_ERROR_NO_TARGET &&
+                vtv_entity_set_tensor_field(engine, arrows, 987654) == VT_ERROR_NOT_FOUND,
+                "an entity with neither hyperstreamlines nor glyphs, and an unknown field, are refused");
+
+            memset(&gdesc, 0, sizeof(gdesc));
+            gdesc.size = sizeof(gdesc);
+            gdesc.point_count = 12;
+            gdesc.positions = points;
+            gdesc.values = values;
+            gdesc.cell_count = 2;
+            gdesc.cell_types = types;
+            gdesc.connectivity = connectivity;
+            gdesc.connectivity_count = 16;
+            memset(&info, 0, sizeof(info));
+            info.size = sizeof(info);
+            check(vtv_unstructured_grid_create(engine, &gdesc, &mesh) == VT_OK && mesh != 0 &&
+                vtv_unstructured_grid_get_info(engine, mesh, &info) == VT_OK && info.point_count == 12 && info.cell_count == 2 &&
+                info.domain_max.x == 2.0f && info.value_min == 0.0f && info.value_max == 2.0f,
+                "an unstructured grid from arrays: two hexahedra, its box and range read back");
+            check(vt_entity_create(engine, 0, "Cells", &cells) == VT_OK && vt_component_add(engine, cells, "unstructuredGrid") == VT_OK &&
+                vtv_entity_set_unstructured_grid(engine, cells, mesh) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_entity_bounds(engine, cells, &c, &h) == VT_OK && fabsf(c.x - 1.0f) < 1e-4f && fabsf(h.x - 1.0f) < 1e-4f &&
+                fabsf(h.y - 0.5f) < 1e-4f && intProperty(engine, cells, "unstructuredGrid.cellCount") == 2,
+                "drawn by an unstructuredGrid: its surface, the box 2 x 1 x 1");
+            check(vt_set_bool(engine, cells, property("unstructuredGrid.clip"), 1) == VT_OK &&
+                vt_set_vec3(engine, cells, property("unstructuredGrid.clipPosition"), (vt_vec3){0.75f, 0.5f, 0.5f}) == VT_OK &&
+                vt_update(engine, dt) == VT_OK && vt_entity_bounds(engine, cells, &c, &h) == VT_OK &&
+                fabsf(c.x - 1.75f) < 1e-4f && fabsf(h.x - 0.25f) < 1e-4f,
+                "clipped at three quarters of its box: the part from x = 1.5");
+            check(vt_set_bool(engine, cells, property("unstructuredGrid.clip"), 0) == VT_OK &&
+                vt_set_text(engine, cells, property("unstructuredGrid.show"), "isosurface") == VT_OK &&
+                vt_set_float(engine, cells, property("unstructuredGrid.isovalue"), 0.5f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_entity_bounds(engine, cells, &c, &h) == VT_OK && fabsf(c.x - 0.5f) < 1e-4f && h.x < 1e-4f,
+                "its isosurface at 0.5: the plane x = 0.5");
+
+            /* The same grid from a file. */
+            file = fopen("viz-capi-grid.vtk", "wb");
+            fputs("# vtk DataFile Version 3.0\ntwo cells\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 12 float\n", file);
+            for (i = 0; i < 12; ++i) fprintf(file, "%g %g %g\n", points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+            fputs("CELLS 2 18\n8 0 1 4 3 6 7 10 9\n8 1 2 5 4 7 8 11 10\nCELL_TYPES 2\n12\n12\nPOINT_DATA 12\n"
+                  "SCALARS x float 1\nLOOKUP_TABLE default\n0 1 2 0 1 2 0 1 2 0 1 2\n", file);
+            fclose(file);
+            memset(&info, 0, sizeof(info));
+            info.size = sizeof(info);
+            check(vtv_unstructured_grid_load(engine, "viz-capi-grid.vtk", &loaded) == VT_OK &&
+                vtv_unstructured_grid_get_info(engine, loaded, &info) == VT_OK && info.cell_count == 2 && info.value_max == 2.0f &&
+                vtv_entity_set_unstructured_grid(engine, cells, loaded) == VT_OK && vt_update(engine, dt) == VT_OK,
+                "the same grid read from a legacy VTK file, and drawn");
+            remove("viz-capi-grid.vtk");
+            check(vtv_unstructured_grid_load(engine, "viz-capi-none.vtu", &loaded) == VT_ERROR_NOT_FOUND,
+                "a file that is not there is VT_ERROR_NOT_FOUND");
+            gdesc.cell_types = badTypes;
+            check(vtv_unstructured_grid_create(engine, &gdesc, &loaded) == VT_ERROR_INVALID_ARGUMENT, "a cell type that is none of the four is refused");
+            gdesc.cell_types = types;
+            gdesc.connectivity_count = 15;
+            check(vtv_unstructured_grid_create(engine, &gdesc, &loaded) == VT_ERROR_INVALID_ARGUMENT,
+                "and so is a connectivity that is not the cells' point counts added up");
+            check(vtv_entity_set_unstructured_grid(engine, plane, mesh) == VT_ERROR_NO_TARGET &&
+                vtv_entity_set_unstructured_grid(engine, cells, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                intProperty(engine, cells, "unstructuredGrid.cellCount") == 0,
+                "an entity without the component is refused; grid 0 draws nothing");
+            check(vtv_unstructured_grid_release(engine, mesh) == VT_OK && vtv_unstructured_grid_release(engine, mesh) == VT_ERROR_NOT_FOUND &&
+                vtv_tensor_field_release(engine, stress) == VT_OK && vtv_volume_release(engine, field) == VT_OK, "released once");
+        }
+
         /* World seeds on a moved entity land through its transform. */
         check(vt_entity_create(engine, 0, "Moved", &moved) == VT_OK && vt_component_add(engine, moved, "streamlines") == VT_OK &&
             vtv_entity_set_vector_field(engine, moved, swirl) == VT_OK &&

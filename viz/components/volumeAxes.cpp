@@ -26,10 +26,13 @@
 #include "scene/scene.h"
 #include "spdlog/spdlog.h"
 
+#include "glyphs.h"
 #include "hyperstreamlines.h"
 #include "isosurface.h"
 #include "pathlines.h"
+#include "slice.h"
 #include "streamSurface.h"
+#include "unstructuredGrid.h"
 #include "streamlines.h"
 #include "volumeRender.h"
 
@@ -102,6 +105,8 @@ namespace vis
             volume = render->volume().get();
         } else if (const auto* surface = scriptOf<Isosurface>(*source); surface && surface->volume()) {
             volume = surface->volume().get();
+        } else if (const auto* slice = scriptOf<Slice>(*source); slice && slice->volume()) {
+            volume = slice->volume().get();
         }
         const Domain3D* domain = nullptr;
         if (volume) {
@@ -121,6 +126,13 @@ namespace vis
                 field = sheet->field().get();
             } else if (const auto* hyper = scriptOf<HyperStreamlines>(*source); hyper && hyper->field()) {
                 domain = &hyper->field()->domain;   // a tensor field's axes have no names
+            } else if (const auto* glyphs = scriptOf<Glyphs>(*source); glyphs && glyphs->field()) {
+                domain = &glyphs->field()->domain;
+                field = glyphs->field().get();
+            } else if (const auto* glyphs = scriptOf<Glyphs>(*source); glyphs && glyphs->tensorField()) {
+                domain = &glyphs->tensorField()->domain;
+            } else if (const auto* grid = scriptOf<UnstructuredGrid>(*source); grid && grid->field()) {
+                domain = &grid->field()->domain;    // nor an unstructured grid's
             }
             if (field) {
                 names = field->axisNames;

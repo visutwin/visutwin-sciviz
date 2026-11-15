@@ -51,14 +51,15 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 8
+#define VTV_API_VERSION_MINOR 9
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
 
 /** Registers viz's component types with the shared property table: "isosurface",
  *  "volumeRender" (direct volume rendering), (0.4) "streamlines", (0.5) "pathlines" and
- *  "streamSurface", (0.6) "colorLegend", (0.7) "volumeAxes" and (0.8) "hyperstreamlines". Call it once
+ *  "streamSurface", (0.6) "colorLegend", (0.7) "volumeAxes", (0.8) "hyperstreamlines" and (0.9) "slice", "glyphs" and
+ *  "unstructuredGrid". Call it once
  *  before giving an entity one; later calls do nothing. May be called from any thread. */
 VTV_API vt_status vtv_register_types(void);
 
@@ -119,7 +120,8 @@ VTV_API vt_status vtv_volume_release(vt_engine* engine, vtv_volume volume);
 VTV_API vt_status vtv_isosurface_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
 
 /** (0.2) The volume every viz component of the entity that draws one extracts or renders from:
- *  its isosurface, its volumeRender, or both; 0 for none. VT_ERROR_NO_TARGET when it has neither. */
+ *  its isosurface, its volumeRender, (0.9) its slice, or several of them; 0 for none.
+ *  VT_ERROR_NO_TARGET when it has none of them. */
 VTV_API vt_status vtv_entity_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
 
 /* ---- Vector fields and streamlines (0.4) -------------------------------------------------- */
@@ -166,8 +168,9 @@ VTV_API vt_status vtv_streamlines_set_seeds(vt_engine* engine, vt_entity entity,
 
 /* ---- Pathlines, stream surfaces and seeds (0.5) -------------------------------------------- */
 
-/** The field every viz component of the entity that traces one uses: its streamlines, its
- *  streamSurface, or both; 0 for none. VT_ERROR_NO_TARGET when it has neither. */
+/** The field every viz component of the entity that draws one uses: its streamlines, its
+ *  streamSurface, (0.9) its glyphs, or several of them; 0 for none. VT_ERROR_NO_TARGET when it
+ *  has none of them. */
 VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entity, vtv_vector_field field);
 
 /** The series of fields an entity's pathlines (vt_component_add(..., "pathlines")) trace
@@ -436,6 +439,78 @@ VTV_API vt_status vtv_hyperstreamlines_set_field(vt_engine* engine, vt_entity en
  *  of the seed box; a count of 0 goes back to the box. */
 VTV_API vt_status vtv_hyperstreamlines_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds,
     size_t count);
+
+/* ---- Slices, glyphs and unstructured grids (0.9) --------------------------------------------- */
+
+/* Three more components, each added by name and edited through its properties:
+ *
+ *   "slice"             a plane through a volume (vtv_entity_set_volume), coloured by its value,
+ *                       with contour lines: "slice.position", "slice.normal", "slice.contours", ...
+ *   "glyphs"            arrows of a vector field (vtv_entity_set_vector_field) or ellipsoids of a
+ *                       tensor field (vtv_entity_set_tensor_field): "glyphs.stride", "glyphs.scale"
+ *   "unstructuredGrid"  an unstructured scalar field (vtv_entity_set_unstructured_grid): its
+ *                       surface or an isosurface, after a threshold and a clip:
+ *                       "unstructuredGrid.show", ".threshold", ".clip", ".clipNormal", ... */
+
+/** The tensor field every viz component of the entity that draws one uses: its hyperstreamlines,
+ *  its glyphs, or both; 0 for none. VT_ERROR_NO_TARGET when it has neither. Glyphs draw the field
+ *  given last, a tensor field or a vector field. */
+VTV_API vt_status vtv_entity_set_tensor_field(vt_engine* engine, vt_entity entity, vtv_tensor_field field);
+
+/* An unstructured grid is points, a value at each, and cells over them: tetrahedra, pyramids,
+ * wedges and hexahedra, their points in VTK's order. Named by an id unique in the process among
+ * volumes and fields alike; it lives as a volume does: until vtv_unstructured_grid_release and,
+ * after that, for as long as an unstructuredGrid component still draws it. */
+typedef uint64_t vtv_unstructured_grid;
+
+typedef struct vtv_unstructured_grid_desc
+{
+    uint32_t size;              /* sizeof(vtv_unstructured_grid_desc) */
+    size_t point_count;
+    const float* positions;     /* 3 * point_count floats: each point's x, y and z together */
+    const float* values;        /* point_count floats: the field at each point */
+    size_t cell_count;
+    const uint8_t* cell_types;  /* cell_count of VTK's cell numbers: 10 tetrahedron (4 points),
+                                   12 hexahedron (8), 13 wedge (6), 14 pyramid (5) */
+    const uint32_t* connectivity;   /* the cells' points one cell after another, as indices
+                                       (from 0) into the points */
+    size_t connectivity_count;  /* how many indices `connectivity` holds: the cells' point counts
+                                   added up */
+} vtv_unstructured_grid_desc;
+
+/** An unstructured grid from arrays (copied during the call). VT_ERROR_INVALID_ARGUMENT for a
+ *  position or value that is not a finite number, a cell type that is none of the four, a
+ *  connectivity that is not the cells' point counts added up, or an index past the points. */
+VTV_API vt_status vtv_unstructured_grid_create(vt_engine* engine, const vtv_unstructured_grid_desc* desc,
+    vtv_unstructured_grid* out);
+
+/** An unstructured grid read from a file, by its extension: legacy VTK (.vtk, an
+ *  UNSTRUCTURED_GRID) or VTK XML (.vtu), with its point scalars. VT_ERROR_NOT_FOUND when there is
+ *  no such file; VT_ERROR_INVALID_ARGUMENT for another extension, a file that cannot be read (the
+ *  reason is vt_last_error) or one that holds no unstructured grid with point scalars. */
+VTV_API vt_status vtv_unstructured_grid_load(vt_engine* engine, const char* path, vtv_unstructured_grid* out);
+
+typedef struct vtv_unstructured_grid_info
+{
+    uint32_t size;          /* sizeof(vtv_unstructured_grid_info), set by the caller */
+    uint64_t point_count;
+    uint64_t cell_count;
+    vt_vec3 domain_min;     /* the box about its points */
+    vt_vec3 domain_max;
+    float value_min;        /* the field's smallest and largest value */
+    float value_max;
+} vtv_unstructured_grid_info;
+
+/** A grid's size, box and value range. */
+VTV_API vt_status vtv_unstructured_grid_get_info(vt_engine* engine, vtv_unstructured_grid grid,
+    vtv_unstructured_grid_info* out);
+
+/** Gives up the caller's reference; a component still drawing the grid keeps it alive. */
+VTV_API vt_status vtv_unstructured_grid_release(vt_engine* engine, vtv_unstructured_grid grid);
+
+/** The grid an entity's unstructuredGrid component draws; 0 for none, which draws nothing.
+ *  VT_ERROR_NO_TARGET when the entity has no unstructuredGrid. */
+VTV_API vt_status vtv_entity_set_unstructured_grid(vt_engine* engine, vt_entity entity, vtv_unstructured_grid grid);
 
 /* ---- Several volumes in one march (0.7) ----------------------------------------------------- */
 

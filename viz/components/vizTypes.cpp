@@ -20,8 +20,11 @@
 #include "colorLegend.h"
 #include "isosurface.h"
 #include "pathlines.h"
+#include "glyphs.h"
 #include "hyperstreamlines.h"
+#include "slice.h"
 #include "streamSurface.h"
+#include "unstructuredGrid.h"
 #include "streamlines.h"
 #include "volumeAxes.h"
 #include "volumeRender.h"
@@ -472,6 +475,135 @@ namespace vis
                     .describe("And at its largest.");
         }
 
+        void registerSlice(PropertyRegistry& registry)
+        {
+            using S = Slice;
+            auto type = registry.registerType<S>("slice",
+                "A slice through a scalar volume: a plane cut to the volume's box and coloured by its value "
+                "through a transfer function, with contour lines of the value when asked for. The volume is "
+                "set from C++ (Slice::setVolume) or through the C API. Drawn by the entity's render component; "
+                "a script on its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("position", &S::position, &S::setPosition)
+                    .describe("A point the plane passes through, as fractions (0 to 1) of the volume's box.")
+                .property("normal", &S::normal, &S::setNormal)
+                    .describe("The direction the plane is across, in the volume's coordinates (any length).")
+                .property("resolution", &S::resolution, &S::setResolution)
+                    .range(8.0f, 1024.0f, 8.0f)
+                    .describe("Samples across the slice's longer side.")
+                .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
+                    [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                .property("autoWindow", &S::autoWindow, &S::setAutoWindow)
+                    .describe("The colours span the volume's value range; off, windowMin to windowMax.")
+                .property("windowMin", &S::windowMin, &S::setWindowMin)
+                .property("windowMax", &S::windowMax, &S::setWindowMax)
+                .property("contours", &S::contours, &S::setContours)
+                    .range(0.0f, 64.0f, 1.0f)
+                    .describe("Contour lines of the value drawn on the slice, evenly spaced across the window; 0 for none.")
+                .property("contourColor", &S::contourColor, &S::setContourColor)
+                    .describe("The contour lines' colour (sRGB).")
+                .property("contourWidth", &S::contourWidth, &S::setContourWidth)
+                    .range(0.0005f, 0.02f, 0.0005f)
+                    .describe("The lines' half-width, as a fraction of the box's longest side.")
+                .property("opacity", &S::opacity, &S::setOpacity)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("gloss", &S::gloss, &S::setGloss)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("valueMin", &S::valueMin)
+                    .describe("The volume's smallest value on the slice.")
+                .property("valueMax", &S::valueMax)
+                    .describe("And its largest.")
+                .property("triangleCount", &S::triangleCount)
+                .property("contourLineCount", &S::contourLineCount)
+                    .describe("Contour lines drawn (a level can give several, or none).");
+        }
+
+        void registerGlyphs(PropertyRegistry& registry)
+        {
+            using S = Glyphs;
+            auto type = registry.registerType<S>("glyphs",
+                "Glyphs of a field: at every stride-th sample, an arrow along a vector field's vector (as long as "
+                "the field is fast, coloured by speed) or an ellipsoid along a tensor field's eigenvectors (as "
+                "wide each way as that eigenvalue is large, coloured by the von Mises equivalent). The field is "
+                "set from C++ (Glyphs::setField, setTensorField) or through the C API; the one given last is "
+                "drawn. Drawn by the entity's render component; a script on its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("stride", &S::stride, &S::setStride)
+                    .range(1.0f, 64.0f, 1.0f)
+                    .describe("A glyph at every this-many-th sample along each axis.")
+                .property("scale", &S::scale, &S::setScale)
+                    .range(0.005f, 0.5f, 0.005f)
+                    .describe("The largest glyph's size, as a fraction of the box's longest side.")
+                .property("scaleByMagnitude", &S::scaleByMagnitude, &S::setScaleByMagnitude)
+                    .describe("Glyphs are sized by the field's magnitude; off, all are of one size.")
+                .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
+                    [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                .property("opacity", &S::opacity, &S::setOpacity)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("gloss", &S::gloss, &S::setGloss)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("glyphCount", &S::glyphCount)
+                .property("triangleCount", &S::triangleCount)
+                .property("valueMin", &S::valueMin)
+                    .describe("Where the colours start: the field's slowest speed, or 0 for tensors.")
+                .property("valueMax", &S::valueMax)
+                    .describe("Where they end: its fastest speed, or its largest eigenvalue.");
+        }
+
+        void registerUnstructuredGrid(PropertyRegistry& registry)
+        {
+            using S = UnstructuredGrid;
+            auto type = registry.registerType<S>("unstructuredGrid",
+                "An unstructured scalar field (tetrahedra, pyramids, wedges and hexahedra with a value at every "
+                "vertex): its outer surface coloured by the field, or an isosurface of it, after a threshold "
+                "(the cells of a value range) and a clip (the part on one side of a plane, cut cleanly) have "
+                "narrowed it down. The field is set from C++ (UnstructuredGrid::setField) or through the C API. "
+                "Drawn by the entity's render component; a script on its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("show", &S::show, &S::setShow)
+                    .options({{static_cast<int>(S::Show::Surface), "surface"}, {static_cast<int>(S::Show::Isosurface), "isosurface"}})
+                    .describe("The outer surface coloured by the field, or the isosurface at isovalue.")
+                .property("isovalue", &S::isovalue, &S::setIsovalue)
+                    .describe("The value the isosurface is drawn at (valueMin to valueMax).")
+                .property("threshold", &S::threshold, &S::setThreshold)
+                    .describe("Keeps only the cells whose values lie from thresholdMin to thresholdMax.")
+                .property("thresholdMin", &S::thresholdMin, &S::setThresholdMin)
+                .property("thresholdMax", &S::thresholdMax, &S::setThresholdMax)
+                .property("clip", &S::clip, &S::setClip)
+                    .describe("Keeps only the part on the side of a plane its normal points to, cut along it.")
+                .property("clipPosition", &S::clipPosition, &S::setClipPosition)
+                    .describe("A point the clip plane passes through, as fractions (0 to 1) of the grid's box.")
+                .property("clipNormal", &S::clipNormal, &S::setClipNormal)
+                    .describe("The direction the kept side lies in.")
+                .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
+                    [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                .property("autoWindow", &S::autoWindow, &S::setAutoWindow)
+                    .describe("The colours span the field's value range; off, windowMin to windowMax.")
+                .property("windowMin", &S::windowMin, &S::setWindowMin)
+                .property("windowMax", &S::windowMax, &S::setWindowMax)
+                .property("opacity", &S::opacity, &S::setOpacity)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("gloss", &S::gloss, &S::setGloss)
+                    .range(0.0f, 1.0f, 0.01f)
+                .property("valueMin", &S::valueMin)
+                    .describe("The field's smallest value.")
+                .property("valueMax", &S::valueMax)
+                    .describe("And its largest.")
+                .property("cellCount", &S::cellCount)
+                .property("shownCellCount", &S::shownCellCount)
+                    .describe("The cells the threshold and the clip left (cut cells as the tetrahedra they became).")
+                .property("triangleCount", &S::triangleCount);
+        }
+
         void registerStreamSurface(PropertyRegistry& registry)
         {
             using S = StreamSurfaceComponent;
@@ -619,7 +751,7 @@ namespace vis
             using A = VolumeAxes;
             auto type = registry.registerType<A>("volumeAxes",
                 "Ticked axes along the edges of the box of another entity's data (source: its volumeRender, isosurface, "
-                "streamlines, pathlines, streamSurface or hyperstreamlines): one edge for each of x, y and z, ticked at round numbers in "
+                "streamlines, pathlines, streamSurface, hyperstreamlines, slice, glyphs or unstructuredGrid): one edge for each of x, y and z, ticked at round numbers in "
                 "the data's own coordinates and titled with the axis's name and unit. A script on an entity of its "
                 "own; the lines are drawn in the world, the labels on a screen (a screen component, added when the "
                 "entity has none) where the camera sees their ticks. The text needs a font file (fontFile) and a "
@@ -699,6 +831,15 @@ namespace vis
             }
             if (!registry.type("hyperstreamlines")) {
                 registerHyperStreamlines(registry);
+            }
+            if (!registry.type("slice")) {
+                registerSlice(registry);
+            }
+            if (!registry.type("glyphs")) {
+                registerGlyphs(registry);
+            }
+            if (!registry.type("unstructuredGrid")) {
+                registerUnstructuredGrid(registry);
             }
             if (!registry.type("colorLegend")) {
                 registerColorLegend(registry);

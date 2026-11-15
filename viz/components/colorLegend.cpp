@@ -26,8 +26,11 @@
 #include "spdlog/spdlog.h"
 
 #include "../data/axisTicks.h"
+#include "glyphs.h"
 #include "hyperstreamlines.h"
 #include "pathlines.h"
+#include "slice.h"
+#include "unstructuredGrid.h"
 #include "streamlines.h"
 #include "volumeRender.h"
 
@@ -117,6 +120,15 @@ namespace vis
         }
         if (const auto* hyper = scriptOf<HyperStreamlines>(*source)) {
             return hyper->colorScale();
+        }
+        if (const auto* slice = scriptOf<Slice>(*source)) {
+            return slice->colorScale();
+        }
+        if (const auto* glyphs = scriptOf<Glyphs>(*source)) {
+            return glyphs->colorScale();
+        }
+        if (const auto* grid = scriptOf<UnstructuredGrid>(*source)) {
+            return grid->colorScale();
         }
         return {};
     }

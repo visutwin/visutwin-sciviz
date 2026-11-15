@@ -306,7 +306,7 @@ GlyphMesh generateArrowGlyphs(
                 const Vec3f vel = field.values[field.index(ix, iy, iz)];
                 const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
 
-                if (speed < 1e-8f) continue; // skip zero-velocity points
+                if (!(speed >= 1e-8f)) continue; // skip points with no velocity, or none that is a number
 
                 // Arrow scale
                 float arrowScale = params.scale;
@@ -454,7 +454,7 @@ GlyphLineMesh generateHedgehogPlot(
                 const Vec3f vel = field.values[field.index(ix, iy, iz)];
                 const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
 
-                if (speed < 1e-8f) continue;
+                if (!(speed >= 1e-8f)) continue;
 
                 // Line scale
                 float lineScale = params.scale;
