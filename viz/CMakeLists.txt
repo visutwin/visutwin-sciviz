@@ -69,13 +69,18 @@ target_link_libraries(visutwin-viz-overlay
 
 # ── The engine-free core (compiled; the standard library only) ─────────
 #
-# The larger parts of viz's CPU side that are not templates: the mesh filters and the file
-# readers and writers. Most of that side is header-only (viz/types, viz/algorithms, viz/insitu:
+# The larger parts of viz's CPU side that are not templates: the mesh filters, the surface
+# extractors and tube, glyph and particle generators, and the file readers and writers. Most of that side is header-only (viz/types, viz/algorithms, viz/insitu:
 # included and used, nothing to link); these are compiled once here instead of in every file
 # that includes them. Nothing of canvas: the CPU unit tests link it, and so does visutwin-viz.
 find_package(Threads REQUIRED)
 add_library(visutwin-viz-core STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/flyingEdges3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/glyphGenerator3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/hyperstreamlines3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/meshFilters.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/particleSystem3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/generators/tubeMeshGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/volumeFiles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkLegacy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkXml.cpp
