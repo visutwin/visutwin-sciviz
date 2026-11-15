@@ -199,9 +199,23 @@ namespace vis
                         "surface's opacity.")
                 .property("opacityFrom", &VolumeRender::opacityFrom, &VolumeRender::setOpacityFrom)
                     .options({{static_cast<int>(VolumeRender::OpacityFrom::Ramp), "ramp"},
-                        {static_cast<int>(VolumeRender::OpacityFrom::TransferFunction), "transferFunction"}})
-                    .describe("Opacity from a ramp over the window above the threshold, or from the transfer "
-                        "function's own alpha; either way times the density.")
+                        {static_cast<int>(VolumeRender::OpacityFrom::TransferFunction), "transferFunction"},
+                        {static_cast<int>(VolumeRender::OpacityFrom::Function), "function"}})
+                    .describe("Opacity from a ramp over the window above the threshold, from the transfer "
+                        "function's own alpha, or from opacity stops given apart from the colours (a ramp while "
+                        "there are none); each times the density.")
+                .property("gradientOpacity", &VolumeRender::gradientOpacity, &VolumeRender::setGradientOpacity)
+                    .describe("A sample's opacity is scaled by how steep the field is there: the insides of "
+                        "things go clear, the boundaries between them stay (composite mode).")
+                .property("gradientLow", &VolumeRender::gradientLow, &VolumeRender::setGradientLow)
+                    .range(0.0f, 1.0f, 0.005f)
+                    .describe("Up to this fraction of gradientMax a sample is clear.")
+                .property("gradientHigh", &VolumeRender::gradientHigh, &VolumeRender::setGradientHigh)
+                    .range(0.0f, 1.0f, 0.005f)
+                    .describe("From this fraction of gradientMax a sample keeps all its opacity; linear between the two.")
+                .property("gradientMax", &VolumeRender::gradientMax)
+                    .describe("The volume's largest gradient magnitude, in its values for each unit of distance "
+                        "(0 until gradient opacity has been drawn).")
                 .property("density", &VolumeRender::density, &VolumeRender::setDensity)
                     .range(0.0f, 50.0f, 0.1f)
                     .describe("Opacity per unit of distance at the top of the window (at alpha 1, for opacityFrom "

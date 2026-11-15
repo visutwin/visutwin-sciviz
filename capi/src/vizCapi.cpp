@@ -1048,6 +1048,61 @@ vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, const vt_en
     });
 }
 
+namespace
+{
+    // An opacity function's stops for an entity's volumeRender, checked, handed to `set`.
+    template <class Set>
+    vt_status opacityStops(vt_engine* engine, const vt_entity entity, const vtv_opacity_stop* stops, const size_t count,
+        const vtv_stop_space space, Set&& set)
+    {
+        return guarded([&]() -> vt_status {
+            Entity* e = nullptr;
+            if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+                return status;
+            }
+            auto* render = viz<vis::VolumeRender>(*e);
+            if (!render) {
+                return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender");
+            }
+            if (count > 0 && !stops) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "no stops");
+            }
+            if (space != VTV_STOPS_WINDOW && space != VTV_STOPS_VALUES) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "unknown stop space " + std::to_string(static_cast<int>(space)));
+            }
+            std::vector<vis::OpacityStop> placed;
+            placed.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                if (!std::isfinite(stops[i].position) || !std::isfinite(stops[i].opacity)) {
+                    return fail(VT_ERROR_INVALID_ARGUMENT, "stop " + std::to_string(i) + " is not all finite numbers");
+                }
+                placed.push_back({stops[i].position, stops[i].opacity});
+            }
+            set(*render, std::move(placed),
+                space == VTV_STOPS_VALUES ? vis::VolumeRender::StopSpace::Values : vis::VolumeRender::StopSpace::Window);
+            return VT_OK;
+        });
+    }
+}
+
+vt_status vtv_volume_render_set_opacity_function(vt_engine* engine, const vt_entity entity,
+    const vtv_opacity_stop* stops, const size_t count, const vtv_stop_space space)
+{
+    return opacityStops(engine, entity, stops, count, space,
+        [](vis::VolumeRender& render, std::vector<vis::OpacityStop> placed, const vis::VolumeRender::StopSpace placedSpace) {
+            render.setOpacityStops(std::move(placed), placedSpace);
+        });
+}
+
+vt_status vtv_volume_render_set_gradient_opacity_function(vt_engine* engine, const vt_entity entity,
+    const vtv_opacity_stop* stops, const size_t count, const vtv_stop_space space)
+{
+    return opacityStops(engine, entity, stops, count, space,
+        [](vis::VolumeRender& render, std::vector<vis::OpacityStop> placed, const vis::VolumeRender::StopSpace placedSpace) {
+            render.setGradientOpacityStops(std::move(placed), placedSpace);
+        });
+}
+
 // ---- Several volumes in one march ---------------------------------------------------------------
 
 vt_status vtv_volume_render_set_channel(vt_engine* engine, const vt_entity entity, const int channel, const vtv_volume volume)

@@ -260,6 +260,24 @@ int main()
             "its piece runs once a sample, before the volume is read, and may raise the sample marched to next");
         check(skipValues[skipValues.size() - 4] == 6.0f && skipValues[skipValues.size() - 3] == 5.0f &&
                   skipValues[skipValues.size() - 2] == 4.0f, "its uniform is the grid's cells");
+
+        // Gradient opacity: the first volume's opacity scaled before anything is mixed into it.
+        auto gradient = std::make_shared<VolumeGradientOpacityComponent>();
+        gradient->gradientMax = 8.0f;
+        const List gradientList{std::make_shared<VolumeCompositeComponent>(), std::make_shared<VolumeLitComponent>(), gradient,
+            std::make_shared<VolumeShadingComponent>()};
+        const auto graded = composeVolumeShader(gradientList);
+        std::vector<float> gradientValues(graded.uniformFloatCount, -1.0f);
+        graded.writeUniforms(gradientValues);
+        const std::string& g = graded.source;
+        check(graded.key == "composite+lit+gradientOpacity+shading" && graded.error.empty() &&
+                  graded.textureSlot("GRADIENT_OPACITY") == 1 && has(g, "float4 vizGradientOpacity;"),
+            "gradient opacity adds a lookup texture and a uniform");
+        check(at(g, "// -- composite (400)") < at(g, "// -- gradientOpacity (410)") &&
+                  at(g, "// -- gradientOpacity (410)") < at(g, "// -- lit (450)") && at(g, "// -- lit (450)") < at(g, "// -- composite (500)") &&
+                  has(g, "sampleOpacity *= VIZ_TEXTURE_GRADIENT_OPACITY("),
+            "its piece scales the sample's opacity after it is classified, before it is lit and composited");
+        check(gradientValues[0] == 0.125f && gradientValues[1] == 256.0f, "its uniform is 1 / the largest gradient and the table's size");
     }
     return finish("volume-shader-composer");
 }

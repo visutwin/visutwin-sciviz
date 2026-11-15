@@ -10,6 +10,8 @@
 //   300  isosurface   a surface crossed since the sample before is drawn at the crossing
 //   400  classify     the sample's colour and opacity from the transfer function (composite),
 //                     or the largest value so far kept (maximum)
+//   410  gradient     the sample's opacity scaled by a function of how steep the field is there
+//        opacity
 //   250  channels     each further volume's value here
 //   310  channels     a further volume's own surface crossed since the sample before
 //   420  channels     the further volumes, each through its own transfer function (and lit by
@@ -157,6 +159,49 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);
         }
 )slang"}};
+        }
+    };
+
+    /// Gradient opacity: the sample's opacity scaled by a function of the gradient's magnitude
+    /// there (a lookup texture, read from 0 at no gradient to 1 at `gradientMax`), so that where
+    /// the field is even it goes clear and where it changes it stays. Before anything else is
+    /// mixed into the sample: it is the first volume's opacity it scales. Where the gradient
+    /// meets missing data there is none to take, and the sample is scaled as one with no
+    /// gradient is. Needs VolumeCompositeComponent and VolumeShadingComponent.
+    class VolumeGradientOpacityComponent final : public VolumeShaderComponent
+    {
+    public:
+        float gradientMax = 1.0f;   ///< The gradient magnitude the table's last entry stands for.
+        float tableSize = 256.0f;   ///< The lookup texture's width.
+
+        [[nodiscard]] static std::string textureName() { return "GRADIENT_OPACITY"; }
+
+        [[nodiscard]] std::string id() const override { return "gradientOpacity"; }
+
+        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
+        {
+            return {{VolumeShaderSlot::Sample, 410, R"slang(        if (sampleOpacity > 0.0) {
+            const float steep = saturate(length(volumeGradient(uvw)) * volumeData.vizGradientOpacity.x);
+            // Entry i of the table is read at i / (size - 1): at its texel's middle.
+            const float size = volumeData.vizGradientOpacity.y;
+            sampleOpacity *= VIZ_TEXTURE_GRADIENT_OPACITY(float2((steep * (size - 1.0) + 0.5) / size, 0.5)).r;
+        }
+)slang"}};
+        }
+
+        [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
+        {
+            return {{textureName(), VolumeShaderTexture::Kind::Flat}};
+        }
+
+        /// vizGradientOpacity: 1 / gradientMax, the table's size.
+        [[nodiscard]] std::vector<std::string> uniforms() const override { return {"vizGradientOpacity"}; }
+
+        void writeUniforms(const std::span<float> out) const override
+        {
+            out[0] = 1.0f / std::max(gradientMax, 1.0e-30f);
+            out[1] = tableSize;
+            out[2] = out[3] = 0.0f;
         }
     };
 

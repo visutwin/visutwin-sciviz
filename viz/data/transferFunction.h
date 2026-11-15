@@ -199,4 +199,55 @@ namespace vis
         std::string _name;
     };
 
+    /// One stop of an opacity function: the opacity (0 to 1) at a position.
+    struct OpacityStop
+    {
+        float position;
+        float opacity;
+    };
+
+    /// An opacity as a function of one number (a data value, a gradient magnitude): stops, linear
+    /// between them, the first and the last held beyond. What a volume rendering's opacity is
+    /// taken from when it is given apart from the colours, and what gradient opacity scales a
+    /// sample by. With no stops it is 1 everywhere.
+    class OpacityFunction1D
+    {
+    public:
+        OpacityFunction1D() = default;
+
+        /// From stops in any order; those whose position is not finite are dropped.
+        explicit OpacityFunction1D(std::vector<OpacityStop> stops)
+            : _stops(std::move(stops))
+        {
+            std::erase_if(_stops, [](const OpacityStop& stop) { return !std::isfinite(stop.position); });
+            std::stable_sort(_stops.begin(), _stops.end(),
+                [](const OpacityStop& a, const OpacityStop& b) { return a.position < b.position; });
+        }
+
+        [[nodiscard]] const std::vector<OpacityStop>& stops() const { return _stops; }
+        [[nodiscard]] bool empty() const { return _stops.empty(); }
+
+        [[nodiscard]] float sample(const float position) const
+        {
+            if (_stops.empty()) {
+                return 1.0f;
+            }
+            if (!(position > _stops.front().position)) {
+                return _stops.front().opacity;
+            }
+            if (position >= _stops.back().position) {
+                return _stops.back().opacity;
+            }
+            const auto high = std::upper_bound(_stops.begin(), _stops.end(), position,
+                [](const float value, const OpacityStop& stop) { return value < stop.position; });
+            const auto low = std::prev(high);
+            const float span = high->position - low->position;
+            const float t = span > 0.0f ? (position - low->position) / span : 0.0f;
+            return low->opacity + (high->opacity - low->opacity) * t;
+        }
+
+    private:
+        std::vector<OpacityStop> _stops;
+    };
+
 }  // namespace vis

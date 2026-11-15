@@ -18,6 +18,11 @@ and its fewer samples while the view moves follow ideas of VTK's GPU volume
 mapper (block min/max structures, interactive sample distances); no VTK source
 code is included.
 
+The opacity functions of the volume rendering (viz/rendering/volumeOpacity.h:
+an opacity function apart from the colours, and gradient opacity) follow the
+scalar-opacity and gradient-opacity functions of VTK's vtkVolumeProperty; no
+VTK source code is included.
+
 The mesh and cell filters (viz/algorithms/meshFilters.h,
 viz/algorithms/unstructuredFilters.h) do what VTK's vtkConnectivityFilter,
 vtkClipPolyData, vtkWindowedSincPolyDataFilter, vtkQuadricDecimation,

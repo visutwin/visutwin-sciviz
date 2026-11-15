@@ -1021,9 +1021,196 @@ static void skipping(void)
     free(marched);
 }
 
+/* A ball that is even inside (1 out to radius 0.45) with an edge 0.15 wide down to 0, seen from
+ * straight in front. Drawn as it is, the ray through its middle passes all of the inside and comes
+ * out the brightest. With gradient opacity the inside is clear and only the edge shows, so the
+ * middle goes dim and the rim, where a ray runs along the edge, is the brightest: a shell. */
+#define SHELL 48
+
+static void opacityFunctions(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity cloud = 0, camera = 0;
+    vtv_volume field = 0;
+    vtv_volume_desc vdesc;
+    float* data = (float*)malloc(sizeof(float) * SHELL * SHELL * SHELL);
+    uint8_t* plain = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint8_t* other = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, from = -1;
+    float steepest = 0.0f;
+    int i, x, y, z, lit, brightest, brightestAt;
+    const int cx = WIDTH / 2, cy = HEIGHT / 2;
+    const vtv_opacity_stop all[2] = {{0.0f, 1.0f}, {1.0f, 1.0f}};
+    const vtv_opacity_stop none[2] = {{0.0f, 0.0f}, {100.0f, 0.0f}};
+    const vtv_opacity_stop bad[1] = {{NAN, 1.0f}};
+    /* The same opacities given as the colours' alpha, and apart from them. */
+    const vtv_color_stop withAlpha[3] = {{0.0f, {0, 0, 1, 0}}, {0.5f, {0, 1, 0, 0.2f}}, {1.0f, {1, 0, 0, 0.9f}}};
+    const vtv_color_stop opaque[3] = {{0.0f, {0, 0, 1, 1}}, {0.5f, {0, 1, 0, 1}}, {1.0f, {1, 0, 0, 1}}};
+    const vtv_opacity_stop apart[3] = {{0.0f, 0.0f}, {0.5f, 0.2f}, {1.0f, 0.9f}};
+    /* The window here is 0 to 2, so as data values the same function is at 0, 1 and 2. */
+    const vtv_opacity_stop atValues[3] = {{0.0f, 0.0f}, {1.0f, 0.2f}, {2.0f, 0.9f}};
+
+    printf("\nopacity functions: apart from the colours, and by the gradient\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(plain);
+        free(image);
+        free(other);
+        return;
+    }
+    for (z = 0; z < SHELL; ++z) {
+        for (y = 0; y < SHELL; ++y) {
+            for (x = 0; x < SHELL; ++x) {
+                const float px = 2.0f * x / (SHELL - 1) - 1.0f, py = 2.0f * y / (SHELL - 1) - 1.0f, pz = 2.0f * z / (SHELL - 1) - 1.0f;
+                const float v = (0.6f - sqrtf(px * px + py * py + pz * pz)) / 0.15f;
+                data[((size_t)z * SHELL + y) * SHELL + x] = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+            }
+        }
+    }
+    memset(&vdesc, 0, sizeof(vdesc));
+    vdesc.size = sizeof(vdesc);
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = SHELL;
+    vdesc.data = data;
+    vdesc.count = (size_t)SHELL * SHELL * SHELL;
+    vdesc.domain_min = (vt_vec3){-1, -1, -1};
+    vdesc.domain_max = (vt_vec3){1, 1, 1};
+    check(vtv_volume_create(engine, &vdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK &&
+        vt_component_add(engine, cloud, "volumeRender") == VT_OK && vtv_entity_set_volume(engine, cloud, field) == VT_OK,
+        "a ball, even inside, with an edge");
+    vt_set_float(engine, cloud, property("volumeRender.density"), 3.0f);
+    vt_set_float(engine, cloud, property("volumeRender.threshold"), 0.1f);
+    vt_set_int(engine, cloud, property("volumeRender.steps"), 256);
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0.0f, 0.0f, 3.2f}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera straight in front of it, offscreen");
+
+#define SHOT(into)                                                                                 \
+    for (i = 0; i < 6; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);                                 \
+    vt_camera_read_pixels(engine, camera, into, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+#define ALONG_THE_MIDDLE(of)                                                                       \
+    brightest = 0;                                                                                 \
+    brightestAt = cx;                                                                              \
+    for (x = 0; x < WIDTH; ++x) {                                                                  \
+        if (red(of, x, cy) > brightest) {                                                          \
+            brightest = red(of, x, cy);                                                            \
+            brightestAt = x;                                                                       \
+        }                                                                                          \
+    }
+
+    /* viridis: the top of the window is yellow, so red tells how much of the ball a ray met. */
+    SHOT(plain)
+    ALONG_THE_MIDDLE(plain)
+    printf("  as it is: middle %d, brightest %d at %d px from the middle\n", red(plain, cx, cy), brightest, abs(brightestAt - cx));
+    check(red(plain, cx, cy) > 150 && red(plain, cx, cy) >= brightest - 12, "as it is, the middle of the ball is the brightest");
+
+    check(vt_set_bool(engine, cloud, property("volumeRender.gradientOpacity"), 1) == VT_OK &&
+        vt_set_float(engine, cloud, property("volumeRender.gradientLow"), 0.1f) == VT_OK &&
+        vt_set_float(engine, cloud, property("volumeRender.gradientHigh"), 0.5f) == VT_OK, "gradient opacity is set by name");
+    SHOT(image)
+    ALONG_THE_MIDDLE(image)
+    printf("  gradient opacity: middle %d, brightest %d at %d px from the middle\n", red(image, cx, cy), brightest,
+        abs(brightestAt - cx));
+    check(vt_get_float(engine, cloud, property("volumeRender.gradientMax"), &steepest) == VT_OK && steepest > 5.5f && steepest < 6.8f,
+        "gradientMax is the edge's slope, 1 / 0.15");
+    check(red(image, cx, cy) < red(plain, cx, cy) - 60 && red(image, cx, cy) > 8,
+        "with it the even inside is clear: the middle goes dim, the edge in front and behind still showing");
+    check(abs(brightestAt - cx) > 12 && brightest > red(image, cx, cy) + 30, "and the rim is the brightest: a shell");
+
+    /* Skipping empty space leaves the frame what it is. */
+    vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 0);
+    SHOT(other)
+    check(framesDiffer(image, other) <= 1, "the same frame with empty-space skipping off");
+    vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 1);
+
+    /* A function given by hand in place of the ramp. */
+    check(vtv_volume_render_set_gradient_opacity_function(engine, cloud, all, 2, VTV_STOPS_WINDOW) == VT_OK, "a function of 1 everywhere");
+    SHOT(other)
+    check(framesDiffer(plain, other) <= 1, "scales nothing: the frame without gradient opacity");
+    check(vtv_volume_render_set_gradient_opacity_function(engine, cloud, none, 2, VTV_STOPS_VALUES) == VT_OK,
+        "a function of 0 at every magnitude");
+    SHOT(other)
+    lit = 0;
+    for (i = 0; i < WIDTH * HEIGHT; ++i) lit += other[i * 4] > 4 || other[i * 4 + 1] > 4;
+    check(lit == 0, "clears everything");
+    check(vtv_volume_render_set_gradient_opacity_function(engine, cloud, NULL, 0, VTV_STOPS_WINDOW) == VT_OK, "no stops");
+    SHOT(other)
+    check(framesDiffer(image, other) <= 1, "goes back to the ramp");
+    vt_set_bool(engine, cloud, property("volumeRender.lighting"), 1);
+    SHOT(other)
+    lit = 0;
+    for (i = 0; i < WIDTH * HEIGHT; ++i) lit += other[i * 4] > 40 || other[i * 4 + 1] > 40;
+    check(lit > 300, "lit as well, the shell still draws");
+    vt_set_bool(engine, cloud, property("volumeRender.lighting"), 0);
+    vt_set_text(engine, cloud, property("volumeRender.mode"), "maximum");
+    SHOT(other)
+    check(red(other, cx, cy) > 200, "the maximum mode takes no notice of it");
+    vt_set_text(engine, cloud, property("volumeRender.mode"), "composite");
+    vt_set_bool(engine, cloud, property("volumeRender.gradientOpacity"), 0);
+    SHOT(other)
+    check(framesDiffer(plain, other) <= 1, "switched off: the frame as it was");
+
+    /* An opacity function apart from the colours is the colours' own alpha, said separately. */
+    vtv_volume_render_set_transfer_function(engine, cloud, withAlpha, 3, VTV_STOPS_WINDOW);
+    vt_set_text(engine, cloud, property("volumeRender.opacityFrom"), "transferFunction");
+    SHOT(image)
+    vtv_volume_render_set_transfer_function(engine, cloud, opaque, 3, VTV_STOPS_WINDOW);
+    check(vtv_volume_render_set_opacity_function(engine, cloud, apart, 3, VTV_STOPS_WINDOW) == VT_OK &&
+        vt_get_int(engine, cloud, property("volumeRender.opacityFrom"), &from) == VT_OK && from == 2,
+        "an opacity function sets opacityFrom to function");
+    SHOT(other)
+    lit = 0;
+    for (i = 0; i < WIDTH * HEIGHT; ++i) lit += image[i * 4] > 40;
+    check(lit > 300 && framesDiffer(image, other) <= 1, "the frame the same opacities give as the colours' alpha");
+    vt_set_bool(engine, cloud, property("volumeRender.autoWindow"), 0);
+    vt_set_float(engine, cloud, property("volumeRender.windowMin"), 0.0f);
+    vt_set_float(engine, cloud, property("volumeRender.windowMax"), 2.0f);
+    SHOT(image)
+    check(vtv_volume_render_set_opacity_function(engine, cloud, atValues, 3, VTV_STOPS_VALUES) == VT_OK, "the function at data values");
+    SHOT(other)
+    check(framesDiffer(image, other) <= 1, "is the same function across the window, wherever the window is");
+    vt_set_float(engine, cloud, property("volumeRender.windowMax"), 1.0f);
+    SHOT(other)
+    check(framesDiffer(image, other) > 1, "and stays on its values when the window moves: the frame changes");
+    vt_set_bool(engine, cloud, property("volumeRender.autoWindow"), 1);
+    check(vtv_volume_render_set_opacity_function(engine, cloud, NULL, 0, VTV_STOPS_WINDOW) == VT_OK &&
+        vtv_volume_render_set_transfer_function(engine, cloud, NULL, 0, VTV_STOPS_WINDOW) == VT_OK &&
+        vt_get_int(engine, cloud, property("volumeRender.opacityFrom"), &from) == VT_OK && from == 0,
+        "no stops: opacityFrom is the ramp again");
+    SHOT(other)
+    check(framesDiffer(plain, other) <= 1, "and the frame what it was at the start");
+
+    check(vtv_volume_render_set_opacity_function(engine, camera, apart, 3, VTV_STOPS_WINDOW) == VT_ERROR_NO_TARGET &&
+        vtv_volume_render_set_gradient_opacity_function(engine, camera, apart, 3, VTV_STOPS_WINDOW) == VT_ERROR_NO_TARGET,
+        "an entity with no volumeRender is refused");
+    check(vtv_volume_render_set_opacity_function(engine, cloud, bad, 1, VTV_STOPS_WINDOW) == VT_ERROR_INVALID_ARGUMENT &&
+        vtv_volume_render_set_opacity_function(engine, cloud, NULL, 2, VTV_STOPS_WINDOW) == VT_ERROR_INVALID_ARGUMENT &&
+        vtv_volume_render_set_gradient_opacity_function(engine, cloud, apart, 3, (vtv_stop_space)7) == VT_ERROR_INVALID_ARGUMENT,
+        "and so are a stop that is no number, a count without stops, an unknown space");
+#undef SHOT
+#undef ALONG_THE_MIDDLE
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(plain);
+    free(image);
+    free(other);
+}
+
 int main(void)
 {
     vtv_register_types();
+    opacityFunctions();
     skipping();
     channels();
     selection();

@@ -30,7 +30,7 @@
 
 #include "../bridge/volumeTexture3d.h"
 #include "../data/transferFunctionPresets.h"
-#include "../data/transferFunctionTexture.h"
+#include "../rendering/volumeOpacity.h"
 #include "../rendering/volumeShaderComponents.h"
 #include "../rendering/volumeShaderComposer.h"
 
@@ -155,6 +155,28 @@ namespace vis
         }
 
         constexpr int kTransferTexels = 256;
+
+        /// A lookup texture of float4 texels, `width` by `height`, read between its entries.
+        std::shared_ptr<Texture> lookupTexture(GraphicsDevice* device, const std::vector<float>& texels, const uint32_t width,
+            const uint32_t height, const char* name)
+        {
+            TextureOptions options;
+            options.width = width;
+            options.height = height;
+            options.depth = 1;
+            options.format = PixelFormat::PIXELFORMAT_RGBA32F;
+            options.mipmaps = false;
+            options.numLevels = 1;
+            options.minFilter = FilterMode::FILTER_LINEAR;
+            options.magFilter = FilterMode::FILTER_LINEAR;
+            options.name = name;
+            auto texture = std::make_shared<Texture>(device, options);
+            texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture->setLevelData(0, reinterpret_cast<const uint8_t*>(texels.data()), texels.size() * sizeof(float));
+            texture->upload();
+            return texture;
+        }
     }
 
     // ── Channels ────────────────────────────────────────────────────────
@@ -318,7 +340,8 @@ namespace vis
         if (hasDetail()) key += "+detail";
         // With channels, each field is lit by its own gradient where they are mixed.
         if (_lighting && channels == 0) key += "+lit";
-        if (_lighting || _isosurface || shaded) key += "+shading";
+        if (_gradientOpacity) key += "+gradientOpacity";
+        if (_lighting || _isosurface || shaded || _gradientOpacity) key += "+shading";
         if (_skipEmpty) key += "+skip";
         return key;
     }
@@ -328,6 +351,7 @@ namespace vis
         , _isoComponent(std::make_shared<VolumeIsosurfaceComponent>())
         , _detailComponent(std::make_shared<VolumeDetailComponent>())
         , _skipComponent(std::make_shared<VolumeSkipComponent>())
+        , _gradientComponent(std::make_shared<VolumeGradientOpacityComponent>())
     {
         // viridis
         const auto names = presets::names();
@@ -372,6 +396,57 @@ namespace vis
     TransferFunction1D VolumeRender::transferFunctionInUse() const
     {
         return transferOf(_transferFunction, _stops, _stopSpace);
+    }
+
+    void VolumeRender::setOpacityStops(std::vector<OpacityStop> stops, const StopSpace space)
+    {
+        _opacity = OpacityFunction1D(std::move(stops));
+        _opacitySpace = space;
+        if (!_opacity.empty()) {
+            _opacityFrom = OpacityFrom::Function;
+        } else if (_opacityFrom == OpacityFrom::Function) {
+            _opacityFrom = OpacityFrom::Ramp;
+        }
+        ++_transferVersion;
+    }
+
+    bool VolumeRender::opacityFromTable() const
+    {
+        return _opacityFrom == OpacityFrom::TransferFunction || (_opacityFrom == OpacityFrom::Function && !_opacity.empty());
+    }
+
+    std::vector<float> VolumeRender::transferTable() const
+    {
+        std::vector<float> table = transferFunctionInUse().generateLUTFlat(kTransferTexels);
+        if (_opacityFrom == OpacityFrom::Function && !_opacity.empty()) {
+            // Entry i stands for the value i / (count - 1) of the way across the window.
+            const bool values = _opacitySpace == StopSpace::Values;
+            const std::vector<float> alpha = opacityTable(_opacity, values ? effectiveWindowMin() : 0.0f,
+                values ? effectiveWindowMax() : 1.0f, kTransferTexels);
+            for (size_t i = 0; i < alpha.size(); ++i) {
+                table[i * 4 + 3] = alpha[i];
+            }
+        }
+        return table;
+    }
+
+    void VolumeRender::setGradientLow(const float value)
+    {
+        _gradientLow = std::clamp(value, 0.0f, 1.0f);
+        ++_gradientVersion;
+    }
+
+    void VolumeRender::setGradientHigh(const float value)
+    {
+        _gradientHigh = std::clamp(value, 0.0f, 1.0f);
+        ++_gradientVersion;
+    }
+
+    void VolumeRender::setGradientOpacityStops(std::vector<OpacityStop> stops, const StopSpace space)
+    {
+        _gradientFunction = OpacityFunction1D(std::move(stops));
+        _gradientSpace = space;
+        ++_gradientVersion;
     }
 
     ColorScale VolumeRender::colorScale() const
@@ -462,12 +537,14 @@ namespace vis
             if (hasDetail()) components.push_back(_detailComponent);
             // With channels, each field is lit by its own gradient where they are mixed.
             if (_lighting && channels == 0) components.push_back(std::make_shared<VolumeLitComponent>());
-            if (_lighting || _isosurface || shaded) components.push_back(_shadingComponent);
+            if (_gradientOpacity) components.push_back(_gradientComponent);
+            if (_lighting || _isosurface || shaded || _gradientOpacity) components.push_back(_shadingComponent);
             // Last, so the textures of the others keep the slots they had without it.
             if (_skipEmpty) components.push_back(_skipComponent);
         }
         _occupancyTexture.reset();   // a material made over is given it anew
         _occupancyKey.clear();
+        _gradientUploaded = 0;
         _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
         _components = std::move(components);   // the composed shader points at them
         if (!_composed->error.empty()) {
@@ -549,15 +626,43 @@ namespace vis
             _uploadedVersion = _volume->version;
             std::tie(_valueMin, _valueMax) = _volume->valueRange();
         }
-        if (_uploadedTransfer != _transferVersion) {
-            auto tf = TransferFunctionTexture::create(transferFunctionInUse(), device, 256);
-            _transferTexture = tf ? tf->texture : nullptr;
-            if (_transferTexture) {
-                _transferTexture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                _transferTexture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-            }
+        // An opacity function at data values is laid across the window: made over when that moves.
+        const float window[2] = {effectiveWindowMin(), effectiveWindowMax()};
+        const bool windowMoved = _opacityFrom == OpacityFrom::Function && !_opacity.empty() && _opacitySpace == StopSpace::Values &&
+                                 (window[0] != _uploadedWindow[0] || window[1] != _uploadedWindow[1]);
+        if (_uploadedTransfer != _transferVersion || windowMoved || !_transferTexture) {
+            _transferTexture = lookupTexture(device, transferTable(), kTransferTexels, 1, "VolumeTransfer");
             _material->setEmissiveTexture(_transferTexture.get());
             _uploadedTransfer = _transferVersion;
+            _uploadedWindow[0] = window[0];
+            _uploadedWindow[1] = window[1];
+        }
+
+        // Gradient opacity's function, when the shader was composed with it: across the volume's
+        // gradients, or to the last stop given as a magnitude.
+        if (const int slot = _composed ? _composed->textureSlot(VolumeGradientOpacityComponent::textureName()) : -1; slot >= 0) {
+            if (_volume && _volume->valid() && (_gradientOf != _volume.get() || _gradientOfVersion != _volume->version)) {
+                _gradientMax = volumeGradientMax(*_volume);
+                _gradientOf = _volume.get();
+                _gradientOfVersion = _volume->version;
+            }
+            const bool magnitudes = !_gradientFunction.empty() && _gradientSpace == StopSpace::Values;
+            const float top = magnitudes ? std::max(_gradientFunction.stops().back().position, 0.0f) : _gradientMax;
+            if (_gradientUploaded != _gradientVersion || _gradientUploadedMax != top || !_gradientTexture) {
+                const OpacityFunction1D function = _gradientFunction.empty() ? gradientOpacityRamp(_gradientLow, _gradientHigh)
+                                                                             : _gradientFunction;
+                const std::vector<float> factors = opacityTable(function, 0.0f, magnitudes ? top : 1.0f, kTransferTexels);
+                std::vector<float> texels(factors.size() * 4);
+                for (size_t i = 0; i < factors.size(); ++i) {
+                    texels[i * 4] = texels[i * 4 + 1] = texels[i * 4 + 2] = texels[i * 4 + 3] = factors[i];
+                }
+                _gradientTexture = lookupTexture(device, texels, kTransferTexels, 1, "VolumeGradientOpacity");
+                _gradientUploaded = _gradientVersion;
+                _gradientUploadedMax = top;
+            }
+            _gradientComponent->gradientMax = top;
+            _gradientComponent->tableSize = static_cast<float>(kTransferTexels);
+            _material->setComponentTexture(slot, _gradientTexture.get());
         }
 
         // The detail volume, when the shader was composed with one.
@@ -663,7 +768,7 @@ namespace vis
             own.look.windowMax = effectiveWindowMax();
             own.look.density = _density;
             own.look.threshold = _threshold;
-            own.look.alphaFromTransfer = _opacityFrom == OpacityFrom::TransferFunction;
+            own.look.alphaFromTransfer = opacityFromTable();
             own.look.isosurface = _isosurface;
             own.look.isovalue = _isovalue;
             marked.push_back(std::move(own));
@@ -703,11 +808,10 @@ namespace vis
                     ranges.version = m.volume->version;
                 }
                 if (m.look.alphaFromTransfer) {
-                    const TransferFunction1D transfer = m.ranges == 0
-                        ? transferFunctionInUse()
+                    m.look.setTransferTable(m.ranges == 0
+                        ? transferTable()
                         : transferOf(_channels[m.ranges - 1].look.transferFunction, _channels[m.ranges - 1].stops,
-                              _channels[m.ranges - 1].stopSpace);
-                    m.look.setTransferTable(transfer.generateLUTFlat(kTransferTexels));
+                              _channels[m.ranges - 1].stopSpace).generateLUTFlat(kTransferTexels));
                 }
                 markVisible(occupied, ranges.grid, m.look);
             }
@@ -855,7 +959,7 @@ namespace vis
         d.viewPosition[3] = static_cast<float>(_stepsInUse);
         forward.store(d.cameraForward);
         d.cameraForward[3] = _threshold;
-        d.volumeDims[3] = _opacityFrom == OpacityFrom::TransferFunction ? 1.0f : 0.0f;
+        d.volumeDims[3] = opacityFromTable() ? 1.0f : 0.0f;
         // The components' own numbers, as they are now.
         _shadingComponent->ambient = _ambient;
         _shadingComponent->specular = _specular;

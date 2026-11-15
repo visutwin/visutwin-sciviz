@@ -18,7 +18,15 @@
 //   colour  = transferFunction(s) * brightness
 //   opacity = density * max(0, s - threshold) / (1 - threshold), per unit of distance
 //             (opacityFrom ramp), or density * transferFunction(s).alpha (opacityFrom
-//             transferFunction)
+//             transferFunction), or density * an opacity function of its own (setOpacityStops,
+//             opacityFrom function), which leaves the colours whatever they are: a preset's
+//             colours with an opacity drawn by hand
+//
+// Gradient opacity (gradientOpacity) then scales a sample's opacity by a function of how steep
+// the field is there: nothing where it is even, all of it where it changes fast, so the insides
+// of things go clear and the boundaries between them stay. The function is a ramp between
+// gradientLow and gradientHigh (fractions of the volume's largest gradient, gradientMax), or
+// stops given by hand (setGradientOpacityStops).
 //
 // The window is the volume's value range unless autoWindow is off. The transfer function is a
 // preset, or stops given by hand (setTransferStops): across the window, or at data values, in
@@ -93,6 +101,7 @@ namespace vis
     class VolumeChannelsComponent;
     class VolumeDetailComponent;
     class VolumeSkipComponent;
+    class VolumeGradientOpacityComponent;
 
     class VolumeRender : public visutwin::canvas::Script
     {
@@ -111,7 +120,8 @@ namespace vis
         enum class OpacityFrom
         {
             Ramp = 0,               ///< A ramp over the window above `threshold`.
-            TransferFunction = 1    ///< The transfer function's own alpha.
+            TransferFunction = 1,   ///< The transfer function's own alpha.
+            Function = 2            ///< The opacity stops (setOpacityStops); a ramp while there are none.
         };
 
         enum class StopSpace
@@ -146,6 +156,34 @@ namespace vis
         /// Where a sample's opacity comes from.
         [[nodiscard]] OpacityFrom opacityFrom() const { return _opacityFrom; }
         void setOpacityFrom(OpacityFrom value) { _opacityFrom = value; }
+
+        /// An opacity function of its own, apart from the colours: the opacity (0 to 1, times
+        /// the density) at each position, linear between, the first and last held beyond.
+        /// Positions are fractions of the value window, or data values (which, unlike colour
+        /// stops at data values, leave the window as it is). Giving stops sets opacityFrom to
+        /// Function; giving none takes it back to Ramp.
+        void setOpacityStops(std::vector<OpacityStop> stops, StopSpace space = StopSpace::Window);
+        [[nodiscard]] const std::vector<OpacityStop>& opacityStops() const { return _opacity.stops(); }
+        [[nodiscard]] StopSpace opacityStopSpace() const { return _opacitySpace; }
+
+        /// A sample's opacity scaled by how steep the field is there (composite mode; the
+        /// volume's own samples, not the channels').
+        [[nodiscard]] bool gradientOpacity() const { return _gradientOpacity; }
+        void setGradientOpacity(bool value) { _gradientOpacity = value; }
+        /// The ramp it is scaled by: nothing up to gradientLow, all of it from gradientHigh, as
+        /// fractions (0 to 1) of gradientMax.
+        [[nodiscard]] float gradientLow() const { return _gradientLow; }
+        void setGradientLow(float value);
+        [[nodiscard]] float gradientHigh() const { return _gradientHigh; }
+        void setGradientHigh(float value);
+        /// A function given by hand in place of the ramp: the factor (0 to 1) at each gradient
+        /// magnitude, as fractions of gradientMax or as magnitudes themselves (the volume's
+        /// values for each unit of distance in the entity's space; the last stop is then where
+        /// the function ends). No stops goes back to the ramp.
+        void setGradientOpacityStops(std::vector<OpacityStop> stops, StopSpace space = StopSpace::Window);
+        [[nodiscard]] const std::vector<OpacityStop>& gradientOpacityStops() const { return _gradientFunction.stops(); }
+        /// The volume's largest gradient magnitude; 0 until gradient opacity has been drawn.
+        [[nodiscard]] float gradientMax() const { return _gradientMax; }
 
         /// What a ray does with its samples. Maximum draws neither lighting nor the isosurface.
         [[nodiscard]] Mode mode() const;
@@ -302,6 +340,10 @@ namespace vis
         void ensureDrawn();
         [[nodiscard]] std::string wantedVariant() const;
         [[nodiscard]] TransferFunction1D transferFunctionInUse() const;
+        /// Whether opacity is read from the lookup table's alpha, and that table as uploaded:
+        /// the transfer function's colours, its alpha the opacity function's when one is in use.
+        [[nodiscard]] bool opacityFromTable() const;
+        [[nodiscard]] std::vector<float> transferTable() const;
         void releaseDepthRequest();
 
         struct Channel
@@ -332,6 +374,21 @@ namespace vis
         StopSpace _stopSpace = StopSpace::Window;
         OpacityFrom _opacityFrom = OpacityFrom::Ramp;
         uint64_t _transferVersion = 1;          // moves when the preset or the stops change
+        OpacityFunction1D _opacity;             // empty: none given
+        StopSpace _opacitySpace = StopSpace::Window;
+        float _uploadedWindow[2] = {0.0f, 0.0f};    // the window the table was made for
+        bool _gradientOpacity = false;
+        float _gradientLow = 0.05f, _gradientHigh = 0.3f;
+        OpacityFunction1D _gradientFunction;    // empty: the ramp
+        StopSpace _gradientSpace = StopSpace::Window;
+        uint64_t _gradientVersion = 1;          // moves when the ramp or the stops change
+        uint64_t _gradientUploaded = 0;
+        float _gradientUploadedMax = -1.0f;
+        float _gradientMax = 0.0f;              // of _gradientOf at _gradientOfVersion
+        const Volume3D* _gradientOf = nullptr;
+        uint64_t _gradientOfVersion = 0;
+        std::shared_ptr<VolumeGradientOpacityComponent> _gradientComponent;
+        std::shared_ptr<visutwin::canvas::Texture> _gradientTexture;
         Mode _mode = Mode::Composite;
         bool _lighting = false;
         float _ambient = 0.3f, _specular = 0.3f, _shininess = 32.0f;

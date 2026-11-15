@@ -373,6 +373,31 @@ typedef enum vtv_stop_space
 VTV_API vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, vt_entity entity,
     const vtv_color_stop* stops, size_t count, vtv_stop_space space);
 
+/* One stop of an opacity function: the opacity (0 to 1) at a position. Between two stops it is
+ * linear; before the first and after the last it holds. */
+typedef struct vtv_opacity_stop
+{
+    float position;
+    float opacity;
+} vtv_opacity_stop;
+
+/** An opacity function for an entity's volumeRender, apart from its colours (copied; in any
+ *  order): the opacity, times "volumeRender.density", at each position, which is a fraction of the
+ *  value window or a data value (VTV_STOPS_VALUES; the window stays as it is). Sets
+ *  "volumeRender.opacityFrom" to "function"; a count of 0 takes the function away and sets it back
+ *  to "ramp". VT_ERROR_NO_TARGET when the entity has no volumeRender; VT_ERROR_INVALID_ARGUMENT for
+ *  a stop that is not finite numbers. */
+VTV_API vt_status vtv_volume_render_set_opacity_function(vt_engine* engine, vt_entity entity,
+    const vtv_opacity_stop* stops, size_t count, vtv_stop_space space);
+
+/** The function "volumeRender.gradientOpacity" scales a sample's opacity by, in place of the ramp
+ *  between "volumeRender.gradientLow" and "volumeRender.gradientHigh": the factor (0 to 1) at each
+ *  gradient magnitude, given as a fraction of "volumeRender.gradientMax", or as a magnitude itself
+ *  (VTV_STOPS_VALUES: the volume's values for each unit of distance in the entity's space). A count
+ *  of 0 goes back to the ramp. Errors as vtv_volume_render_set_opacity_function. */
+VTV_API vt_status vtv_volume_render_set_gradient_opacity_function(vt_engine* engine, vt_entity entity,
+    const vtv_opacity_stop* stops, size_t count, vtv_stop_space space);
+
 /* ---- Several volumes in one march (0.7) ----------------------------------------------------- */
 
 /* A volumeRender can mix further volumes into its march: channels 1 to VTV_MAX_CHANNELS, each a

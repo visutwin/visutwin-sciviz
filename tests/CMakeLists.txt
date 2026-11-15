@@ -47,6 +47,7 @@ visutwin_viz_add_unit_test(visutwin-viz-lic3d-tests lic3d lic3dTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-shader-composer-tests volume-shader-composer
     volumeShaderComposerTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-occupancy-tests volume-occupancy volumeOccupancyTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-volume-opacity-tests volume-opacity volumeOpacityTests.cpp)
 
 # The symmetric 3x3 eigensolver against Eigen, as an oracle. Eigen is a test-only dependency,
 # not in viz's manifest: the test is built when CMake finds it (Homebrew's eigen, a vcpkg
