@@ -18,6 +18,30 @@ and its fewer samples while the view moves follow ideas of VTK's GPU volume
 mapper (block min/max structures, interactive sample distances); no VTK source
 code is included.
 
+The mesh and cell filters (viz/algorithms/meshFilters.h,
+viz/algorithms/unstructuredFilters.h) do what VTK's vtkConnectivityFilter,
+vtkClipPolyData, vtkWindowedSincPolyDataFilter, vtkQuadricDecimation,
+vtkThreshold, vtkClipDataSet and vtkDataSetSurfaceFilter do; no VTK source code
+is included. The smoothing is Taubin's (1995), the decimation Garland and
+Heckbert's (1997), the tetrahedra of cut cells follow Dompierre et al. (1999).
+The triangulation of a clip's cap (ear clipping, with holes joined by bridges)
+follows Mapbox's earcut:
+
+    ISC License
+    Copyright (c) 2016, Mapbox
+
+    Permission to use, copy, modify, and/or distribute this software for any
+    purpose with or without fee is hereby granted, provided that the above
+    copyright notice and this permission notice appear in all copies.
+
+    THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+    WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+    SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+    WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+    OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+    CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
 The VTK XML reader (viz/io/vtkXml.h) reads the file formats VTK defines. Its
 inflater follows the structure of Mark Adler's puff.c, zlib's reference
 decoder (zlib licence); the code is written anew.

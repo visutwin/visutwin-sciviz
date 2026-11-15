@@ -37,6 +37,8 @@ visutwin_viz_add_unit_test(visutwin-viz-shared-helpers-tests shared-helpers shar
 visutwin_viz_add_unit_test(visutwin-viz-parallel-tests parallel parallelTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-data-model-tests data-model dataModelTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-unstructured-contour-tests unstructured-contour unstructuredContourTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-mesh-filters-tests mesh-filters meshFiltersTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-unstructured-filters-tests unstructured-filters unstructuredFiltersTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-flow-features-tests flow-features flowFeaturesTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-integral-line-tests integral-lines integralLineTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-axis-ticks-tests axis-ticks axisTicksTests.cpp)

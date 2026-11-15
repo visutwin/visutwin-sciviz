@@ -16,7 +16,8 @@
 // The surface is extracted on the CPU (marching cubes or flying edges), in the volume's own
 // coordinates, which the entity's transform then places. It is re-extracted in the script's
 // update, and only when something that shapes it changed: another volume, a new version of
-// the volume (Volume3D::touch), the isovalue, the algorithm, the normal orientation or the clip. The
+// the volume (Volume3D::touch), the isovalue, the algorithm, the normal orientation, the clip or what is done to the surface
+// after it (the pieces kept, smoothing, decimation). The
 // material properties change the material alone.
 //
 #pragma once
@@ -80,6 +81,23 @@ namespace vis
         [[nodiscard]] visutwin::canvas::Vector3 clipMax() const { return {_clipMax[0], _clipMax[1], _clipMax[2]}; }
         void setClipMax(const visutwin::canvas::Vector3& value);
 
+        // ── What is done to the surface ────────────────────────────────
+
+        /// Keeps this many of the surface's connected pieces, the largest by area; 0 keeps them
+        /// all. 1 takes the specks of a noisy field off its one real surface.
+        [[nodiscard]] int largestRegions() const { return _largestRegions; }
+        void setLargestRegions(int value);
+
+        /// Smoothing passes over the surface (Taubin's, which does not shrink it); 0 for none.
+        /// Takes out the steps the grid leaves in it.
+        [[nodiscard]] int smoothing() const { return _smoothing; }
+        void setSmoothing(int value);
+
+        /// The share of the triangles taken away by decimation, 0 (none) to 0.99: the surface
+        /// keeps its shape with fewer of them, for drawing a large one faster.
+        [[nodiscard]] float reduction() const { return _reduction; }
+        void setReduction(float value);
+
         // ── How it looks ───────────────────────────────────────────────
 
         /// The surface colour, authored sRGB like a standard material's diffuse.
@@ -136,6 +154,9 @@ namespace vis
         bool _flipNormals = false;
         Vec3f _clipMin{0.0f, 0.0f, 0.0f};
         Vec3f _clipMax{1.0f, 1.0f, 1.0f};
+        int _largestRegions = 0;
+        int _smoothing = 0;
+        float _reduction = 0.0f;
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
 
@@ -149,6 +170,9 @@ namespace vis
             bool flipNormals = false;
             Vec3f clipMin{};
             Vec3f clipMax{};
+            int largestRegions = 0;
+            int smoothing = 0;
+            float reduction = 0.0f;
             bool operator==(const Key&) const = default;
         };
         Key _extracted;

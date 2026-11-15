@@ -320,6 +320,29 @@ int main()
         check(isSphere(*e, 0.375f) && read<int>(*e, "isosurface.triangleCount") == whole, "the whole sphere again");
     }
 
+    std::cout << "\nfiltered\n";
+    {
+        const int whole = read<int>(*e, "isosurface.triangleCount");
+        const uint64_t before = iso->extractionCount();
+        check(write(*e, "isosurface.reduction", 0.5f), "isosurface.reduction is set by name");
+        engine->update(frame);
+        const int reduced = read<int>(*e, "isosurface.triangleCount");
+        check(iso->extractionCount() == before + 1 && reduced <= whole * 6 / 10 && reduced >= whole * 4 / 10 &&
+                  isSphere(*e, 0.375f),
+            "and halves the triangles of the same sphere (re-extracted)");
+        check(outwardShare(*e) == 0.0f && facesAgree(*e), "facing as before");
+        check(write(*e, "isosurface.smoothing", 10) && write(*e, "isosurface.largestRegions", 1),
+            "smoothing and largestRegions are set by name");
+        engine->update(frame);
+        check(iso->extractionCount() == before + 2 && isSphere(*e, 0.375f) && outwardShare(*e) == 0.0f && facesAgree(*e),
+            "the one sphere, smoothed, is still that sphere, facing as before");
+        write(*e, "isosurface.reduction", 0.0f);
+        write(*e, "isosurface.smoothing", 0);
+        write(*e, "isosurface.largestRegions", 0);
+        engine->update(frame);
+        check(read<int>(*e, "isosurface.triangleCount") == whole, "set back, the surface as extracted");
+    }
+
     std::cout << "\ndescribed and removed\n";
     const std::string text = describeEntityProperties(*e);
     check(text.find("isosurface.isovalue = 0.75") != std::string::npos &&

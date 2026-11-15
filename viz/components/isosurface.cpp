@@ -23,6 +23,7 @@
 
 #include "../algorithms/flyingEdges3d.h"
 #include "../algorithms/marchingCubes.h"
+#include "../algorithms/meshFilters.h"
 #include "../bridge/isosurfaceMeshBridge.h"
 
 namespace vis
@@ -77,6 +78,21 @@ namespace vis
     {
         _clipMax = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f),
             std::clamp(value.getZ(), 0.0f, 1.0f)};
+    }
+
+    void Isosurface::setLargestRegions(const int value)
+    {
+        _largestRegions = std::max(value, 0);
+    }
+
+    void Isosurface::setSmoothing(const int value)
+    {
+        _smoothing = std::clamp(value, 0, 1000);
+    }
+
+    void Isosurface::setReduction(const float value)
+    {
+        _reduction = std::clamp(value, 0.0f, 0.99f);
     }
 
     namespace
@@ -166,7 +182,8 @@ namespace vis
         if (_rangeVolume != _volume.get() || _rangeVersion != _volume->version) {
             updateValueRange();
         }
-        const Key key{_volume.get(), _volume->version, _isovalue, _algorithm, _flipNormals, _clipMin, _clipMax};
+        const Key key{_volume.get(), _volume->version, _isovalue, _algorithm, _flipNormals, _clipMin, _clipMax,
+            _largestRegions, _smoothing, _reduction};
         if (_hasExtracted && key == _extracted) {
             return;
         }
@@ -197,6 +214,21 @@ namespace vis
                 box.max[a] = d.min[a] + size * std::max(_clipMin[a], _clipMax[a]);
             }
             surface = clipped(surface, box);
+        }
+        if (_largestRegions > 0) {
+            surface = keepLargestRegions(surface, static_cast<size_t>(_largestRegions));
+        }
+        if (_smoothing > 0) {
+            MeshSmoothParams smooth;
+            smooth.iterations = _smoothing;
+            smoothMesh(surface, smooth);
+            // Smoothing takes the normals from the triangles, which the extractor wound to face
+            // as asked: they agree.
+        }
+        if (_reduction > 0.0f) {
+            MeshDecimateParams decimate;
+            decimate.reduction = _reduction;
+            surface = decimateMesh(surface, decimate);
         }
 
         _vertexCount = static_cast<int>(surface.vertexCount());
