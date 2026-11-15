@@ -118,6 +118,39 @@ int main()
         check(isClosed(surface) && normalsAgree(surface) == 1.0 && std::abs(meshVolume(surface) - 3.14159265 * 0.1 * 0.05 * length) < 0.03 * 3.14159265 * 0.1 * 0.05 * length,
             "a closed surface facing out, with the elliptic cylinder's volume");
         check(tubes.vertices[0].uv1[0] == 3.0f && tubes.vertices[0].color[3] == 1.0f, "its vertices carry the eigenvalue followed, and a colour");
+        // Widths evened out: the largest still the radius, the other by the square root of its
+        // share (1 / 2), not the share itself.
+        tube.widthExponent = 0.5f;
+        const TubeMesh evened = hyperStreamTubes(set, tube);
+        float evenedWidest[3] = {0, 0, 0};
+        for (const auto& v : evened.vertices) {
+            evenedWidest[1] = std::max(evenedWidest[1], std::abs(v.position[1] - 0.3f));
+            evenedWidest[2] = std::max(evenedWidest[2], std::abs(v.position[2] + 0.4f));
+        }
+        check(near(evenedWidest[1], 0.1f, 1e-5f) && near(evenedWidest[2], 0.1f * std::sqrt(0.5f), 1e-5f) && isClosed(asSurface(evened)),
+            "with a width exponent of 0.5 the widths go by the eigenvalues' square roots");
+        // Two lines, one with cross eigenvalues a hundredth of the other's: a thread in
+        // proportion, a tenth as wide by square roots.
+        HyperStreamlineSet uneven = set;
+        uneven.lines.push_back(line);
+        for (auto& v : uneven.lines[1].vertices) {
+            v.position[2] += 0.5f;
+            v.crossEigenvalues = {0.02f, 0.01f};
+        }
+        auto widthOfSecond = [&](const float exponent) {
+            HyperStreamTubeParams p = tube;
+            p.widthExponent = exponent;
+            p.minRadiusFraction = 0.0f;
+            float w = 0.0f;
+            for (const auto& v : hyperStreamTubes(uneven, p).vertices) {
+                if (v.position[2] > -0.15f) w = std::max(w, std::abs(v.position[1] - 0.3f));
+            }
+            return w;
+        };
+        check(near(widthOfSecond(1.0f), 0.001f, 1e-5f) && near(widthOfSecond(0.5f), 0.01f, 1e-5f) &&
+                  widthOfSecond(0.25f) > widthOfSecond(0.5f),
+            "a tube a hundredth as wide in proportion is a tenth as wide by square roots, wider still below");
+        tube.widthExponent = 1.0f;
         tube.capEnds = false;
         check(openEdges(asSurface(hyperStreamTubes(set, tube))) == 32, "without caps the two ends are open");
         check(hyperStreamTubes(HyperStreamlineSet{}, tube).empty(), "no lines, no mesh");

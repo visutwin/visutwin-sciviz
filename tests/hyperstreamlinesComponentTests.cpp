@@ -165,6 +165,18 @@ int main()
         check(lines->traceCount() == traces && lines->buildCount() == builds + 1 && mesh && near(mesh->aabb().halfExtents().getY(), 0.2f, 1e-3f),
             "rebuilds the tubes from the lines already traced");
     }
+    check(write(*e, "hyperstreamlines.widthExponent", 0.5f), "a width exponent");
+    engine->update(frame);
+    {
+        const Mesh* mesh = drawnMesh(*e);
+        const auto h = mesh ? mesh->aabb().halfExtents() : Vector3(0.0f, 0.0f, 0.0f);
+        // The eigenvalue 2 still gets the radius, 0.2; the eigenvalue 1 its share's square root.
+        check(lines->traceCount() == traces && lines->buildCount() == builds + 2 && mesh && near(h.getY(), 0.2f, 1e-3f) &&
+                  near(h.getZ(), 0.2f * std::sqrt(0.5f), 1e-3f),
+            "rebuilds them too, their widths by the eigenvalues' square roots");
+        check(write(*e, "hyperstreamlines.widthExponent", 7.0f) && near(lines->widthExponent(), 1.0f, 1e-6f), "and is held to 1 at most");
+        engine->update(frame);
+    }
     const TypeDesc* described = registry.type("hyperstreamlines");
     PropertyValue minor;
     check(described->property("along") && parsePropertyValue(*described->property("along"), "minor", minor) &&

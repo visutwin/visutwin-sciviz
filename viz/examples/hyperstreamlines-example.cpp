@@ -29,7 +29,7 @@
 //   F  focus    R  reset camera    ESC  quit
 //   N  the next field                        A  follow the major / medium / minor eigenvector
 //   S  more / fewer seeds (12, 24, 48, 96)   -  =  thinner / thicker tubes
-//   C  cycle the transfer function
+//   C  cycle the transfer function            W  widths in proportion / by square roots / by fourth roots
 //
 
 #include <algorithm>
@@ -186,7 +186,7 @@ int main()
     camera.focusDistance = 4.0f;
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("Hyperstreamlines: N field, A eigenvector, S seeds, - = tube width, C transfer function");
+    spdlog::info("Hyperstreamlines: N field, A eigenvector, S seeds, - = tube width, W width scaling, C transfer function");
 
     const std::vector<std::string> presets = vis::presets::names();
     int reported = 0;
@@ -218,6 +218,12 @@ int main()
                 lines->setRadius(radius);
                 spdlog::info("Tube half-width: {:.3f} of the box", radius);
                 return true;
+            case SDLK_W: {
+                const float next = lines->widthExponent() > 0.75f ? 0.5f : lines->widthExponent() > 0.375f ? 0.25f : 1.0f;
+                lines->setWidthExponent(next);
+                spdlog::info("Tube widths go by the eigenvalues to the power {:.2f}", next);
+                return true;
+            }
             case SDLK_C: {
                 const int next = (lines->transferFunction() + 1) % static_cast<int>(presets.size());
                 lines->setTransferFunction(next);

@@ -264,6 +264,14 @@ namespace vis
         /// The half-width the largest cross eigenvalue of the set (in magnitude) is drawn with;
         /// the others in proportion.
         float radius = 0.05f;
+        /// How the others follow: a half-width is `radius` times (the eigenvalue's share of the
+        /// largest) to this power. 1 draws widths in proportion to the eigenvalues; less than 1
+        /// evens them out (0.5: the square root, so an eigenvalue a hundredth of the largest
+        /// still gets a tenth of the radius), for a field whose eigenvalues span a wide range
+        /// and would otherwise leave all but its largest tubes threads. An ellipse's
+        /// proportions are evened out with it: they then show which eigenvalue is larger, not by
+        /// how much.
+        float widthExponent = 1.0f;
         /// No half-width is drawn smaller than this fraction of `radius`: a tube whose cross
         /// eigenvalue passes through zero keeps a thread of itself.
         float minRadiusFraction = 0.02f;
@@ -297,6 +305,14 @@ namespace vis
         }
         const int segments = std::max(params.segments, 3);
         const float least = std::max(params.minRadiusFraction, 0.0f) * params.radius;
+        const float exponent = std::clamp(params.widthExponent, 0.01f, 1.0f);
+        auto halfWidth = [&](const float eigenvalue) {
+            if (!(largest > 0.0f)) {
+                return params.radius;
+            }
+            const float share = std::abs(eigenvalue) / largest;
+            return params.radius * (exponent == 1.0f ? share : std::pow(share, exponent));
+        };
         constexpr float tau = 6.28318530717958647692f;
         for (const auto& line : set.lines) {
             if (line.vertices.size() < 2) {
@@ -305,8 +321,8 @@ namespace vis
             const auto base = static_cast<uint32_t>(mesh.vertices.size());
             const float total = std::max(line.vertices.back().distance, 1.0e-30f);
             for (const auto& v : line.vertices) {
-                const float r0 = std::max(largest > 0.0f ? params.radius * std::abs(v.crossEigenvalues[0]) / largest : params.radius, least);
-                const float r1 = std::max(largest > 0.0f ? params.radius * std::abs(v.crossEigenvalues[1]) / largest : params.radius, least);
+                const float r0 = std::max(halfWidth(v.crossEigenvalues[0]), least);
+                const float r1 = std::max(halfWidth(v.crossEigenvalues[1]), least);
                 const float t = hi > lo ? std::clamp((v.eigenvalue - lo) / (hi - lo), 0.0f, 1.0f) : 0.5f;
                 const Vec4f color = params.transferFn.stopCount() > 0 ? params.transferFn.sample(t) : colormaps::viridis(t);
                 for (int k = 0; k <= segments; ++k) {

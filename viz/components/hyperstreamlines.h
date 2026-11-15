@@ -14,7 +14,8 @@
 // goes `steps` steps each way from its seed, each `stepSize` long (a fraction of the box's longest
 // side), and ends where it leaves the box or reaches a degenerate point, where the eigenvalue it
 // follows meets another. `radius` (the same fraction) is the half-width the largest cross
-// eigenvalue of all the lines is drawn with. Traced on the CPU, in parallel over the seeds, and
+// eigenvalue of all the lines is drawn with; the others are in proportion, or evened out by
+// `widthExponent` where they span too wide a range to show. Traced on the CPU, in parallel over the seeds, and
 // only when the field, the seeds or the tracing change. Registered as "hyperstreamlines".
 //
 #pragma once
@@ -80,6 +81,11 @@ namespace vis
         /// field's longest side.
         [[nodiscard]] float radius() const { return _radius; }
         void setRadius(float value) { _radius = std::clamp(value, 1.0e-5f, 1.0f); }
+        /// How the other half-widths follow the largest: in proportion to their eigenvalues at 1,
+        /// more evenly below it (0.5: by their square roots), down to 0.05. For a field whose
+        /// eigenvalues span a wide range, where all but the largest tubes would be threads.
+        [[nodiscard]] float widthExponent() const { return _widthExponent; }
+        void setWidthExponent(float value) { _widthExponent = std::clamp(value, 0.05f, 1.0f); }
         /// Round a tube's cross-section.
         [[nodiscard]] int segments() const { return _segments; }
         void setSegments(int value) { _segments = std::clamp(value, 3, 64); }
@@ -129,6 +135,7 @@ namespace vis
         int _steps = 300;
         float _stepSize = 0.005f;
         float _radius = 0.02f;
+        float _widthExponent = 1.0f;
         int _segments = 12;
         int _transferFunction = 0;
 
@@ -151,6 +158,7 @@ namespace vis
         struct BuildKey
         {
             float radius = 0.0f;
+            float widthExponent = 1.0f;
             int segments = 0;
             int transferFunction = 0;
             bool operator==(const BuildKey&) const = default;
