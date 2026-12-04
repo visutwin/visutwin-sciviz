@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The unit tests' one check and their exit code, in the shape of visutwin-canvas's
+// The unit tests' one check and their exit code, in the shape of visutwin-engine's
 // tests/support/check.h (which is not installed, so viz keeps its own).
 //
 // check() counts every call and prints "  ok   <what>" or "  FAIL <what>"; a suite whose

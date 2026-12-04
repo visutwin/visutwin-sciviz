@@ -1,5 +1,5 @@
 //
-// Bridge between vis::SliceMesh and the Canvas engine.
+// Bridge between vis::SliceMesh and the engine.
 //
 // Converts a cutting-plane SliceMesh (with per-vertex transfer-function
 // colors) into engine Mesh + Material ready for rendering.

@@ -60,18 +60,18 @@
 #include "scene/scene.h"
 #include "spdlog/spdlog.h"
 
-#ifndef VISUTWIN_CANVAS_ASSETS_DIR
-#define VISUTWIN_CANVAS_ASSETS_DIR ""
+#ifndef VISUTWIN_ENGINE_ASSETS_DIR
+#define VISUTWIN_ENGINE_ASSETS_DIR ""
 #endif
 
 namespace vis::example
 {
-    /// A file under visutwin-canvas's assets directory: `ENV["VISUTWIN_CANVAS_ASSETS"]` when set,
-    /// otherwise the directory the build found (a sibling visutwin-canvas checkout's `assets`).
+    /// A file under visutwin-engine's assets directory: `ENV["VISUTWIN_ENGINE_ASSETS"]` when set,
+    /// otherwise the directory the build found (a sibling visutwin-engine checkout's `assets`).
     inline std::string canvasAsset(const std::string& relative)
     {
-        const char* fromEnvironment = std::getenv("VISUTWIN_CANVAS_ASSETS");
-        const std::string root = fromEnvironment && *fromEnvironment ? fromEnvironment : VISUTWIN_CANVAS_ASSETS_DIR;
+        const char* fromEnvironment = std::getenv("VISUTWIN_ENGINE_ASSETS");
+        const std::string root = fromEnvironment && *fromEnvironment ? fromEnvironment : VISUTWIN_ENGINE_ASSETS_DIR;
         return root.empty() ? relative : root + "/" + relative;
     }
 
@@ -143,7 +143,7 @@ namespace vis::example
         {
             visutwin::canvas::Color ambient{0.3f, 0.3f, 0.35f, 1.0f};
             float exposure = 1.2f;
-            /// Under canvas's assets; empty for none.
+            /// Under the engine's assets; empty for none.
             std::string envAtlas = "cubemaps/helipad-env-atlas.png";
             int skyboxMip = 2;
             float skyboxIntensity = 0.3f;
@@ -289,7 +289,7 @@ namespace vis::example
                 AssetData{.type = TextureType::TEXTURETYPE_RGBP, .mipmaps = false});
             const auto resource = atlas->resource();
             if (!resource) {
-                spdlog::warn("No environment atlas at {} (set VISUTWIN_CANVAS_ASSETS to canvas's assets)", path);
+                spdlog::warn("No environment atlas at {} (set VISUTWIN_ENGINE_ASSETS to the engine's assets)", path);
                 return false;
             }
             s.setEnvAtlas(std::get<Texture*>(*resource));

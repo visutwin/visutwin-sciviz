@@ -1,5 +1,5 @@
 //
-// Bridge: vis::IsosurfaceMesh -> VisuTwin Canvas engine Mesh/MeshInstance/Entity.
+// Bridge: vis::IsosurfaceMesh -> VisuTwin Engine Mesh/MeshInstance/Entity.
 //
 // Packs IsosurfaceVertex data into the engine's standard interleaved vertex layout
 // and creates GPU buffers, mesh, material, and MeshInstance ready for the forward renderer.

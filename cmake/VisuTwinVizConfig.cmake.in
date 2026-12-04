@@ -2,10 +2,10 @@
 # Copyright 2025-2026 Arnis Lektauers
 @PACKAGE_INIT@
 
-# The overlay (visutwin::viz-overlay) links the canvas engine, ImGui and ImPlot; the C library
-# (visutwin::viz-c), when installed, links canvas's C library.
+# The overlay (visutwin::viz-overlay) links the engine, ImGui and ImPlot; the C library
+# (visutwin::viz-c), when installed, links the engine's C library.
 include(CMakeFindDependencyMacro)
-find_dependency(VisuTwinCanvas CONFIG)
+find_dependency(VisuTwinEngine CONFIG)
 find_dependency(nlohmann_json CONFIG)
 find_dependency(imgui CONFIG)
 find_dependency(implot CONFIG)

@@ -1,7 +1,7 @@
 //
 // GPU-side transfer function lookup texture (1D RGBA, 256 or 1024 entries).
 //
-// Converts a TransferFunction1D into a canvas engine Texture that shaders
+// Converts a TransferFunction1D into an engine Texture that shaders
 // can sample with a normalized scalar to obtain an RGBA color.
 //
 // Usage:

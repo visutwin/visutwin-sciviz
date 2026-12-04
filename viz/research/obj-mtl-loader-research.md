@@ -1,7 +1,7 @@
-# OBJ + MTL File Format Loading: Implementation Guide for VisuTwin Canvas
+# OBJ + MTL File Format Loading: Implementation Guide for VisuTwin Engine
 
 **Date**: 2026-02-21
-**Context**: Robot visualization loader for VisuTwin Canvas engine (C++23, Metal backend)
+**Context**: Robot visualization loader for VisuTwin Engine (C++23, Metal backend)
 **Library**: tinyobjloader 2.0.0rc13 (already in vcpkg.json, linked in canvas/CMakeLists.txt)
 
 ---
@@ -13,7 +13,7 @@
 3. [tinyobjloader v2 API Analysis](#3-tinyobjloader-v2-api-analysis)
 4. [Robot Visualization Concerns](#4-robot-visualization-concerns)
 5. [Phong-to-PBR Material Mapping](#5-phong-to-pbr-material-mapping)
-6. [Implementation Design for VisuTwin Canvas](#6-implementation-design-for-visutwin-canvas)
+6. [Implementation Design for VisuTwin Engine](#6-implementation-design-for-visutwin-engine)
 7. [Normal Generation from Geometry](#7-normal-generation-from-geometry)
 8. [Tangent Generation](#8-tangent-generation)
 9. [Performance Considerations](#9-performance-considerations)
@@ -523,7 +523,7 @@ struct MaterialUniforms {
 
 ---
 
-## 6. Implementation Design for VisuTwin Canvas
+## 6. Implementation Design for VisuTwin Engine
 
 ### 6.1 Architecture Overview
 

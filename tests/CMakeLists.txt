@@ -5,8 +5,8 @@
 #
 # One test executable, registered as one ctest test. Most cover viz's CPU side (types,
 # algorithms, generators, the in-situ wire format), which needs nothing but the standard
-# library: headers, and the small compiled core (visutwin-viz-core); no canvas, no GPU, no window. ENGINE links the viz library and
-# canvas, for a test of viz's components on an engine (canvas's null graphics device, so
+# library: headers, and the small compiled core (visutwin-viz-core); no engine, no GPU, no window. ENGINE links the viz library and
+# the engine, for a test of viz's components on an engine (the engine's null graphics device, so
 # still no GPU or window).
 # The parallel algorithms (viz/algorithms/parallel.h) use std::thread.
 find_package(Threads REQUIRED)
@@ -82,7 +82,7 @@ visutwin_viz_add_unit_test(visutwin-viz-hyperstreamlines-component-tests hyperst
 visutwin_viz_add_unit_test(visutwin-viz-field-components-tests field-components
     fieldComponentsTests.cpp ENGINE LABELS engine)
 
-# The C API, from C99 on the null backend, with canvas's C API beside it.
+# The C API, from C99 on the null backend, with the engine's C API beside it.
 if(TARGET visutwin-viz-c)
     add_executable(visutwin-viz-capi-tests vizCapiTests.c)
     set_target_properties(visutwin-viz-capi-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -101,9 +101,9 @@ if(APPLE)
         add_executable(visutwin-viz-capi-gpu-tests vizCapiGpuTests.c)
         set_target_properties(visutwin-viz-capi-gpu-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         target_link_libraries(visutwin-viz-capi-gpu-tests PRIVATE visutwin-viz-c)
-        # The colour legend's text needs a font file, which neither library installs: canvas's
-        # Roboto, when a canvas checkout sits beside this one. Without it the labels go untested.
-        set(_vizTestFont "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-canvas/assets/fonts/roboto-regular.json")
+        # The colour legend's text needs a font file, which neither library installs: the engine's
+        # Roboto, when a engine checkout sits beside this one. Without it the labels go untested.
+        set(_vizTestFont "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-engine/assets/fonts/roboto-regular.json")
         if(EXISTS "${_vizTestFont}")
             get_filename_component(_vizTestFont "${_vizTestFont}" ABSOLUTE)
             target_compile_definitions(visutwin-viz-capi-gpu-tests PRIVATE VTV_TEST_FONT="${_vizTestFont}")

@@ -4,7 +4,7 @@
 
 **Date**: 2026-02-23
 **Context**: Real-time endoscope video + overlaid 3D simulation data on macOS with Apple Silicon (M1/M2/M3)
-**Engine**: visutwin-canvas, C++ with metal-cpp
+**Engine**: visutwin-engine, C++ with metal-cpp
 **Resolution target**: Up to 4K (3840x2160) at 30-60 fps
 
 ---
@@ -151,7 +151,7 @@ commandBuffer->addCompletedHandler(^(MTL::CommandBuffer*) {
 commandBuffer->commit();
 ```
 
-**Existing engine implementation**: The visutwin-canvas engine already implements this pattern in `MetalUniformRingBuffer` (see `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/engine/platform/graphics/metal/metalUniformRingBuffer.h`), which uses `dispatch_semaphore_create(3)` with `beginFrame()`/`endFrame()` lifecycle. The texture streaming system should follow the same pattern for consistency.
+**Existing engine implementation**: The visutwin-engine already implements this pattern in `MetalUniformRingBuffer` (see `/Users/arnis/dev/visutwin/visutwin-engine/canvas/engine/platform/graphics/metal/metalUniformRingBuffer.h`), which uses `dispatch_semaphore_create(3)` with `beginFrame()`/`endFrame()` lifecycle. The texture streaming system should follow the same pattern for consistency.
 
 ---
 
@@ -377,7 +377,7 @@ Render Pass:
 
 ### 4.1 dispatch_semaphore_t: In-Flight Frame Tracking
 
-This is the standard Apple pattern and is already implemented in visutwin-canvas via `MetalUniformRingBuffer`.
+This is the standard Apple pattern and is already implemented in visutwin-engine via `MetalUniformRingBuffer`.
 
 ```cpp
 // Initialization
@@ -654,7 +654,7 @@ For **pre-recorded surgical video playback** or **loading CT/MRI volumes**, Meta
 
 ---
 
-## 7. Integration Plan for visutwin-canvas
+## 7. Integration Plan for visutwin-engine
 
 ### 7.1 Current State Assessment
 
@@ -866,9 +866,9 @@ Zero-copy via CVMetalTexture/IOSurface is essentially free (pointer aliasing).
 31. [Triple Buffering in Rendering APIs](https://www.4rknova.com/blog/2025/09/12/triple-buffering)
 
 ### Engine Files Referenced
-32. `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/engine/platform/graphics/metal/metalUniformRingBuffer.h` -- existing triple-buffered ring buffer
-33. `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/engine/platform/graphics/metal/metalGraphicsDevice.h` -- device with ring buffer integration
-34. `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/engine/platform/graphics/metal/metalGraphicsDevice.cpp` -- onFrameStart/onFrameEnd lifecycle
-35. `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/engine/platform/graphics/metal/metalTexture.cpp` -- current texture upload (replaceRegion)
-36. `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/lib/metal-cpp/Metal/MTLEvent.hpp` -- SharedEvent/SharedEventListener API
-37. `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/lib/metal-cpp/Metal/MTLIOCommandBuffer.hpp` -- Metal 3 fast resource loading API
+32. `/Users/arnis/dev/visutwin/visutwin-engine/canvas/engine/platform/graphics/metal/metalUniformRingBuffer.h` -- existing triple-buffered ring buffer
+33. `/Users/arnis/dev/visutwin/visutwin-engine/canvas/engine/platform/graphics/metal/metalGraphicsDevice.h` -- device with ring buffer integration
+34. `/Users/arnis/dev/visutwin/visutwin-engine/canvas/engine/platform/graphics/metal/metalGraphicsDevice.cpp` -- onFrameStart/onFrameEnd lifecycle
+35. `/Users/arnis/dev/visutwin/visutwin-engine/canvas/engine/platform/graphics/metal/metalTexture.cpp` -- current texture upload (replaceRegion)
+36. `/Users/arnis/dev/visutwin/visutwin-engine/canvas/lib/metal-cpp/Metal/MTLEvent.hpp` -- SharedEvent/SharedEventListener API
+37. `/Users/arnis/dev/visutwin/visutwin-engine/canvas/lib/metal-cpp/Metal/MTLIOCommandBuffer.hpp` -- Metal 3 fast resource loading API

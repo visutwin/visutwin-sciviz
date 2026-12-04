@@ -9,9 +9,9 @@
 // transfer function to a colour and an opacity, composited front to back.
 //
 // It is a script on the entity's script component, drawing through the entity's render component
-// (added when the entity has none) with a full-screen quad and a Slang raymarch shader, as canvas's
+// (added when the entity has none) with a full-screen quad and a Slang raymarch shader, as the engine's
 // volume-texture example does. Rays stop at the scene's depth, so what is drawn in front of the
-// volume (an isosurface in it, say) hides what is behind. Registered with canvas's property table
+// volume (an isosurface in it, say) hides what is behind. Registered with the engine's property table
 // as "volumeRender" (vis::registerVizTypes).
 //
 //   value -> s = (value - windowMin) / (windowMax - windowMin), clamped to [0, 1]

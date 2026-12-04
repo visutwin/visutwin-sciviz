@@ -1,7 +1,7 @@
 # STL File Loader — Implementation Research
 
 **Date:** 2026-02-21
-**Purpose:** STL (Stereolithography) file loading for robot visualization in VisuTwin Canvas
+**Purpose:** STL (Stereolithography) file loading for robot visualization in VisuTwin Engine
 **Status:** Research complete, ready for implementation
 
 ---
@@ -150,7 +150,7 @@ At 50 bytes/triangle, a 100K-triangle part = ~5 MB — trivially fast to load.
 
 - CAD tools (SolidWorks, CATIA): typically Z-up, millimeters.
 - ROS/URDF: Z-up, meters (REP 103).
-- PlayCanvas/VisuTwin Canvas: Y-up, meters.
+- PlayCanvas/VisuTwin Engine: Y-up, meters.
 - The `flipYZ` config flag handles Z-up → Y-up conversion.
 
 ---

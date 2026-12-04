@@ -2,7 +2,7 @@
 
 ## Research Summary
 
-This document synthesizes the algorithmic foundations, data structures, seeding strategies, GPU acceleration approaches, and implementation considerations for computing **pathlines** (particle trajectories in unsteady flow fields). The research is grounded in the existing VisuTwin Canvas viz pipeline, which already implements steady-state streamline tracing via RK4 in `integralLineTracer3d.h`.
+This document synthesizes the algorithmic foundations, data structures, seeding strategies, GPU acceleration approaches, and implementation considerations for computing **pathlines** (particle trajectories in unsteady flow fields). The research is grounded in the existing VisuTwin Engine viz pipeline, which already implements steady-state streamline tracing via RK4 in `integralLineTracer3d.h`.
 
 **Key finding**: The transition from streamlines to pathlines is algorithmically straightforward -- the core change is that the velocity sampler gains a time parameter: `v(x)` becomes `v(x, t)`. However, the *data management* challenge is substantial: a single Isabel timestep at full resolution (500x500x100 x 3 floats) consumes ~286 MB, and all 48 timesteps would require ~13.7 GB. This makes temporal interpolation strategy, caching, and memory management the dominant engineering concerns.
 
@@ -1059,9 +1059,9 @@ VisIt implements particle advection through its `avtStreamlineFilter` and `avtPI
 
 3. **Out-of-core temporal management**: Yuan et al. (2015) described an "advection-based sparse data management" scheme that partitions the 4D (space + time) field into blocklets and fetches them on demand using a parallel key-value store. High-order access dependencies (which blocklets are likely to be needed next) are pre-computed and stored with each blocklet. [CONFIRMED from IEEE TVCG paper]
 
-### 7.4 Lessons for VisuTwin Canvas Implementation
+### 7.4 Lessons for VisuTwin Engine Implementation
 
-| VTK/ParaView/VisIt Pattern | VisuTwin Canvas Equivalent |
+| VTK/ParaView/VisIt Pattern | VisuTwin Engine Equivalent |
 |---|---|
 | `vtkTemporalInterpolatedVelocityField` (dual-field temporal interpolation) | `CachedTimeVaryingField3D::sample()` (dual VectorField3D trilinear + lerp) |
 | `vtkRungeKutta45` (adaptive DOPRI) | `advectDormandPrince()` function (Section 2.2) |
@@ -1384,7 +1384,7 @@ The Isabel dataset uses `1.0e35f` as a missing-data sentinel. The existing `load
 
 ---
 
-## 11. Implementation Plan for VisuTwin Canvas
+## 11. Implementation Plan for VisuTwin Engine
 
 ### 11.1 Phase 1: Core Pathline Tracer (CPU, Fixed-Step RK4)
 

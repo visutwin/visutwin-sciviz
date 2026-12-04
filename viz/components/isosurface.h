@@ -6,9 +6,9 @@
 // The isosurface of a scalar volume, as a component of an entity: give it a Volume3D and an
 // isovalue, and the entity draws the surface where the volume crosses that value.
 //
-// It is a script on the entity's script component (as canvas's cameraControls is), and it
+// It is a script on the entity's script component (as the engine's cameraControls is), and it
 // draws through the entity's render component, which it fills with the surface's mesh and
-// adds when the entity has none. Registered with canvas's property table under the type name
+// adds when the entity has none. Registered with the engine's property table under the type name
 // "isosurface" (vis::registerVizTypes), so its properties are reached like any engine
 // component's: "isosurface.isovalue" from C++ by name, from the C API, from Julia, in an
 // inspector.

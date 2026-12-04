@@ -1,5 +1,5 @@
 //
-// Bridge: vis::GlyphMesh / GlyphLineMesh → VisuTwin Canvas engine Mesh.
+// Bridge: vis::GlyphMesh / GlyphLineMesh → VisuTwin Engine Mesh.
 //
 // Converts batched glyph geometry into engine-compatible GPU resources.
 //

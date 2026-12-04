@@ -1,5 +1,5 @@
 //
-// Bridge: vis::ParticleSystem3D → VisuTwin Canvas engine Mesh for rendering.
+// Bridge: vis::ParticleSystem3D → VisuTwin Engine Mesh for rendering.
 //
 // Two rendering modes:
 //

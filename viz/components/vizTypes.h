@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// viz's component types, made known to visutwin-canvas through its property table
+// viz's component types, made known to visutwin-engine through its property table
 // (framework/properties/propertyTable.h); each one's script is registered with an engine's
 // script registry the first time an entity of that engine is given the component. After the call, an
 // entity is given one by name like any engine component ("isosurface", through the table's

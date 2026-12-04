@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
-// The slice, glyphs and unstructuredGrid components on a real engine with canvas's null graphics
+// The slice, glyphs and unstructuredGrid components on a real engine with the engine's null graphics
 // device, reached by name through the property table as the C API and Julia reach them. Each is
 // given a field whose picture is known, so what it drew can be checked from the drawn mesh's box
 // and from what it reports: a slice is cut to the volume's box, glyphs are as many as the stride

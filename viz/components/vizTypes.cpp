@@ -53,7 +53,7 @@ namespace vis
             if (scriptOf<S>(entity)) {
                 return true;
             }
-            // The script's factory goes into this engine's own registry, not canvas's
+            // The script's factory goes into this engine's own registry, not the engine's
             // process-wide ScriptFactories: that one is a static in an inline function, so an
             // extension library that hides its inline symbols (as a C library over the shared
             // engine does) would fill a copy the engine never reads.
@@ -692,7 +692,7 @@ namespace vis
                     .describe("In place of the source's quantity; empty for the source's own.")
                 .property("fontFile", [](const L& s) { return std::string(s.fontFile()); },
                     [](L& s, const std::string& value) { s.setFontFile(value); })
-                    .describe("The font the text is drawn with: a file in canvas's JSON font format. Empty for no text.")
+                    .describe("The font the text is drawn with: a file in the engine's JSON font format. Empty for no text.")
                 .property("fontSize", &L::fontSize, &L::setFontSize)
                     .range(4.0f, 64.0f, 1.0f)
                 .property("tickCount", &L::tickCount, &L::setTickCount)
@@ -778,7 +778,7 @@ namespace vis
                     [](A& s, const std::string& value) { s.setTitle(2, value); })
                 .property("fontFile", [](const A& s) { return std::string(s.fontFile()); },
                     [](A& s, const std::string& value) { s.setFontFile(value); })
-                    .describe("The font the text is drawn with: a file in canvas's JSON font format. Empty for no text.")
+                    .describe("The font the text is drawn with: a file in the engine's JSON font format. Empty for no text.")
                 .property("fontSize", &A::fontSize, &A::setFontSize)
                     .range(4.0f, 64.0f, 1.0f)
                 .property("tickCount", &A::tickCount, &A::setTickCount)

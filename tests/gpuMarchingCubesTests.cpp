@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The Metal marching cubes (canvas's MetalMarchingCubesPass, behind GpuMarchingCubes) on this
+// The Metal marching cubes (the engine's MetalMarchingCubesPass, behind GpuMarchingCubes) on this
 // machine's GPU, in a hidden window: it must extract the surface the CPU extractors do, facing
 // the same way. Its output buffer is shared memory, so the vertices are read back as written.
 //

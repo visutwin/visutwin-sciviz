@@ -2,7 +2,7 @@
 
 ## Research Summary
 
-This document synthesizes research on three interconnected subsystems for temporal navigation in the VisuTwin Canvas scientific visualization pipeline: (1) a timestep cache for efficient scrubbing through time-varying data, (2) keyframe interpolation between discrete timesteps for smooth playback, and (3) temporal statistics computed over sliding time windows. Each section provides algorithmic foundations, concrete C++ class designs tailored to the existing `viz/` architecture, GPU acceleration strategies for the Metal backend, and integration points with the existing `DataflowNode`, `EvalContext`, `Volume3D`, `VectorField3D`, and `IsabelDataLoader` infrastructure.
+This document synthesizes research on three interconnected subsystems for temporal navigation in the VisuTwin Engine scientific visualization pipeline: (1) a timestep cache for efficient scrubbing through time-varying data, (2) keyframe interpolation between discrete timesteps for smooth playback, and (3) temporal statistics computed over sliding time windows. Each section provides algorithmic foundations, concrete C++ class designs tailored to the existing `viz/` architecture, GPU acceleration strategies for the Metal backend, and integration points with the existing `DataflowNode`, `EvalContext`, `Volume3D`, `VectorField3D`, and `IsabelDataLoader` infrastructure.
 
 **Concrete scale of the problem**: The Hurricane Isabel dataset has 48 timesteps. Each scalar volume (500x500x100 float32) is ~95.4 MB. Each 3-component vector field (U+V+W) is ~286 MB. All 48 scalar timesteps total ~4.6 GB; all 48 vector timesteps total ~13.7 GB. At 4x subsample (125x125x25), a scalar timestep drops to ~1.5 MB and all 48 fit in ~72 MB -- trivially cacheable.
 
@@ -590,7 +590,7 @@ For Catmull-Rom temporal interpolation of vector fields: 4 trilinear samples per
 | **GPU compute shader** | Metal compute kernel blends two 3D textures into a third | Massively parallel; ~10x faster than CPU for large volumes | Needs both timesteps as Metal textures; 2048^3 max per texture |
 | **GPU fragment shader** | Sample both 3D textures in the rendering shader, blend in-place | Zero intermediate buffer; works for direct volume rendering | Only works for DVR (not marching cubes); two texture bindings |
 
-**Recommendation for VisuTwin Canvas**: Start with **CPU full volume** interpolation. It is the simplest approach, integrates seamlessly with the existing `MarchingCubes::extract()` pipeline, and on Apple Silicon the unified memory makes the "extra copy" nearly free (no PCI-e transfer). The CPU path for 500x500x100 = 25M voxels of linear interpolation takes ~10 ms on M1 Pro (measured: `std::transform` with SIMD auto-vectorization). This is fast enough for 30+ FPS.
+**Recommendation for VisuTwin Engine**: Start with **CPU full volume** interpolation. It is the simplest approach, integrates seamlessly with the existing `MarchingCubes::extract()` pipeline, and on Apple Silicon the unified memory makes the "extra copy" nearly free (no PCI-e transfer). The CPU path for 500x500x100 = 25M voxels of linear interpolation takes ~10 ms on M1 Pro (measured: `std::transform` with SIMD auto-vectorization). This is fast enough for 30+ FPS.
 
 For GPU acceleration later, the Metal compute shader path is the right choice for volumes that need to be interpolated every frame (e.g., during smooth playback at 60 FPS):
 

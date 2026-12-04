@@ -1,7 +1,7 @@
 # FTLE and Lagrangian Coherent Structure Detection: Research Synthesis
 
 **Date**: 2026-02-21 (updated from 2026-02-20)
-**Author**: Research synthesis for VisuTwin Canvas viz subproject
+**Author**: Research synthesis for VisuTwin Engine viz subproject
 **Context**: C++ scientific visualization engine with existing RK4 particle tracing, marching cubes, Metal GPU backend, and dataflow node-graph architecture.
 **Update**: Added Section 6.6 (time-varying FTLE with temporal interpolation), Section 5.4 (Stelter 2025 particle-based ridge extraction), refined flow map composition details (Section 4.4), expanded eigenvalue robustness (Section 2.3), added Shadden lab practical guidelines (Section 6), added integration with temporal navigation infrastructure (Section 9.6).
 
@@ -646,9 +646,9 @@ A recent method by Stelter, Roessl, and Theisel (Computer Graphics Forum, 2025) 
 
 **Reference implementation**: https://github.com/Daniel-Stelter/FTLE-Ridge-Extraction
 
-**Relevance to VisuTwin Canvas**: This method is most valuable for high-quality offline LCS extraction when Phase 2 (height ridge extraction) is needed. For interactive exploration, the isosurface approach (Phase 1) remains more practical because it reuses existing MarchingCubes infrastructure directly.
+**Relevance to VisuTwin Engine**: This method is most valuable for high-quality offline LCS extraction when Phase 2 (height ridge extraction) is needed. For interactive exploration, the isosurface approach (Phase 1) remains more practical because it reuses existing MarchingCubes infrastructure directly.
 
-### 5.5 Recommended Approach for VisuTwin Canvas
+### 5.5 Recommended Approach for VisuTwin Engine
 
 **Phase 1**: Isosurface extraction (marching cubes) on the FTLE scalar field with adjustable threshold. Integrates directly with existing `MarchingCubes` algorithm and `isosurfaceMeshBridge`. Threshold exposed as dataflow node parameter.
 
@@ -696,7 +696,7 @@ Recommended approach (combining two strategies):
 - **Zero-velocity regions**: Produce identity C (lambda_max = 1, FTLE = 0). Numerically stable.
 - **Symmetric eigenvalue solver**: Trigonometric method is stable and branch-free. Use atan2-based formulation for better numerical conditioning per Harari (2023).
 - **Linearization breakdown** (Shadden lab tutorial): The FTLE computation assumes that the deformation gradient accurately represents the local mapping via linearization. This assumption breaks down as |T| increases with finite grid spacing. The remedy is to use finer grids or shorter T. If FTLE ridges appear blurred or broken, the grid is too coarse for the chosen T.
-- **RK4 vs RK45**: For steady or slowly-varying fields, fixed-step RK4 is sufficient. For highly unsteady fields with sharp velocity gradients, adaptive RK45 (Runge-Kutta-Fehlberg) with error control is recommended. The Shadden lab tutorial uses RK45 with third-order spatial interpolation. In the VisuTwin Canvas context, `IntegralLineTracer3D::advectRk4()` provides RK4; an RK45 variant would add ~50% more function evaluations per step but allows larger average step sizes.
+- **RK4 vs RK45**: For steady or slowly-varying fields, fixed-step RK4 is sufficient. For highly unsteady fields with sharp velocity gradients, adaptive RK45 (Runge-Kutta-Fehlberg) with error control is recommended. The Shadden lab tutorial uses RK45 with third-order spatial interpolation. In the VisuTwin Engine context, `IntegralLineTracer3D::advectRk4()` provides RK4; an RK45 variant would add ~50% more function evaluations per step but allows larger average step sizes.
 - **Spatial interpolation order**: Third-order (cubic) spatial interpolation is recommended for discrete velocity data (Shadden et al., 2005). The existing `VectorField3D::sampleTrilinear()` provides second-order (trilinear). For improved accuracy, tricubic (Catmull-Rom) interpolation could be added. For GPU, hardware trilinear filtering is effectively free; tricubic would require 64 texture lookups (8 trilinear evaluations) per sample.
 
 ### 6.6 Time-Varying FTLE and Temporal Interpolation
@@ -906,7 +906,7 @@ auto sampleVAtTime = [&](const Vec3f& p, float tSample) -> Vec3f {
 
 ---
 
-## 9. Integration with VisuTwin Canvas Architecture
+## 9. Integration with VisuTwin Engine Architecture
 
 ### 9.1 Dataflow Node Design
 
@@ -933,7 +933,7 @@ Output connects to existing infrastructure:
 
 Reuse existing infrastructure:
 1. `VectorField3D::sampleTrilinear()` for velocity interpolation
-2. Adapt `IntegralLineTracer3D::advectRk4()` for single-particle advection (existing code at `/Users/arnis/dev/visutwin/visutwin-canvas/viz/algorithms/integralLineTracer3d.h`)
+2. Adapt `IntegralLineTracer3D::advectRk4()` for single-particle advection (existing code at `/Users/arnis/dev/visutwin/visutwin-engine/viz/algorithms/integralLineTracer3d.h`)
 3. Gradient and eigenvalue as pure functions
 4. Parallelize with `std::execution::par_unseq` or OpenMP `collapse(3)`
 
@@ -944,11 +944,11 @@ Reuse existing infrastructure:
 3. Dispatch FTLE kernel with same grid
 4. Read back FTLE buffer or feed to marching cubes compute pipeline
 
-Requires fleshing out `MetalComputePipeline` (currently skeleton at `/Users/arnis/dev/visutwin/visutwin-canvas/canvas/engine/platform/graphics/metal/`).
+Requires fleshing out `MetalComputePipeline` (currently skeleton at `/Users/arnis/dev/visutwin/visutwin-engine/canvas/engine/platform/graphics/metal/`).
 
 ### 9.4 Isabel Hurricane Application
 
-The project already has `loadIsabelWind()` in `/Users/arnis/dev/visutwin/visutwin-canvas/viz/loaders/isabelDataLoader.h` that loads U, V, W components into `VectorField3D` at configurable subsample rates.
+The project already has `loadIsabelWind()` in `/Users/arnis/dev/visutwin/visutwin-engine/viz/loaders/isabelDataLoader.h` that loads U, V, W components into `VectorField3D` at configurable subsample rates.
 
 **Data availability**: Isabel dataset includes U (east-west), V (north-south), W (vertical) velocity at 500x500x100 for 48 hourly timesteps. [CONFIRMED in isabelDataLoader.h]
 

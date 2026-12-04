@@ -4,17 +4,17 @@
  *
  * Created by Arnis Lektauers on 10.11.2026
  *
- * The VisuTwin Viz C API: scientific visualization over the VisuTwin Canvas C API
+ * The VisuTwin Viz C API: scientific visualization over the VisuTwin Engine C API
  * (<visutwin/visutwin.h>), for C and any language that calls C. C99, no C++ across the boundary.
  *
  * It extends that API and follows its conventions: every function returns a vt_status, and a
- * failure is described by the canvas library's vt_last_error; structs begin with their `size`;
+ * failure is described by the engine library's vt_last_error; structs begin with their `size`;
  * arrays handed in are copied during the call; an engine is driven from the thread that created
  * it.
  *
- * Both libraries run over the same SHARED canvas engine, so they share one property table: once
+ * Both libraries run over the same SHARED engine, so they share one property table: once
  * vtv_register_types has run, viz's component types are added, listed, described and edited with
- * the canvas calls, by name, like the engine's own:
+ * the engine calls, by name, like the engine's own:
  *
  *     vtv_register_types();
  *     vt_component_add(engine, entity, "isosurface");
@@ -208,7 +208,7 @@ VTV_API vt_status vtv_entity_set_seeds(vt_engine* engine, vt_entity entity, cons
  *  VT_ERROR_NOT_FOUND when the engine has no such volume or field. */
 VTV_API vt_status vtv_data_set_quantity(vt_engine* engine, uint64_t data, const char* quantity, const char* unit);
 
-/** What a volume or a vector field measures, written into the caller's buffer as the canvas
+/** What a volume or a vector field measures, written into the caller's buffer as the engine
  *  library writes a string: *length is its length (without the terminator), a NULL buffer only
  *  reports it, and VT_ERROR_BUFFER_TOO_SMALL says it was cut short. "" when it has none. */
 VTV_API vt_status vtv_data_get_quantity(vt_engine* engine, uint64_t data, char* buffer, size_t capacity,
@@ -241,7 +241,7 @@ VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entit
  *     vt_set_string(engine, legend, fontFile, "fonts/roboto-regular.json");
  *
  * Its title is the quantity and unit of what the source shows (vtv_data_set_quantity). The font
- * file is in the canvas library's JSON font format; neither library installs one, and without it
+ * file is in the engine library's JSON font format; neither library installs one, and without it
  * the legend is its bar and ticks alone. */
 
 /* ---- Axes on a box of data (0.7) ------------------------------------------------------------- */

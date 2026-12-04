@@ -1,7 +1,7 @@
 # GPU Compute Marching Cubes -- Research Report
 
 **Date**: 2026-02-23
-**Context**: VisuTwin Canvas -- Metal compute pipeline for real-time isosurface extraction
+**Context**: VisuTwin Engine -- Metal compute pipeline for real-time isosurface extraction
 **Current bottleneck**: CPU Marching Cubes at 30--70 ms for 500x500x100 volumes (~4.3M triangles across 5 layers)
 **Target**: Sub-5 ms single-isovalue extraction for real-time surgical instrument tracking
 

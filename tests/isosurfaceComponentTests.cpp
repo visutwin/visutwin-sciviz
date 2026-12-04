@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The isosurface component on a real engine with canvas's null graphics device (no window,
+// The isosurface component on a real engine with the engine's null graphics device (no window,
 // no GPU), reached only by name through the engine's property table, as the C API and the
 // Julia package reach it.
 //

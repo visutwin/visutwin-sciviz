@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "visutwin-viz",
   "version-string": "0.1.0",
-  "description": "Scientific visualization pipeline for VisuTwin, built on visutwin-canvas",
+  "description": "Scientific visualization pipeline for VisuTwin, built on visutwin-engine",
   "license": "Apache-2.0",
   "builtin-baseline": "9a5dfef5d1a0438a7d24856a85bd60f309d355e9",
   "dependencies": [
@@ -10,7 +10,7 @@
       "name": "spdlog",
       "version>=": "1.17.0",
       "default-features": false,
-      "features": [ "tz-offset" ]
+      "features": [ "fmt", "tz-offset" ]
     },
     { "name": "sdl3",           "version>=": "3.4.0" },
     { "name": "stb" },

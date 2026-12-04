@@ -457,7 +457,7 @@ This is the most common and most effective pattern. The application renders 3D c
 - Polyscope (uses ImGui for its entire UI)
 - libigl viewer (ImGui for controls)
 - Many game engines (ImGui as debug/editor overlay)
-- VisuTwin Canvas (ImGui for controls alongside Metal rendering)
+- VisuTwin Engine (ImGui for controls alongside Metal rendering)
 
 **Pattern 2: ImPlot for time-series dashboards alongside 3D views.**
 For digital twins with real-time sensor data, ImPlot excels at displaying streaming telemetry, status indicators, and historical trends. Combined with a 3D rendering viewport, this creates a complete monitoring interface.

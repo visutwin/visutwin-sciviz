@@ -8,7 +8,7 @@
 // Seeding, drawing and colouring are TracedLines'.
 //
 // A script on the entity's script component, drawing through its render component (added when
-// the entity has none), like the isosurface. Registered with canvas's property table as
+// the entity has none), like the isosurface. Registered with the engine's property table as
 // "streamlines" (vis::registerVizTypes).
 //
 // Lines are traced with RK4 steps of even length (`stepSize`, a fraction of the box's longest

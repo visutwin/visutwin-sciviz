@@ -1,5 +1,5 @@
 //
-// Bridge: vis::TerrainMesh → VisuTwin Canvas engine Mesh.
+// Bridge: vis::TerrainMesh → VisuTwin Engine Mesh.
 //
 // Converts terrain mesh geometry with per-vertex elevation coloring into
 // engine-compatible GPU resources.  Uses the 18-float vertex layout with

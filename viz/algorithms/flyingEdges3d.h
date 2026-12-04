@@ -39,7 +39,7 @@
 //
 // The IsosurfaceMesh output format is identical to marchingCubes.h
 // (same vertex layout, same index layout, same world coordinates),
-// so existing consumers — the canvas mesh bridge, tube generators,
+// so existing consumers — the engine mesh bridge, tube generators,
 // glyph builders — need no downstream changes.
 //
 

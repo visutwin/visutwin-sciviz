@@ -1,7 +1,7 @@
-# Assimp (Open Asset Import Library) Integration Research for VisuTwin Canvas
+# Assimp (Open Asset Import Library) Integration Research for VisuTwin Engine
 
 **Date**: 2026-03-04
-**Context**: Multi-format 3D model loading for VisuTwin Canvas engine (C++23, Metal backend)
+**Context**: Multi-format 3D model loading for VisuTwin Engine (C++23, Metal backend)
 **Current loaders**: GlbParser (glTF 2.0/GLB), tinyobjloader (OBJ/MTL -- researched but not yet integrated via Assimp)
 **Assimp version in vcpkg**: 6.0.4 (latest as of March 2026)
 
@@ -18,7 +18,7 @@
 7. [Material Conversion to PBR](#7-material-conversion-to-pbr)
 8. [Performance Considerations](#8-performance-considerations)
 9. [Common Pitfalls](#9-common-pitfalls)
-10. [Integration Architecture for VisuTwin Canvas](#10-integration-architecture-for-visutwin-canvas)
+10. [Integration Architecture for VisuTwin Engine](#10-integration-architecture-for-visutwin-engine)
 11. [References](#11-references)
 
 ---
@@ -27,7 +27,7 @@
 
 ### 1.1 Adding Assimp to the Manifest
 
-Add to `/Users/arnis/dev/visutwin/visutwin-canvas/vcpkg.json`:
+Add to `/Users/arnis/dev/visutwin/visutwin-engine/vcpkg.json`:
 
 ```json
 { "name": "assimp" }
@@ -41,7 +41,7 @@ The current vcpkg port (6.0.4) has **no optional features** -- all importers and
 
 ```cmake
 find_package(assimp CONFIG REQUIRED)
-target_link_libraries(visutwin-canvas PRIVATE assimp::assimp)
+target_link_libraries(visutwin-engine PRIVATE assimp::assimp)
 ```
 
 ### 1.3 Known vcpkg Quirks
@@ -399,7 +399,7 @@ STL files contain **only** geometry data: vertex positions and (optionally) face
 - No material definitions
 - No color data (except in some non-standard binary STL variants with per-face color in the 2-byte attribute field)
 
-**Handling strategy for VisuTwin Canvas**:
+**Handling strategy for VisuTwin Engine**:
 
 ```cpp
 // After loading an STL file:
@@ -453,7 +453,7 @@ Key relationships:
 - `aiNode::mTransformation` is the **local** transform (relative to parent)
 - Global transform = parent's global transform * node's local transform
 
-### 6.2 Recursive Traversal Pattern for VisuTwin Canvas
+### 6.2 Recursive Traversal Pattern for VisuTwin Engine
 
 The traversal should produce `GlbNodePayload` and `GlbMeshPayload` objects compatible with the existing `GlbContainerResource`:
 
@@ -511,7 +511,7 @@ void processNode(const aiNode* node, const aiScene* scene,
 
 2. **Negative scale (mirroring)**: A negative scale on one axis indicates a mirror transform. `Decompose()` handles this, but the extracted quaternion may have a flipped sign. Verify winding order if meshes appear inside-out.
 
-3. **Matrix storage order**: Assimp uses **row-major** matrix storage. VisuTwin Canvas uses **column-major** (OpenGL convention). Convert when copying:
+3. **Matrix storage order**: Assimp uses **row-major** matrix storage. VisuTwin Engine uses **column-major** (OpenGL convention). Convert when copying:
 
 ```cpp
 Matrix4 convertMatrix(const aiMatrix4x4& m) {
@@ -892,7 +892,7 @@ Assimp normalizes to a **right-handed Y-up** system (OpenGL convention). However
 - **Metal NDC**: X right, Y up, Z into screen [0,1]
 - **Assimp default**: X right, Y up, Z towards viewer (right-handed)
 
-In practice, the Y-up convention matches between Assimp and VisuTwin Canvas. The handedness difference affects only the depth range, which is handled by the projection matrix (already using `perspectiveFovLHReverseZ` in VisuTwin). No additional coordinate conversion is typically needed beyond `aiProcess_FlipUVs`.
+In practice, the Y-up convention matches between Assimp and VisuTwin Engine. The handedness difference affects only the depth range, which is handled by the projection matrix (already using `perspectiveFovLHReverseZ` in VisuTwin). No additional coordinate conversion is typically needed beyond `aiProcess_FlipUVs`.
 
 If you need explicit left-handed conversion:
 ```cpp
@@ -934,11 +934,11 @@ If a mesh has no material assignment, Assimp sets `mMaterialIndex = 0` and creat
 
 ### 9.7 Winding Order
 
-Assimp uses **counter-clockwise** (CCW) winding order by default. Metal's default front-face winding is CCW (`MTLWindingCounterClockwise`). No change needed for VisuTwin Canvas, which uses CCW front faces. If models appear inside-out, the source file may have CW winding -- `aiProcess_FlipWindingOrder` can fix this, but only apply it selectively.
+Assimp uses **counter-clockwise** (CCW) winding order by default. Metal's default front-face winding is CCW (`MTLWindingCounterClockwise`). No change needed for VisuTwin Engine, which uses CCW front faces. If models appear inside-out, the source file may have CW winding -- `aiProcess_FlipWindingOrder` can fix this, but only apply it selectively.
 
 ### 9.8 Assimp vs Existing Loaders: Overlap Consideration
 
-VisuTwin Canvas already has:
+VisuTwin Engine already has:
 - **GlbParser**: Full GLB/glTF 2.0 support with Draco decompression, PBR materials, embedded textures, node hierarchy. This is the primary production loader.
 - **tinyobjloader**: Research completed for OBJ+MTL loading (see obj-mtl-loader-research.md).
 
@@ -957,7 +957,7 @@ VisuTwin Canvas already has:
 
 ---
 
-## 10. Integration Architecture for VisuTwin Canvas
+## 10. Integration Architecture for VisuTwin Engine
 
 ### 10.1 Proposed Class Design
 
@@ -1270,7 +1270,7 @@ AssimpParser::Options propOptions{
 27. [LWJGL 3D Game Development: Assimp Chapter](https://lwjglgamedev.gitbooks.io/3d-game-development-with-lwjgl/content/chapter27/chapter27.html) -- Scene hierarchy traversal
 28. [OGLdev Tutorial 38: Skeletal Animation with Assimp](https://www.ogldev.org/www/tutorial38/tutorial38.html)
 
-### Cross-References (VisuTwin Canvas Research)
+### Cross-References (VisuTwin Engine Research)
 29. `viz/research/obj-mtl-loader-research.md` -- tinyobjloader integration, Phong-to-PBR conversion formulas, 14-float vertex layout
 30. `canvas/engine/framework/parsers/glbParser.cpp` -- Reference implementation for GlbContainerResource population
 31. `canvas/engine/scene/materials/standardMaterial.h` -- Target PBR material interface

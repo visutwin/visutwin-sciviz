@@ -1,5 +1,5 @@
 //
-// Bridge: vis::TubeMesh -> VisuTwin Canvas engine Mesh/MeshInstance/Entity.
+// Bridge: vis::TubeMesh -> VisuTwin Engine Mesh/MeshInstance/Entity.
 //
 // Packs TubeVertex data into the engine's interleaved vertex layout (with vertex colors)
 // and creates GPU buffers, mesh, material, and MeshInstance ready for the forward renderer.

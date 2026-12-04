@@ -2,7 +2,7 @@
 
 ## Research Summary
 
-This document synthesizes the algorithmic foundations, data structures, rendering strategies, GPU acceleration approaches, and implementation design for computing **streaklines** in time-varying vector fields. It builds directly on the existing VisuTwin Canvas viz pipeline, which provides:
+This document synthesizes the algorithmic foundations, data structures, rendering strategies, GPU acceleration approaches, and implementation design for computing **streaklines** in time-varying vector fields. It builds directly on the existing VisuTwin Engine viz pipeline, which provides:
 
 - **Steady-state streamline tracing** via RK4 in `integralLineTracer3d.h`
 - **Pathline research** in `viz/research/pathline-tracing.md` (time-coupled RK4, `TimeVaryingSampler3D`, Dormand-Prince adaptive stepping, temporal interpolation between discrete timesteps)
@@ -372,7 +372,7 @@ For time-stepping animation, the streakline geometry changes every frame. Two ap
 
 **Approach B: GPU particle buffer with line rendering.** Maintain a GPU buffer of particle positions. Update positions each frame (compute shader or CPU upload). Render as line primitives directly from the buffer. Much cheaper for animation but loses tube rendering quality.
 
-For the VisuTwin Canvas pipeline, Approach A is suitable for moderate particle counts (<50K) given that the existing `TubeMeshGenerator` is already used for animated tornado streamtubes in Mode 4 of the Isabel demo with full rebuild each frame.
+For the VisuTwin Engine pipeline, Approach A is suitable for moderate particle counts (<50K) given that the existing `TubeMeshGenerator` is already used for animated tornado streamtubes in Mode 4 of the Isabel demo with full rebuild each frame.
 
 ### 5.5 Head Glyph and Tail Fade
 
@@ -479,7 +479,7 @@ With modern Metal compute shaders, a single buffer with barriers can also work, 
 
 Alternatively, if order doesn't matter for rendering (e.g., point sprites), compaction can be deferred and dead particles simply skipped during rendering. For streakline polyline rendering where order matters, compaction (or per-seed sub-lists) is necessary.
 
-### 6.4 Hybrid CPU/GPU Architecture (Recommended for VisuTwin Canvas)
+### 6.4 Hybrid CPU/GPU Architecture (Recommended for VisuTwin Engine)
 
 Given the current project state (Metal compute pipeline `MetalComputePipeline` exists as a skeleton but is not functional), a hybrid approach is recommended:
 
@@ -546,7 +546,7 @@ EACH FRAME (real_dt from wall clock):
 
 ---
 
-## 8. Integration with Existing VisuTwin Canvas Architecture
+## 8. Integration with Existing VisuTwin Engine Architecture
 
 ### 8.1 New Types
 
@@ -946,7 +946,7 @@ This is defined in the extended space (x, tau). A streakline from seed `x0` at o
 | Implementation complexity | Low | High (requires flow map Jacobians) |
 | Interactive animation | Natural (incremental) | Requires SLVF recomputation per T |
 
-**Recommendation for VisuTwin Canvas**: The classic particle-based approach is strongly recommended for the current use case. The Weinkauf-Theisel method is more suited to offline analysis with thousands of streaklines and a fixed observation time. For interactive animation with 10-50 seeds, the particle-based approach is simpler, more flexible, and fast enough on CPU.
+**Recommendation for VisuTwin Engine**: The classic particle-based approach is strongly recommended for the current use case. The Weinkauf-Theisel method is more suited to offline analysis with thousands of streaklines and a fixed observation time. For interactive animation with 10-50 seeds, the particle-based approach is simpler, more flexible, and fast enough on CPU.
 
 ---
 

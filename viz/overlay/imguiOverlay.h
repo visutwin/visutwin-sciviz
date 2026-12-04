@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 21.03.2026
 //
-// ImGui overlay for VisuTwin — digital twin HUD rendering over a canvas engine frame.
+// ImGui overlay for VisuTwin — digital twin HUD rendering over an engine frame.
 //
 // Provides GPU-accelerated UI overlays rendered on top of the 3D scene:
 // - Floating data panels, sensor readouts, charts (via ImPlot)

@@ -3,14 +3,14 @@
 ## Eliminating O(V*E) Connection Scan in Dirty Propagation
 
 **Date**: 2026-03-03
-**Context**: VisuTwin Canvas `viz/networkEvaluator.h` optimization
+**Context**: VisuTwin Engine `viz/networkEvaluator.h` optimization
 **Scope**: Dataflow graph evaluation patterns across visualization frameworks
 
 ---
 
 ## 1. Problem Statement
 
-The current `NetworkEvaluator` in `/Users/arnis/dev/visutwin/visutwin-canvas/viz/networkEvaluator.h`
+The current `NetworkEvaluator` in `/Users/arnis/dev/visutwin/visutwin-engine/viz/networkEvaluator.h`
 has three hot paths that rebuild adjacency data structures from the flat `connections_` vector on
 every invocation:
 
@@ -874,7 +874,7 @@ drops from O(V*E) to O(V+E).
 - Inviwo NetworkUtils (topological sort): `/Users/arnis/sources/visualization/inviwo/src/core/network/networkutils.cpp`
 - Inviwo Outport (forward adjacency): `/Users/arnis/sources/visualization/inviwo/include/inviwo/core/ports/outport.h`
 - Inviwo Inport (reverse adjacency): `/Users/arnis/sources/visualization/inviwo/include/inviwo/core/ports/inport.h`
-- VisuTwin NetworkEvaluator: `/Users/arnis/dev/visutwin/visutwin-canvas/viz/networkEvaluator.h`
+- VisuTwin NetworkEvaluator: `/Users/arnis/dev/visutwin/visutwin-engine/viz/networkEvaluator.h`
 
 ### Visualization Framework Sources (Web)
 

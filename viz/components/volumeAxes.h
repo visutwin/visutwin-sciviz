@@ -21,7 +21,7 @@
 // entity has none), put each frame where the camera sees their ticks, so they stay upright and
 // one size. That takes a camera (`camera`; with none, the first enabled one below the root) and
 // a font file as the colour legend's (`fontFile`); without either the lines are drawn alone.
-// Registered with canvas's property table as "volumeAxes" (vis::registerVizTypes).
+// Registered with the engine's property table as "volumeAxes" (vis::registerVizTypes).
 //
 // Follows what Inviwo's volume axis shows (three ticked, captioned axes on a volume's box); no
 // Inviwo code is included.

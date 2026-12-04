@@ -14,12 +14,12 @@
 //
 // It is a script on an entity of its own, which it makes a screen (a screen component, added
 // when the entity has none); the bar, ticks and text are element entities below it, made and
-// remade by the script. Registered with canvas's property table as "colorLegend"
+// remade by the script. Registered with the engine's property table as "colorLegend"
 // (vis::registerVizTypes).
 //
 // The text is the engine's (text elements), which draw with a font read from a file: the JSON
-// font format canvas reads (an MSDF font such as its Roboto, a `.json` beside its atlas images).
-// Neither canvas nor viz installs one, so the application gives the file (`fontFile`, or a font
+// font format the engine reads (an MSDF font such as its Roboto, a `.json` beside its atlas images).
+// Neither the engine nor viz installs one, so the application gives the file (`fontFile`, or a font
 // it has loaded itself through setFont). With no font the bar and its ticks are drawn without
 // labels or title.
 //
@@ -76,7 +76,7 @@ namespace vis
         [[nodiscard]] const std::string& title() const { return _title; }
         void setTitle(std::string value) { _title = std::move(value); }
 
-        /// The font file the text is drawn with (canvas's JSON font format); empty for none. A
+        /// The font file the text is drawn with (the engine's JSON font format); empty for none. A
         /// file that cannot be read is said once in the log, and the legend goes without text.
         [[nodiscard]] const std::string& fontFile() const { return _fontFile; }
         void setFontFile(std::string path);

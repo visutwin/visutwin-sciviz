@@ -2,15 +2,15 @@
 # Copyright 2025-2026 Arnis Lektauers
 
 # The viz C API: a shared library exporting only the vtv_* functions of
-# capi/include/visutwin/viz.h, over canvas's C library (visutwin::canvas-c).
+# capi/include/visutwin/viz.h, over the engine's C library (visutwin::engine-c).
 #
-# Both must run over the same SHARED canvas engine: that is what makes the types this library
-# registers (isosurface) visible to canvas's schema, describe and component calls, which read the
+# Both must run over the same SHARED engine: that is what makes the types this library
+# registers (isosurface) visible to the engine's schema, describe and component calls, which read the
 # engine's one property table. Over a static engine each library would carry its own copy of
 # the engine and its own table, so the library is not built then.
 set(VISUTWIN_VIZ_HAS_C_API OFF PARENT_SCOPE)
-if(NOT TARGET visutwin::canvas-c OR NOT VISUTWIN_CANVAS_SHARED)
-    message(STATUS "visutwin-viz-c: skipped (needs visutwin-canvas built with VISUTWIN_CANVAS_SHARED "
+if(NOT TARGET visutwin::engine-c OR NOT VISUTWIN_ENGINE_SHARED)
+    message(STATUS "visutwin-viz-c: skipped (needs visutwin-engine built with VISUTWIN_ENGINE_SHARED "
                    "and its C API installed)")
     return()
 endif()
@@ -30,7 +30,7 @@ target_include_directories(visutwin-viz-c PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_definitions(visutwin-viz-c PRIVATE VTV_BUILDING_LIBRARY)
 target_link_libraries(visutwin-viz-c
-    PUBLIC visutwin::canvas-c
+    PUBLIC visutwin::engine-c
     PRIVATE visutwin-viz)
 
 # The viz library is linked in whole and compiled with default visibility, so the linker is
@@ -38,7 +38,7 @@ target_link_libraries(visutwin-viz-c
 if(APPLE)
     target_link_options(visutwin-viz-c PRIVATE
         "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/exports.txt")
-    # Found beside canvas's libraries once installed into the same prefix.
+    # Found beside the engine's libraries once installed into the same prefix.
     set_target_properties(visutwin-viz-c PROPERTIES INSTALL_RPATH "@loader_path")
 elseif(UNIX)
     target_link_options(visutwin-viz-c PRIVATE

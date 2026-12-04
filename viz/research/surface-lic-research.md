@@ -1,6 +1,6 @@
 # Surface LIC (Line Integral Convolution) for Flow Visualization on Surfaces
 
-## Research Synthesis for VisuTwin Canvas
+## Research Synthesis for VisuTwin Engine
 
 **Date:** 2026-02-20 (updated 2026-02-21)
 **Context:** C++ scientific visualization project with Metal GPU backend, existing RK4 streamline tracing, mesh rendering with PBR shading, volume/surface CFD data (Hurricane Isabel).
@@ -342,7 +342,7 @@ Algorithm: GeometryBased_SurfaceLIC(mesh, V_surface, L)
 | **Interactive rates** | Yes | Yes (if precomputed) | Usually offline |
 | **Handles occlusion** | No | Yes | Yes |
 
-**Recommended for VisuTwin Canvas**: Start with **Image-Space LIC** for its simplicity and GPU friendliness, then optionally add texture-space LIC for higher-quality offline rendering. The existing PBR pipeline with G-buffer-like data (position, normal) provides the foundation for ISLiC. This is exactly the approach VTK/ParaView uses in production.
+**Recommended for VisuTwin Engine**: Start with **Image-Space LIC** for its simplicity and GPU friendliness, then optionally add texture-space LIC for higher-quality offline rendering. The existing PBR pipeline with G-buffer-like data (position, normal) provides the foundation for ISLiC. This is exactly the approach VTK/ParaView uses in production.
 
 ---
 
@@ -362,7 +362,7 @@ The choice between fragment shader and compute shader for the LIC computation pa
 | **Setup overhead** | Requires full-screen quad/triangle | Direct dispatch, no geometry |
 | **Multi-pass reuse** | Natural (render pipeline) | Must encode/blit between passes |
 
-**Recommendation for VisuTwin Canvas**: Use a **compute shader** for the LIC pass. Reasons:
+**Recommendation for VisuTwin Engine**: Use a **compute shader** for the LIC pass. Reasons:
 1. The LIC computation writes one output per pixel independently -- a perfect compute workload.
 2. No geometry setup needed (no full-screen triangle).
 3. Threadgroup memory can be used to cache vector field tiles, reducing texture reads.
@@ -462,7 +462,7 @@ A compute shader approach is more flexible than fragment shaders for LIC, as it 
 
 ```metal
 // Metal compute kernel for LIC
-// This is the recommended implementation path for VisuTwin Canvas.
+// This is the recommended implementation path for VisuTwin Engine.
 
 struct LICParams {
     uint width;
@@ -729,7 +729,7 @@ threadgroup_barrier(mem_flags::mem_threadgroup);
 // Then sample from tileVF instead of vectorField.read() in the LIC loop
 ```
 
-**Render-to-Texture**: The existing VisuTwin Canvas engine already has `RenderTarget` infrastructure (`canvas/engine/platform/graphics/renderTarget.h`) with MRT support (`colorBuffers` vector), render pass composition (`canvas/engine/scene/graphics/renderPassCameraFrame.h`), and the `MetalVolumeRaycastPass` / `MetalTaaPass` / `MetalComposePass` decomposition pattern. The LIC pass fits naturally as a compute pass dispatched between the forward pass and the compose pass.
+**Render-to-Texture**: The existing VisuTwin Engine already has `RenderTarget` infrastructure (`canvas/engine/platform/graphics/renderTarget.h`) with MRT support (`colorBuffers` vector), render pass composition (`canvas/engine/scene/graphics/renderPassCameraFrame.h`), and the `MetalVolumeRaycastPass` / `MetalTaaPass` / `MetalComposePass` decomposition pattern. The LIC pass fits naturally as a compute pass dispatched between the forward pass and the compose pass.
 
 **Existing Compute Pipeline**: `MetalComputePipeline` (`canvas/engine/platform/graphics/metal/metalComputePipeline.h`) provides a shader-keyed cache (`get(shader)`) that creates `MTL::ComputePipelineState*` on demand. The LIC compute shader can reuse this pattern directly.
 
@@ -851,11 +851,11 @@ A recent reformulation inspired by the material derivative from continuum mechan
 - **GPU compatibility**: The entirely grid-based formulation maps naturally to GPU compute shaders without the variable-length streamline tracing that limits parallelism.
 - **Limitations**: As a newer method (2025), it lacks the extensive validation and production deployment of classic LIC. The visual quality may differ subtly from traditional LIC for highly curved flows.
 
-**Assessment for VisuTwin Canvas**: LIC-R is a promising future optimization but not recommended for the initial implementation. Start with the well-understood classic LIC algorithm (Section 4.3), then consider LIC-R as a performance upgrade once the pipeline is working.
+**Assessment for VisuTwin Engine**: LIC-R is a promising future optimization but not recommended for the initial implementation. Start with the well-understood classic LIC algorithm (Section 4.3), then consider LIC-R as a performance upgrade once the pipeline is working.
 
 ---
 
-## 6. Surface LIC on Isosurfaces (Specific to VisuTwin Canvas Use Case)
+## 6. Surface LIC on Isosurfaces (Specific to VisuTwin Engine Use Case)
 
 ### 6.1 Vector Field on Isosurface
 
@@ -1037,7 +1037,7 @@ VTK's default noise texture is 200x200 pixels, tiled across the screen. This is 
 - Faster to generate
 - For animated LIC, only the small noise texture needs to be regenerated per frame
 
-For VisuTwin Canvas, starting with screen-resolution noise is simpler (no tiling logic needed), but switching to tiled noise is a straightforward optimization.
+For VisuTwin Engine, starting with screen-resolution noise is simpler (no tiling logic needed), but switching to tiled noise is a straightforward optimization.
 
 ---
 
@@ -1127,7 +1127,7 @@ float bias = params.mapModeBias;  // adjusts overall brightness
 float3 final = surfaceColor * (lic + bias);
 ```
 
-### 8.2 Recommended Compositing for VisuTwin Canvas
+### 8.2 Recommended Compositing for VisuTwin Engine
 
 Given the existing shader chunk architecture (7 Metal chunks with `PC_FEATURE_*` flags), two integration paths are available:
 
@@ -1174,7 +1174,7 @@ This is implemented most naturally via Path A (injection into the forward shader
 
 ---
 
-## 9. Complete Implementation Architecture for VisuTwin Canvas
+## 9. Complete Implementation Architecture for VisuTwin Engine
 
 ### 9.1 Proposed File Structure
 
@@ -1460,7 +1460,7 @@ This fits well within a 16.7ms (60 FPS) frame budget, leaving ample time for the
 
 ## 12. Research Gaps and Open Questions
 
-### For VisuTwin Canvas Implementation
+### For VisuTwin Engine Implementation
 
 1. **Temporal coherence without object-space approach**: Output-coherent ISLiC (Huang & Pei, 2012) is the best known approach, but it is complex. The simpler IBFV/IBFVS approach may be sufficient for the use case. A pragmatic middle ground: anchor the noise texture to surface triangles (assign each triangle a stable random UV offset) so that the noise pattern does not swim as the camera rotates.
 

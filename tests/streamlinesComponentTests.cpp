@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 12.11.2026
 //
-// The streamlines component on a real engine with canvas's null graphics device, reached by name
+// The streamlines component on a real engine with the engine's null graphics device, reached by name
 // through the property table as the C API and Julia reach it. What it must and must not redo:
 // a change to the field, the seeds or the tracing retraces; the radius and colouring rebuild the
 // tubes from the lines already traced; gloss and a frame with nothing changed cost neither.

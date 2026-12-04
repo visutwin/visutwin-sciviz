@@ -1346,7 +1346,7 @@ namespace vis
 
             auto& rendering = cameraComp->rendering();
             // Bloom intensity compounds across mip levels after the additive-upsample fix
-            // (visutwin-canvas ac18485). A pre-fix 0.3 was equivalent to ~N×0.3 now, which
+            // (visutwin-engine ac18485). A pre-fix 0.3 was equivalent to ~N×0.3 now, which
             // washed the scene into a foggy haze. Match the PlayCanvas reference default.
             rendering.bloomIntensity = 0.03f;
             cameraComp->setRendering(rendering);
@@ -1417,7 +1417,7 @@ namespace vis
                     ImGuiWindowFlags_NoSavedSettings |
                     ImGuiWindowFlags_AlwaysAutoResize);
 
-                ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "VisuTwin Canvas");
+                ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "VisuTwin Engine");
                 ImGui::SameLine();
                 ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.6f), "v0.1");
 

@@ -3,7 +3,7 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The viz C API over the canvas C API. The engine behind a vt_engine handle comes from
+// The viz C API over the engine C API. The engine behind a vt_engine handle comes from
 // vt_engine_native (which also checks the thread), failures are reported through vt_set_error so
 // vt_last_error describes them, and what is kept per engine is dropped by a vt_engine_on_destroy
 // callback. Every entry point catches whatever is thrown, so no exception crosses the boundary.
@@ -102,7 +102,7 @@ namespace
         engines.erase(engine);
     }
 
-    // The engine (checked by the canvas library: the handle, the thread), or a status.
+    // The engine (checked by the engine library: the handle, the thread), or a status.
     vt_status nativeEngine(vt_engine* engine, Engine*& out)
     {
         void* native = nullptr;
@@ -261,7 +261,7 @@ namespace
         return fail(VT_ERROR_NOT_FOUND, "no volume or vector field " + std::to_string(data) + " in this engine");
     }
 
-    // Writes `text` as the canvas library writes a string (the two-call pattern): no buffer only
+    // Writes `text` as the engine library writes a string (the two-call pattern): no buffer only
     // reports the length.
     vt_status writeString(const std::string& text, char* buffer, const size_t capacity, size_t* length)
     {

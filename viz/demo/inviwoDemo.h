@@ -1,7 +1,7 @@
 //
 // Multi-Modal Scientific Visualization Demo
 //
-// Demonstrates the full visutwin-canvas visualization pipeline using
+// Demonstrates the full visutwin-engine visualization pipeline using
 // procedural data sources (zero external data dependencies):
 //
 //   Mode 1 — Tornado Streamtubes + Gaussian Thermal Plume (Volume)

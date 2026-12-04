@@ -7,18 +7,18 @@ function(visutwin_set_macos_bundle target_name bundle_id)
     )
 endfunction()
 
-# visutwin-canvas's assets (environment maps), which the interactive programs load through
-# examples/exampleApp.h. By default a sibling visutwin-canvas checkout's; ENV{VISUTWIN_CANVAS_ASSETS}
+# visutwin-engine's assets (environment maps), which the interactive programs load through
+# examples/exampleApp.h. By default a sibling visutwin-engine checkout's; ENV{VISUTWIN_ENGINE_ASSETS}
 # overrides it when they run.
-if(NOT VISUTWIN_CANVAS_ASSETS_DIR AND EXISTS "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-canvas/assets")
-    get_filename_component(_canvasAssets "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-canvas/assets" REALPATH)
-    set(VISUTWIN_CANVAS_ASSETS_DIR "${_canvasAssets}" CACHE PATH "visutwin-canvas's assets directory")
+if(NOT VISUTWIN_ENGINE_ASSETS_DIR AND EXISTS "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-engine/assets")
+    get_filename_component(_engineAssets "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-engine/assets" REALPATH)
+    set(VISUTWIN_ENGINE_ASSETS_DIR "${_engineAssets}" CACHE PATH "visutwin-engine's assets directory")
 endif()
 
-# An interactive program: a macOS bundle that finds canvas's assets.
+# An interactive program: a macOS bundle that finds the engine's assets.
 function(visutwin_viz_interactive target_name bundle_id)
     visutwin_set_macos_bundle(${target_name} ${bundle_id})
-    target_compile_definitions(${target_name} PRIVATE VISUTWIN_CANVAS_ASSETS_DIR="${VISUTWIN_CANVAS_ASSETS_DIR}"
+    target_compile_definitions(${target_name} PRIVATE VISUTWIN_ENGINE_ASSETS_DIR="${VISUTWIN_ENGINE_ASSETS_DIR}"
         VISUTWIN_VIZ_SOURCE_DIR="${VISUTWIN_VIZ_ROOT_DIR}")
 endfunction()
 
@@ -26,7 +26,7 @@ endfunction()
 #
 # viz/insitu and viz/types use nothing but the standard library, POSIX and the
 # header-only nlohmann-json (the JSON-RPC control channel), so a simulation can push
-# timesteps into the visualization pipeline without linking canvas, ImGui or the
+# timesteps into the visualization pipeline without linking the engine, ImGui or the
 # rest of viz. Exported on its own for exactly that reason;
 # visutwin-viz below builds on it.
 add_library(visutwin-viz-insitu INTERFACE)
@@ -41,9 +41,9 @@ target_include_directories(visutwin-viz-insitu
 
 # ── The ImGui/ImPlot overlay (viz/overlay/imguiOverlay.h) ──────────────
 #
-# A HUD drawn over a canvas engine frame, on Metal and (when the engine has it) Vulkan. The
+# A HUD drawn over an engine frame, on Metal and (when the engine has it) Vulkan. The
 # engine carries no UI toolkit of its own; this is the one place ImGui is wired to its devices,
-# exported so robotics and geo draw their HUDs with it too. A canvas package built with Vulkan
+# exported so robotics and geo draw their HUDs with it too. An engine package built with Vulkan
 # needs imgui's vulkan-binding feature in this manifest.
 add_library(visutwin-viz-overlay STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/overlay/imguiOverlay.cpp
@@ -62,7 +62,7 @@ target_include_directories(visutwin-viz-overlay
         $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
 target_link_libraries(visutwin-viz-overlay
     PUBLIC
-        visutwin::canvas
+        visutwin::engine
         imgui::imgui
         implot::implot
 )
@@ -72,7 +72,7 @@ target_link_libraries(visutwin-viz-overlay
 # The larger parts of viz's CPU side that are not templates: the mesh filters, the surface
 # extractors and tube, glyph and particle generators, and the file readers and writers. Most of that side is header-only (viz/types, viz/algorithms, viz/insitu:
 # included and used, nothing to link); these are compiled once here instead of in every file
-# that includes them. Nothing of canvas: the CPU unit tests link it, and so does visutwin-viz.
+# that includes them. Nothing of the engine: the CPU unit tests link it, and so does visutwin-viz.
 find_package(Threads REQUIRED)
 add_library(visutwin-viz-core STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/contourExtractor3d.cpp
@@ -137,7 +137,7 @@ target_link_libraries(visutwin-viz
     PUBLIC
         visutwin::viz-core
         visutwin::viz-insitu
-        visutwin::canvas
+        visutwin::engine
         visutwin::viz-overlay
 )
 

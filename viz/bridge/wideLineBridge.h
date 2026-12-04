@@ -1,5 +1,5 @@
 //
-// Bridge: vis::LineSet3D -> VisuTwin Canvas WideLine / WideLineRenderer.
+// Bridge: vis::LineSet3D -> VisuTwin Engine WideLine / WideLineRenderer.
 //
 // The tube bridge turns each polyline into a swept surface: real geometry, lit by
 // the standard material, and the right choice when the line has to read as a solid

@@ -4,11 +4,11 @@
  *
  * Created by Arnis Lektauers on 10.11.2026
  *
- * The viz C API with the canvas C API, from C99 on the null backend (no window, no GPU), as a
+ * The viz C API with the engine C API, from C99 on the null backend (no window, no GPU), as a
  * frontend in another language drives them: the header must stay C.
  *
  * The point of two libraries over one shared engine is that the types viz registers are the
- * canvas calls' types too, so the canvas schema, component and property calls are what reach the
+ * engine calls' types too, so the engine schema, component and property calls are what reach the
  * isosurface here; vtv_* only uploads volumes and attaches them. The volume is the distance from
  * the origin over [-1, 1]^3, so the isosurface at r is the sphere of radius r and the entity's
  * bounds (vt_entity_bounds) say what was extracted without reading the mesh.
@@ -170,12 +170,12 @@ int main(void)
     printf("versions and the shared schema\n");
     check((vtv_api_version() >> 16) == VTV_API_VERSION_MAJOR &&
         (vtv_api_version() & 0xffffu) >= VTV_API_VERSION_MINOR, "the library's API version is this header's");
-    check(vt_type_find("isosurface", &type) == VT_ERROR_NO_TYPE, "before vtv_register_types canvas has no isosurface");
+    check(vt_type_find("isosurface", &type) == VT_ERROR_NO_TYPE, "before vtv_register_types the engine has no isosurface");
     check(vtv_register_types() == VT_OK && vtv_register_types() == VT_OK, "vtv_register_types (twice is harmless)");
     info.size = sizeof(info);
     check(vt_type_find("isosurface", &type) == VT_OK && vt_type_get_info(type, &info) == VT_OK &&
         (info.flags & VT_TYPE_COMPONENT) && (info.flags & VT_TYPE_ON_ENTITY),
-        "after it, canvas's schema lists isosurface as a component type: one property table");
+        "after it, the engine's schema lists isosurface as a component type: one property table");
 
     memset(&desc, 0, sizeof(desc));
     desc.size = sizeof(desc);
@@ -206,7 +206,7 @@ int main(void)
         check(vtv_volume_create(NULL, &vdesc, &scratch) == VT_ERROR_INVALID_ARGUMENT, "and no engine");
     }
 
-    printf("\nan isosurface, by the canvas calls\n");
+    printf("\nan isosurface, by the engine calls\n");
     check(vt_entity_create(engine, 0, "Iso", &iso) == VT_OK, "an entity");
     check(vtv_isosurface_set_volume(engine, iso, volume) == VT_ERROR_NO_TARGET,
         "a volume cannot go to an entity with no isosurface");
@@ -292,7 +292,7 @@ int main(void)
         int32_t preset = -1;
         distance(data, 1.0f);
         vdesc = volumeDesc(data);
-        check(vt_type_find("volumeRender", &type) == VT_OK, "canvas's schema lists volumeRender");
+        check(vt_type_find("volumeRender", &type) == VT_OK, "the engine's schema lists volumeRender");
         check(vtv_volume_create(engine, &vdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK &&
             vt_component_add(engine, cloud, "volumeRender") == VT_OK && vt_component_add(engine, cloud, "isosurface") == VT_OK,
             "an entity with a volumeRender and an isosurface");
@@ -405,7 +405,7 @@ int main(void)
         float lo = -1.0f, hi = -1.0f;
         distance(data, 1.0f);
         pdesc = volumeDesc(data);
-        check(vt_type_find("colorLegend", &legendType) == VT_OK, "canvas's schema lists colorLegend");
+        check(vt_type_find("colorLegend", &legendType) == VT_OK, "the engine's schema lists colorLegend");
         check(vtv_volume_create(engine, &pdesc, &pressure) == VT_OK &&
             vtv_data_set_quantity(engine, pressure, "pressure", "Pa") == VT_OK &&
             vt_entity_create(engine, 0, "Haze", &haze) == VT_OK && vt_component_add(engine, haze, "volumeRender") == VT_OK &&
@@ -525,7 +525,7 @@ int main(void)
         int32_t shown = -1, has = -1, edge = 0;
         distance(data, 1.0f);
         ddesc = volumeDesc(data);
-        check(vt_type_find("volumeAxes", &axesType) == VT_OK, "canvas's schema lists volumeAxes");
+        check(vt_type_find("volumeAxes", &axesType) == VT_OK, "the engine's schema lists volumeAxes");
         check(vtv_volume_create(engine, &ddesc, &density) == VT_OK &&
             vtv_data_set_axis(engine, density, 0, "x", "Angstrom") == VT_OK &&
             vtv_data_set_axis(engine, density, 2, NULL, "nm") == VT_OK &&
@@ -575,7 +575,7 @@ int main(void)
 
         rotation(vectors, 1.0f, 2.0f);
         fdesc = fieldDesc(vectors);
-        check(vt_type_find("streamlines", &type) == VT_OK, "canvas's schema lists streamlines");
+        check(vt_type_find("streamlines", &type) == VT_OK, "the engine's schema lists streamlines");
         check(vtv_vector_field_create(engine, &fdesc, &swirl) == VT_OK && swirl != 0, "a rotation field is uploaded");
         check(vt_entity_create(engine, 0, "Lines", &lines) == VT_OK &&
             vt_component_add(engine, lines, "streamlines") == VT_OK &&
@@ -878,7 +878,7 @@ int main(void)
         series[0] = east;
         series[1] = north;
         check(vt_type_find("pathlines", &type) == VT_OK && vt_type_find("streamSurface", &type) == VT_OK,
-            "canvas's schema lists pathlines and streamSurface");
+            "the engine's schema lists pathlines and streamSurface");
         check(vt_entity_create(engine, 0, "Paths", &paths) == VT_OK && vt_component_add(engine, paths, "pathlines") == VT_OK &&
             vtv_pathlines_set_fields(engine, paths, series, times, 2) == VT_OK, "pathlines get the two as a series");
         check(vtv_entity_set_seeds(engine, paths, &start, 1, VTV_SEEDS_FIELD) == VT_OK && vt_update(engine, dt) == VT_OK &&
@@ -939,7 +939,7 @@ int main(void)
             tdesc.domain_min = (vt_vec3){-1, -1, -1};
             tdesc.domain_max = (vt_vec3){1, 1, 1};
             check(vt_type_find("hyperstreamlines", &type) == VT_OK && vtv_tensor_field_create(engine, &tdesc, &stress) == VT_OK &&
-                stress != 0, "a tensor field, and canvas's schema lists hyperstreamlines");
+                stress != 0, "a tensor field, and the engine's schema lists hyperstreamlines");
             check(vt_entity_create(engine, 0, "Stress", &hyper) == VT_OK && vt_component_add(engine, hyper, "hyperstreamlines") == VT_OK &&
                 vtv_hyperstreamlines_set_field(engine, hyper, stress) == VT_OK &&
                 vtv_hyperstreamlines_set_seeds(engine, hyper, &at, 1) == VT_OK &&
@@ -1008,7 +1008,7 @@ int main(void)
             sdesc.domain_min = (vt_vec3){-1, -1, -1};
             sdesc.domain_max = (vt_vec3){1, 1, 1};
             check(vt_type_find("slice", &type) == VT_OK && vt_type_find("glyphs", &type) == VT_OK &&
-                vt_type_find("unstructuredGrid", &type) == VT_OK, "canvas's schema lists slice, glyphs and unstructuredGrid");
+                vt_type_find("unstructuredGrid", &type) == VT_OK, "the engine's schema lists slice, glyphs and unstructuredGrid");
             check(vtv_volume_create(engine, &sdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Plane", &plane) == VT_OK &&
                 vt_component_add(engine, plane, "slice") == VT_OK && vtv_entity_set_volume(engine, plane, field) == VT_OK &&
                 vt_set_vec3(engine, plane, property("slice.normal"), (vt_vec3){1, 0, 0}) == VT_OK &&
