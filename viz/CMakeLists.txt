@@ -18,6 +18,8 @@ endif()
 # An interactive program: a macOS bundle that finds the engine's assets.
 function(visutwin_viz_interactive target_name bundle_id)
     visutwin_set_macos_bundle(${target_name} ${bundle_id})
+    # metal-cpp's private implementation: a static engine leaves it to the application.
+    target_sources(${target_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/metalCppImplementation.cpp)
     target_compile_definitions(${target_name} PRIVATE VISUTWIN_ENGINE_ASSETS_DIR="${VISUTWIN_ENGINE_ASSETS_DIR}"
         VISUTWIN_VIZ_SOURCE_DIR="${VISUTWIN_VIZ_ROOT_DIR}")
 endfunction()
@@ -41,10 +43,10 @@ target_include_directories(visutwin-viz-insitu
 
 # ── The ImGui/ImPlot overlay (viz/overlay/imguiOverlay.h) ──────────────
 #
-# A HUD drawn over an engine frame, on Metal and (when the engine has it) Vulkan. The
-# engine carries no UI toolkit of its own; this is the one place ImGui is wired to its devices,
-# exported so robotics and geo draw their HUDs with it too. An engine package built with Vulkan
-# needs imgui's vulkan-binding feature in this manifest.
+# A HUD drawn over an engine frame, on Metal and (when the engine has it) Vulkan. viz's own
+# panels use the engine's widget kit (framework/ui); this stays, exported, only for robotics'
+# HUD until that moves to the kit too. An engine package built with Vulkan needs imgui's
+# vulkan-binding feature in this manifest.
 add_library(visutwin-viz-overlay STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/overlay/imguiOverlay.cpp
 )
@@ -138,7 +140,6 @@ target_link_libraries(visutwin-viz
         visutwin::viz-core
         visutwin::viz-insitu
         visutwin::engine
-        visutwin::viz-overlay
 )
 
 
@@ -166,7 +167,7 @@ add_executable(visutwin-inviwo-demo
 )
 target_link_libraries(visutwin-inviwo-demo PRIVATE visutwin-viz)
 
-# ── 4. visutwin-inviwo-visual-demo (ImGui + cameraControls) ───────────
+# ── 4. visutwin-inviwo-visual-demo (widget kit + cameraControls) ───────────
 add_executable(visutwin-inviwo-visual-demo MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/demo/inviwoVisualMain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/demo/inviwoVisualDemo.cpp
@@ -175,7 +176,7 @@ add_executable(visutwin-inviwo-visual-demo MACOSX_BUNDLE
 target_link_libraries(visutwin-inviwo-visual-demo PRIVATE visutwin-viz)
 visutwin_viz_interactive(visutwin-inviwo-visual-demo com.visutwin.inviwo-visual)
 
-# ── 5. visutwin-flood (ImGui + cameraControls) ────────────────────────
+# ── 5. visutwin-flood (widget kit + cameraControls) ────────────────────────
 add_executable(visutwin-flood MACOSX_BUNDLE
     ${CMAKE_CURRENT_SOURCE_DIR}/examples/flood-example.cpp
 )
@@ -240,7 +241,7 @@ visutwin_viz_interactive(visutwin-fields com.visutwin.fields)
 
 # ── Install and export ─────────────────────────────────────────────────
 # Packaged: the in-situ API (header-only, no dependencies, which is what a simulation coupling
-# to viz needs) and the overlay (for robotics' and geo's HUDs). The renderer side (visutwin-viz)
+# to viz needs) and the overlay (for robotics' HUD). The renderer side (visutwin-viz)
 # still expects a source checkout.
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

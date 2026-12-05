@@ -3,13 +3,13 @@
 //
 // Demonstrates the flood isosurface pipeline:
 //   DEM loader -> terrain mesh -> flood volume -> GPU marching cubes ->
-//   water isosurface + sensor glyphs + ImGui water level slider
+//   water isosurface + sensor glyphs + a water level slider
 //
 // Visualizes the Ogre River DEM (Lielpechi, Latvia) with:
 //   - Viridis-colored terrain mesh from ESRI ASCII Grid
 //   - Semi-transparent blue water isosurface via GPU marching cubes
 //   - Hydro and meteorological sensor glyphs at station locations
-//   - Interactive water level threshold slider (ImGui)
+//   - Interactive water level threshold slider (the engine's widget kit)
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -17,26 +17,20 @@
 //   T  toggle TAA        ESC  quit
 //
 
-#define NS_PRIVATE_IMPLEMENTATION
-#define MTL_PRIVATE_IMPLEMENTATION
-#define MTK_PRIVATE_IMPLEMENTATION
-#define CA_PRIVATE_IMPLEMENTATION
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <string>
+#include <vector>
 
-// The GPU marching cubes behind the water surface uses metal-cpp; its selectors are defined here.
+// The GPU marching cubes behind the water surface uses metal-cpp (its selectors: metalCppImplementation.cpp).
 #include <QuartzCore/QuartzCore.hpp>
 
 #include "core/log.h"
 #include "exampleApp.h"
 #include "../bridge/floodScene.h"
 #include "../loaders/dataPaths.h"
-
-#define IMGUI_IMPL_METAL_CPP
-#include <imgui.h>
 
 namespace
 {
@@ -45,6 +39,23 @@ namespace
     // The Ogre River DEM: the first argument, or found under dem/ in the data search paths
     // (loaders/dataPaths.h: VISUTWIN_DATA_PATH).
     constexpr const char* kDemFile = "ogres_upes_limenis_2m.asc";
+
+    const Color kAccent(0.22f, 0.74f, 0.97f, 1.0f);
+    const Color kMuted(0.58f, 0.64f, 0.72f, 1.0f);
+
+    std::string format(const char* pattern, const auto... values)
+    {
+        char text[128];
+        std::snprintf(text, sizeof(text), pattern, values...);
+        return text;
+    }
+
+    /// A small panel with no title bar that follows a point in the scene.
+    struct SceneLabel
+    {
+        Vector3 world;
+        ui::Panel* panel = nullptr;
+    };
 } // anonymous namespace
 
 int main(int argc, char** argv)
@@ -63,7 +74,7 @@ int main(int argc, char** argv)
     }
 
     auto app = vis::example::ExampleApp::create(
-        {.title = "VisuTwin — City Flood Response Twin (Ogre River, Latvia)", .width = 1280, .height = 900, .overlay = true});
+        {.title = "VisuTwin — City Flood Response Twin (Ogre River, Latvia)", .width = 1280, .height = 900, .ui = true});
     if (!app) {
         return 1;
     }
@@ -134,129 +145,89 @@ int main(int argc, char** argv)
     spdlog::info("[Camera] Scene extents: {:.1f} x {:.1f} x {:.2f}, radius: {:.1f}, orbit: {:.1f}",
         extX * 2.0f, extY * 2.0f, extZ * 2.0f, sceneRadius, initOrbitDist);
 
-    // ── ImGui overlay ────────────────────────────────────────────────────
+    // ── Panels ───────────────────────────────────────────────────────────
 
     // Water level slider state
     float waterLevel = floodParams.waterLevel;
     float lastAppliedWaterLevel = waterLevel;
     float gpuMcTimeMs = 0.0f;
+    float smoothDt = 0.016f;
 
-    app->onOverlay([&]() {
-        const int ww = static_cast<int>(app->windowSize().first);
-        const int wh = static_cast<int>(app->windowSize().second);
+    ui::WidgetKit& kit = *app->kit();
+    Entity* screen = app->uiScreen();
 
-        // ── Control panel (top-right) ────────────────────────────────
-        {
-            const float panelW = 320.0f;
-            ImGui::SetNextWindowPos(
-                ImVec2(static_cast<float>(ww) - panelW - 16.0f, 16.0f),
-                ImGuiCond_Always);
-            ImGui::SetNextWindowSize(ImVec2(panelW, 0.0f));
-            ImGui::Begin("Flood Control", nullptr,
-                ImGuiWindowFlags_NoResize |
-                ImGuiWindowFlags_NoMove |
-                ImGuiWindowFlags_NoSavedSettings |
-                ImGuiWindowFlags_AlwaysAutoResize);
+    ui::Panel* control = kit.createPanel(screen, {.title = "Flood Control", .corner = ui::PanelCorner::TopRight,
+                                                  .offset = Vector2(16.0f, 16.0f), .width = 320.0f});
+    ui::Container* heading = control->row();
+    heading->label("City Flood Response Twin", {.bold = true, .color = kAccent});
+    heading->label("v0.1", {.color = kMuted});
+    control->separator();
+    control->label("Ogre River DEM (Lielpechi, Latvia)", {.color = kMuted});
+    control->label(format("Elevation: %.1f - %.1f m", floodScene.minElevation, floodScene.maxElevation),
+                   {.color = kMuted});
+    control->separator();
+    control->label("Water Level", {.color = Color(0.3f, 0.6f, 1.0f, 1.0f)});
+    control->slider("", floodScene.minElevation, floodScene.maxElevation, waterLevel,
+                    [&](const float value) { waterLevel = value; }, {.format = "%.1f m"});
+    ui::Label* floodDepth = control->label("");
+    control->separator();
+    control->label("Sensors", {.color = Color(0.9f, 0.7f, 0.2f, 1.0f)});
+    control->label("Lielpechi Hydro (HYDRO-40089)");
+    control->label("Lielpechi Met (MET-30058)");
+    control->separator();
+    ui::Label* gpuTime = control->label("", {.color = kMuted});
+    ui::Label* fps = control->label("", {.color = kMuted});
 
-            ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f),
-                "City Flood Response Twin");
-            ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.6f), "v0.1");
-            ImGui::Separator();
+    ui::Panel* hints = kit.createPanel(screen, {.corner = ui::PanelCorner::BottomLeft, .offset = Vector2(8.0f, 8.0f),
+                                                .width = 420.0f, .titleBar = false, .opacity = 0.0f});
+    hints->label("F: Focus  R: Reset  T: TAA  N: Normals  ESC: Quit", {.color = Color(0.58f, 0.64f, 0.72f, 0.6f)});
 
-            // DEM info
-            ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                "Ogre River DEM (Lielpechi, Latvia)");
-            ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                "Elevation: %.1f - %.1f m",
-                floodScene.minElevation, floodScene.maxElevation);
+    // ── 3D sensor labels ─────────────────────────────────────────────────
+    // Sensor positions must be in origin-centered world coords.
+    // The root entity transforms CRS coords: worldPt = scale*(crsPos - center)
+    std::vector<SceneLabel> sensorLabels;
+    if (floodScene.heightfield) {
+        const auto& hf = *floodScene.heightfield;
+        const float s = floodParams.sceneScale;
+        const float cx = static_cast<float>(hf.xllcorner + hf.extentX() * 0.5);
+        const float cy = static_cast<float>(hf.yllcorner + hf.extentY() * 0.5);
+        const float cz = (floodScene.minElevation + floodScene.maxElevation) * 0.5f;
+        const auto addLabel = [&](const Vector3& world, const char* title, const char* line1, const char* line2) {
+            ui::Panel* panel = kit.createPanel(screen, {.width = 170.0f, .titleBar = false,
+                                                        .opacity = 0.75f});
+            panel->label(title, {.bold = true, .color = kAccent});
+            panel->label(line1, {.color = kMuted});
+            panel->label(line2, {.color = kMuted});
+            sensorLabels.push_back({world, panel});
+        };
+        addLabel(Vector3((538500.0f - cx) * s, (296300.0f - cy) * s, (32.0f - cz) * s),
+                 "HYDRO-40089", "Lielpechi Hydro", "Water Level Sensor");
+        addLabel(Vector3((538480.0f - cx) * s, (296210.0f - cy) * s, (33.0f - cz) * s),
+                 "MET-30058", "Lielpechi Met", "Rainfall Sensor");
+    }
 
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
+    const auto updatePanels = [&](const float dt) {
+        if (waterLevel > floodScene.minElevation) {
+            floodDepth->setText(format("Max flood depth: %.1f m", waterLevel - floodScene.minElevation));
+            floodDepth->setColor(Color(1.0f, 0.4f, 0.2f, 1.0f));
+        } else {
+            floodDepth->setText("No flooding");
+            floodDepth->setColor(Color(0.4f, 0.9f, 0.4f, 1.0f));
+        }
+        gpuTime->setText(format("GPU MC: %.1f ms", gpuMcTimeMs));
+        if (dt > 0.0f) {
+            smoothDt = smoothDt * 0.95f + dt * 0.05f;
+        }
+        fps->setText(format("%.1f FPS (%.2f ms)", 1.0f / smoothDt, smoothDt * 1000.0f));
 
-            // Water level slider
-            ImGui::TextColored(ImVec4(0.3f, 0.6f, 1.0f, 1.0f), "Water Level");
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-            ImGui::SliderFloat("##waterLevel", &waterLevel,
-                floodScene.minElevation, floodScene.maxElevation, "%.1f m");
-
-            // Flood depth readout
-            const float floodDepth = std::max(0.0f, waterLevel - floodScene.minElevation);
-            if (waterLevel > floodScene.minElevation) {
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.2f, 1.0f),
-                    "Max flood depth: %.1f m", floodDepth);
-            } else {
-                ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
-                    "No flooding");
+        for (const auto& label : sensorLabels) {
+            const auto at = app->projectToUi(label.world);
+            label.panel->setVisible(at.has_value());
+            if (at) {
+                label.panel->setOffset(Vector2(at->x + 12.0f, at->y - 8.0f));
             }
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            // Sensor info
-            ImGui::TextColored(ImVec4(0.9f, 0.7f, 0.2f, 1.0f), "Sensors");
-            ImGui::Text("Lielpechi Hydro (HYDRO-40089)");
-            ImGui::Text("Lielpechi Met   (MET-30058)");
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            // Performance
-            ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                "GPU MC: %.1f ms", gpuMcTimeMs);
-
-            const float imDt = ImGui::GetIO().DeltaTime;
-            static float smoothDt = 0.016f;
-            smoothDt = smoothDt * 0.95f + imDt * 0.05f;
-            ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                "%.1f FPS (%.2f ms)", 1.0f / smoothDt, smoothDt * 1000.0f);
-
-            ImGui::End();
         }
-
-        // ── Keyboard shortcut hint (bottom-left) ─────────────────────
-        {
-            ImGui::SetNextWindowPos(
-                ImVec2(16.0f, static_cast<float>(wh) - 30.0f),
-                ImGuiCond_Always);
-            ImGui::SetNextWindowBgAlpha(0.0f);
-            ImGui::Begin("##Hints", nullptr,
-                ImGuiWindowFlags_NoTitleBar |
-                ImGuiWindowFlags_NoResize |
-                ImGuiWindowFlags_AlwaysAutoResize |
-                ImGuiWindowFlags_NoMove |
-                ImGuiWindowFlags_NoScrollbar |
-                ImGuiWindowFlags_NoSavedSettings |
-                ImGuiWindowFlags_NoFocusOnAppearing |
-                ImGuiWindowFlags_NoBringToFrontOnFocus |
-                ImGuiWindowFlags_NoNav);
-            ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.35f),
-                "F: Focus  R: Reset  T: TAA  N: Normals  ESC: Quit");
-            ImGui::End();
-        }
-
-        // ── 3D sensor labels ─────────────────────────────────────────
-        // Sensor positions must be in origin-centered world coords.
-        // The root entity transforms CRS coords: worldPt = scale*(crsPos - center)
-        if (floodScene.heightfield) {
-            const auto& hf = *floodScene.heightfield;
-            const float s = floodParams.sceneScale;
-            const float cx = static_cast<float>(hf.xllcorner + hf.extentX() * 0.5);
-            const float cy = static_cast<float>(hf.yllcorner + hf.extentY() * 0.5);
-            const float cz = (floodScene.minElevation + floodScene.maxElevation) * 0.5f;
-
-            app->overlay()->panelLabel3D(
-                Vector3((538500.0f - cx) * s, (296300.0f - cy) * s, (32.0f - cz) * s),
-                "HYDRO-40089", "Lielpechi Hydro\nWater Level Sensor");
-            app->overlay()->panelLabel3D(
-                Vector3((538480.0f - cx) * s, (296210.0f - cy) * s, (33.0f - cz) * s),
-                "MET-30058", "Lielpechi Met\nRainfall Sensor");
-        }
-
-    });
+    };
 
     // ── Main loop ────────────────────────────────────────────────────────
 
@@ -268,7 +239,7 @@ int main(int argc, char** argv)
     spdlog::info("  F focus, R reset, T TAA, N normals, ESC quit");
     spdlog::info("");
 
-    app->run({}, [&](float) {
+    app->run({}, [&](const float dt) {
         // ── Update water level if slider changed ─────────────────────
         if (std::abs(waterLevel - lastAppliedWaterLevel) > 0.05f) {
             const auto t0 = std::chrono::high_resolution_clock::now();
@@ -283,7 +254,7 @@ int main(int argc, char** argv)
             spdlog::info("[Flood] Water level: {:.1f} m (GPU MC: {:.1f} ms)",
                 waterLevel, gpuMcTimeMs);
         }
-
+        updatePanels(dt);
     });
 
     spdlog::info("*** VisuTwin City Flood Response Twin Demo Finished ***");

@@ -34,14 +34,10 @@
 //   B  cycle effects: ambient occlusion and bloom are on; B cycles them off
 //
 
-#define NS_PRIVATE_IMPLEMENTATION
-#define MTL_PRIVATE_IMPLEMENTATION
-#define MTK_PRIVATE_IMPLEMENTATION
-#define CA_PRIVATE_IMPLEMENTATION
-
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <cstdio>
 #include <future>
 #include <iterator>
 #include <numbers>
@@ -53,9 +49,6 @@
 #include "exampleApp.h"
 #include "../bridge/navierStokesScene.h"
 #include "scene/graphics/renderPassConstants.h"
-
-#define IMGUI_IMPL_METAL_CPP
-#include <imgui.h>
 
 
 using namespace visutwin::canvas;
@@ -235,7 +228,7 @@ int main()
 
     spdlog::info("*** VisuTwin Navier-Stokes Core Started ***");
 
-    auto app = vis::example::ExampleApp::create({.title = "VisuTwin — Navier-Stokes Core", .overlay = true});
+    auto app = vis::example::ExampleApp::create({.title = "VisuTwin — Navier-Stokes Core", .ui = true});
     if (!app) {
         return 1;
     }
@@ -374,46 +367,43 @@ int main()
 
     // ── Readout ─────────────────────────────────────────────────────────
 
-    app->onOverlay([&]() {
+    const Color muted(0.45f, 0.55f, 0.62f, 1.0f);
+    ui::Panel* readout = app->kit()->createPanel(app->uiScreen(), {.offset = Vector2(16.0f, 16.0f), .width = 360.0f,
+                                                                   .titleBar = false});
+    ui::Container* heading = readout->row();
+    heading->label("The vanishing core", {.bold = true, .color = Color(0.94f, 0.96f, 0.98f, 1.0f)});
+    heading->label("NAVIER-STOKES", {.color = muted});
+    readout->separator();
 
+    // The radius is the number the picture cannot show, because holding the
+    // core at a constant size is precisely dividing it out. Enough decimals
+    // that it keeps moving after it stops being a percentage.
+    readout->label("MAGNIFIED VIEW", {.color = muted});
+    ui::Label* radiusText = readout->label("");
+    ui::Label* speedText = readout->label("");
+    readout->label("CORE ENERGY", {.color = muted});
+    ui::ProgressBar* energyBar = readout->progressBar();
+    energyBar->setColor(Color(0.93f, 0.60f, 0.20f, 1.0f));
+    readout->separator();
+    ui::Label* caption = readout->label("", {.wrap = true});
+    ui::Label* tauText = readout->label("", {.color = muted});
+    ui::Label* colourText = readout->label("", {.color = muted});
+
+    const auto updateReadout = [&]() {
         const auto& collapse = core->collapse();
-
-        ImGui::SetNextWindowPos(ImVec2(16.0f, 16.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(360.0f, 0.0f));
-        ImGui::Begin("Core", nullptr,
-            ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar |
-            ImGuiWindowFlags_AlwaysAutoResize);
-
-        ImGui::TextColored(ImVec4(0.94f, 0.96f, 0.98f, 1.0f), "The vanishing core");
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.9f), "NAVIER-STOKES");
-        ImGui::Separator();
-        ImGui::Spacing();
-
-        // The radius is the number the picture cannot show, because holding the
-        // core at a constant size is precisely dividing it out. Enough decimals
-        // that it keeps moving after it stops being a percentage.
-        ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.9f), "MAGNIFIED VIEW");
-        ImGui::Text("Core radius   %.4g%% of start", 100.0 * collapse.radiusFraction);
-        ImGui::Text("Core speeds   %.4g x start", collapse.speedFactor);
-        ImGui::Spacing();
-
-        ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.9f), "CORE ENERGY");
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.93f, 0.60f, 0.20f, 1.0f));
-        char energyLabel[32];
-        std::snprintf(energyLabel, sizeof(energyLabel), "%.3g%%", 100.0 * collapse.energyFraction);
-        ImGui::ProgressBar(std::clamp(collapse.energyFraction, 0.0f, 1.0f),
-            ImVec2(-1.0f, ImGui::GetFontSize() * 0.85f), energyLabel);
-        ImGui::PopStyleColor();
-
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", captionFor(collapse));
-        ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.8f), "tau %.3g", collapse.tau);
-        ImGui::TextColored(ImVec4(0.45f, 0.55f, 0.62f, 0.8f), "colour: %s", nameOf(colorSource));
-        ImGui::End();
-    });
+        char text[96];
+        std::snprintf(text, sizeof(text), "Core radius   %.4g%% of start", 100.0 * collapse.radiusFraction);
+        radiusText->setText(text);
+        std::snprintf(text, sizeof(text), "Core speeds   %.4g x start", static_cast<double>(collapse.speedFactor));
+        speedText->setText(text);
+        energyBar->setFraction(std::clamp(collapse.energyFraction, 0.0f, 1.0f));
+        std::snprintf(text, sizeof(text), "%.3g%%", 100.0 * collapse.energyFraction);
+        energyBar->setOverlay(text);
+        caption->setText(captionFor(collapse));
+        std::snprintf(text, sizeof(text), "tau %.3g", static_cast<double>(collapse.tau));
+        tauText->setText(text);
+        colourText->setText(std::string("colour: ") + nameOf(colorSource));
+    };
 
     // ── Main loop ───────────────────────────────────────────────────────
 
@@ -499,7 +489,7 @@ int main()
         // Wait for the frame slot and the display BEFORE polling input, so the frame
         // shows input as fresh as it can be.
         engine->waitForNextFrame();
-        // The app hands each event to the overlay and the camera first; what is not taken
+        // The app hands each event to the panels and the camera first; what is not taken
         // here falls through to its standard keys (Escape quits; T and N toggle TAA and the
         // normal-map view).
         running = app->pollEvents([&](const SDL_Event& event) -> bool {
@@ -619,6 +609,7 @@ int main()
         }
 
         core->update();
+        updateReadout();
         engine->update(static_cast<float>(dtSeconds));
         engine->render();
     }

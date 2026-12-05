@@ -6,9 +6,10 @@
 // What every interactive example and demo sets up the same way, once: an SDL window with the
 // graphics device, an engine with the render, camera, animation, light and script systems and the
 // mouse, keyboard and touch devices camera controls read, the scene's look and environment atlas,
-// directional lights, an orbit camera framed on the content, an optional ImGui overlay, the frame
-// loop with the standard keys, and the teardown in the order the device needs (the overlay, the
-// atlas, the engine, the device, then SDL).
+// directional lights, an orbit camera framed on the content, optional panels drawn with the
+// engine's widget kit (framework/ui), the frame loop with the standard keys, and the teardown in
+// the order the device needs (the panels and their fonts, the atlas, the engine, the device, then
+// SDL).
 //
 // An example builds its own content between create() and run(), and keeps whatever owns engine
 // objects in locals declared AFTER the app, so they go before it.
@@ -29,10 +30,12 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "core/math/color.h"
+#include "core/math/vector2.h"
 #include "core/math/vector3.h"
 #include "core/shape/boundingBox.h"
 #include "extras/script/cameraControls.h"
@@ -47,12 +50,14 @@
 #include "framework/components/light/lightComponentSystem.h"
 #include "framework/components/render/renderComponent.h"
 #include "framework/components/render/renderComponentSystem.h"
+#include "framework/components/screen/screenComponent.h"
 #include "framework/components/screen/screenComponentSystem.h"
 #include "framework/components/script/scriptComponent.h"
 #include "framework/components/script/scriptComponentSystem.h"
 #include "framework/engine.h"
 #include "framework/entity.h"
-#include "viz/overlay/imguiOverlay.h"
+#include "framework/handlers/fontResource.h"
+#include "framework/ui/widgets.h"
 #include "platform/graphics/graphicsDeviceCreate.h"
 #include "platform/input/keyboard.h"
 #include "platform/input/mouse.h"
@@ -134,7 +139,8 @@ namespace vis::example
             std::string title = "VisuTwin";
             int width = 1100;           ///< The window, in points.
             int height = 800;
-            bool overlay = false;       ///< An ImGui overlay, drawn after each frame (onOverlay).
+            /// The widget kit (kit()) and a screen in window points for its panels (uiScreen()).
+            bool ui = false;
             bool screen = false;        ///< The screen and element systems, which a colorLegend draws with.
         };
 
@@ -202,7 +208,9 @@ namespace vis::example
             engineOptions.registerComponentSystem<AnimationComponentSystem>();
             engineOptions.registerComponentSystem<LightComponentSystem>();
             engineOptions.registerComponentSystem<ScriptComponentSystem>();
-            if (options.screen) {
+            if (options.ui) {
+                ui::WidgetKit::registerSystems(engineOptions);
+            } else if (options.screen) {
                 engineOptions.registerComponentSystem<ScreenComponentSystem>();
                 engineOptions.registerComponentSystem<ElementComponentSystem>();
             }
@@ -212,11 +220,8 @@ namespace vis::example
             app->_engine->setCanvasResolution(ResolutionMode::RESOLUTION_AUTO);
             app->_engine->start();
 
-            if (options.overlay) {
-                app->_overlay = std::make_unique<ImGuiOverlay>();
-                app->_overlay->init(app->_device.get(), app->_window);
-                ExampleApp* self = app.get();
-                app->_engine->on("postrender", [self]() { self->drawOverlay(); });
+            if (options.ui && !app->createUi()) {
+                return nullptr;
             }
             return app;
         }
@@ -226,10 +231,10 @@ namespace vis::example
 
         ~ExampleApp()
         {
-            if (_overlay) {
-                _overlay->shutdown();
-                _overlay.reset();
-            }
+            // The panels draw with the kit's texture and the fonts.
+            _kit.reset();
+            _font.reset();
+            _boldFont.reset();
             // The scene holds the atlas's texture by raw pointer, and the texture needs the device.
             if (_engine && _engine->scene()) {
                 _engine->scene()->setEnvAtlas(nullptr);
@@ -259,8 +264,10 @@ namespace vis::example
         [[nodiscard]] visutwin::canvas::Scene& scene() const { return *_engine->scene(); }
         [[nodiscard]] const std::shared_ptr<visutwin::canvas::GraphicsDevice>& device() const { return _device; }
         [[nodiscard]] SDL_Window* window() const { return _window; }
-        /// The overlay (Options::overlay), or null.
-        [[nodiscard]] visutwin::canvas::ImGuiOverlay* overlay() const { return _overlay.get(); }
+        /// The widget kit (Options::ui), or null; its panels go with the app.
+        [[nodiscard]] visutwin::canvas::ui::WidgetKit* kit() const { return _kit.get(); }
+        /// The screen the kit's panels go on (Options::ui), or null.
+        [[nodiscard]] visutwin::canvas::Entity* uiScreen() const { return _uiScreen; }
         [[nodiscard]] OrbitCamera& camera() { return _camera; }
 
         /// The window's size now, in points: what screen-space line widths are given in.
@@ -359,15 +366,27 @@ namespace vis::example
             return _camera;
         }
 
-        /// What the overlay draws each frame, between its begin and end (Options::overlay).
-        void onOverlay(std::function<void()> draw) { _overlayDraw = std::move(draw); }
+        /// Where `world` is in the kit's screen (window points from the top left), or nothing when
+        /// it is behind the camera: where a label pinned to a point in the scene goes.
+        [[nodiscard]] std::optional<visutwin::canvas::Vector2> projectToUi(const visutwin::canvas::Vector3& world) const
+        {
+            if (!_camera.camera) {
+                return std::nullopt;
+            }
+            const auto [w, h] = windowSize();
+            const auto screen = _camera.camera->worldToScreen(world, w, h);
+            if (screen.getZ() <= 0.0f) {
+                return std::nullopt;
+            }
+            return visutwin::canvas::Vector2(screen.getX(), screen.getY());
+        }
 
         /// Runs at teardown once the engine is gone and before the device is: where GPU
         /// resources the engine's entities used (and something else still owns) are released.
         void afterEngineDestroyed(std::function<void()> release) { _afterEngine = std::move(release); }
 
-        /// Delivers the pending events: each to the overlay, then to the engine's input devices
-        /// (the camera's controls stop while the overlay holds the mouse), then to `onEvent`.
+        /// Delivers the pending events: each to the engine (its panels first, then its input
+        /// devices; the camera's controls stop for a press that began on a panel), then to `onEvent`.
         /// When `onEvent` does not take a key (returns false), the standard keys apply: Escape
         /// quits, F focuses, R resets the camera, T toggles TAA, Y its quality, [ and ] its
         /// jitter, N the normal-map debug view. False once the window is to close.
@@ -376,15 +395,8 @@ namespace vis::example
             bool open = true;
             SDL_Event event;
             while (SDL_PollEvent(&event)) {
-                if (_overlay) {
-                    // Both always: whether ImGui recognised an event is not whether it owns it.
-                    // What decides that is its capture flag, read after.
-                    _overlay->processEvent(event);
-                }
                 _engine->handleInputEvent(event);
-                if (_overlay && _camera.controls) {
-                    _camera.controls->setInputBlocked(_overlay->wantCaptureMouse());
-                }
+                trackUiPress(event);
                 if (event.type == SDL_EVENT_QUIT) {
                     open = false;
                     continue;
@@ -481,21 +493,48 @@ namespace vis::example
             return true;
         }
 
-        void drawOverlay()
+        bool createUi()
         {
             using namespace visutwin::canvas;
-            const auto [w, h] = windowSize();
-            _overlay->setWindowSize(static_cast<int>(w), static_cast<int>(h));
-            if (_camera.camera && _camera.camera->camera()) {
-                const Matrix4 view = _camera.entity->worldTransform().inverse();
-                _overlay->setViewProjection(_camera.camera->camera()->projectionMatrix() * view);
+            const auto load = [this](const char* name) {
+                const auto font = loadBitmapFontResource(canvasAsset(name), _device);
+                return std::unique_ptr<FontResource>(font ? *font : nullptr);
+            };
+            _font = load("fonts/roboto-regular.json");
+            _boldFont = load("fonts/roboto-bold.json");
+            if (!_font) {
+                spdlog::error("No UI font at {} (set VISUTWIN_ENGINE_ASSETS to the engine's assets)",
+                    canvasAsset("fonts/roboto-regular.json"));
+                return false;
             }
-            _overlay->beginFrame();
-            if (_overlayDraw) {
-                _overlayDraw();
+            _kit = std::make_unique<ui::WidgetKit>(_engine.get(), ui::Theme{.font = _font.get(), .boldFont = _boldFont.get()});
+            _uiScreen = _kit->createScreen()->entity();
+            return true;
+        }
+
+        // A pointer over a panel is the panel's: the camera must not turn or zoom under it. A drag
+        // that began in the scene keeps the camera wherever it goes; one that began on a panel
+        // never moves it.
+        void trackUiPress(const SDL_Event& event)
+        {
+            if (!_kit) {
+                return;
             }
-            _overlay->endFrame();
-            _overlay->renderToGPU();
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (_buttonsDown++ == 0) {
+                    _pressOnUi = _engine->pointerOverUi();
+                }
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && _buttonsDown > 0) {
+                if (--_buttonsDown == 0) {
+                    _pressOnUi = false;
+                }
+            } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                _buttonsDown = 0;
+                _pressOnUi = false;
+            }
+            if (_camera.controls) {
+                _camera.controls->setInputBlocked(_pressOnUi || (_engine->pointerOverUi() && _buttonsDown == 0));
+            }
         }
 
         bool _sdl = false;
@@ -503,8 +542,12 @@ namespace vis::example
         SDL_Renderer* _renderer = nullptr;
         std::shared_ptr<visutwin::canvas::GraphicsDevice> _device;
         std::shared_ptr<visutwin::canvas::Engine> _engine;
-        std::unique_ptr<visutwin::canvas::ImGuiOverlay> _overlay;
-        std::function<void()> _overlayDraw;
+        std::unique_ptr<visutwin::canvas::FontResource> _font;
+        std::unique_ptr<visutwin::canvas::FontResource> _boldFont;
+        std::unique_ptr<visutwin::canvas::ui::WidgetKit> _kit;
+        visutwin::canvas::Entity* _uiScreen = nullptr;
+        int _buttonsDown = 0;
+        bool _pressOnUi = false;
         std::function<void()> _afterEngine;
         std::unique_ptr<visutwin::canvas::Asset> _envAtlas;
         OrbitCamera _camera;

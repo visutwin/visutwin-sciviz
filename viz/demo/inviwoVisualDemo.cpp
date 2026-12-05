@@ -24,11 +24,6 @@
 // procedural generators for Mode 1 (cloud density instead of thermal plume).
 //
 
-#define NS_PRIVATE_IMPLEMENTATION
-#define MTL_PRIVATE_IMPLEMENTATION
-#define MTK_PRIVATE_IMPLEMENTATION
-#define CA_PRIVATE_IMPLEMENTATION
-
 #include "inviwoVisualDemo.h"
 
 #include <SDL3/SDL.h>
@@ -36,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -110,11 +106,7 @@
 #include "../temporal/timelineState.h"
 #include "../types/vectorTypes.h"
 #include "../volume.h"
-#include "viz/overlay/imguiOverlay.h"
 #include "../examples/exampleApp.h"
-#define IMGUI_IMPL_METAL_CPP
-#include <imgui.h>
-#include <implot.h>
 
 namespace vis
 {
@@ -1050,7 +1042,7 @@ namespace vis
         spdlog::info("*** VisuTwin Inviwo Visual Demo Started ***");
 
         auto app = example::ExampleApp::create(
-            {.title = "VisuTwin — Hurricane Isabel Multi-Modal Visualization", .width = 1280, .height = 900, .overlay = true});
+            {.title = "VisuTwin — Hurricane Isabel Multi-Modal Visualization", .width = 1280, .height = 900, .ui = true});
         if (!app) {
             return 1;
         }
@@ -1380,9 +1372,7 @@ namespace vis
         spdlog::info("");
         spdlog::info("Current mode: 1 (Tornado + Plume), TF: {}", tfNames[currentTfIndex]);
 
-        // ── ImGui overlay ─────────────────────────────────────────────
-
-        auto& imguiOverlay = *app->overlay();
+        // ── Panels ────────────────────────────────────────────────────
 
         bool showOverlay = true;
 
@@ -1392,111 +1382,72 @@ namespace vis
             "Nucleon + Sensors", "Metaball Gallery", "Temporal Navigation"
         };
 
-        // Register "postrender" callback to render ImGui after all 3D passes
-        // but before the frame is presented.
-        // The app sets the window size and the view-projection (for 3D labels) each frame.
-        app->onOverlay([&]() {
-            const int ww = static_cast<int>(app->windowSize().first);
-            const int wh = static_cast<int>(app->windowSize().second);
+        const Color accent(0.22f, 0.74f, 0.97f, 1.0f);
+        const Color muted(0.58f, 0.64f, 0.72f, 1.0f);
+        ui::WidgetKit& kit = *app->kit();
+        Entity* uiScreen = app->uiScreen();
+
+        // ── Status bar (top-right) ───────────────────────────────────
+        ui::Panel* status = kit.createPanel(uiScreen, {.corner = ui::PanelCorner::TopRight,
+            .offset = Vector2(16.0f, 16.0f), .width = 280.0f, .titleBar = false});
+        ui::Container* statusHeading = status->row();
+        statusHeading->label("VisuTwin Engine", {.bold = true, .color = accent});
+        statusHeading->label("v0.1", {.color = muted});
+        status->separator();
+        ui::Label* modeText = status->label("");
+        ui::Label* tfText = status->label("", {.color = muted});
+        ui::Label* fpsText = status->label("", {.color = muted});
+        float smoothDt = 0.016f;
+
+        // ── Mode 5: Temporal control panel (bottom) ──────────────────
+        ui::Panel* timelineBar = kit.createPanel(uiScreen, {.corner = ui::PanelCorner::BottomLeft,
+            .offset = Vector2(16.0f, 16.0f), .width = app->windowSize().first - 32.0f, .titleBar = false});
+        ui::Container* transport = timelineBar->row();
+        ui::Button* playButton = transport->button(timeline.playing ? "||" : ">", [&]() { timeline.togglePlayback(); });
+        ui::Label* playbackText = transport->label("", {.color = muted});
+        ui::Slider* scrubber = timelineBar->slider("", 0.0f, static_cast<float>(std::max(timeline.totalTimesteps - 1, 1)),
+            static_cast<float>(timeline.currentTime), [&](const float value) {
+                timeline.currentTime = value;
+                timeline.playing = false;
+            }, {.format = "t = %.1f"});
+
+        // ── Keyboard shortcut hint (bottom-left) ─────────────────────
+        ui::Panel* hints = kit.createPanel(uiScreen, {.corner = ui::PanelCorner::BottomLeft,
+            .offset = Vector2(8.0f, 8.0f), .width = 420.0f, .titleBar = false, .opacity = 0.0f});
+        hints->label("1-5: Mode  C: TF  T: TAA  F: Focus  R: Reset", {.color = Color(0.58f, 0.64f, 0.72f, 0.6f)});
+
+        const auto updatePanels = [&](const float dt) {
+            status->setVisible(showOverlay);
+            hints->setVisible(showOverlay && currentMode != 4);
+            timelineBar->setVisible(showOverlay && currentMode == 4);
             if (!showOverlay) {
                 return;
             }
-
-            // ── Status bar (top-right) ───────────────────────────────
-            {
-                const float panelW = 280.0f;
-                ImGui::SetNextWindowPos(
-                    ImVec2(static_cast<float>(ww) - panelW - 16.0f, 16.0f),
-                    ImGuiCond_Always);
-                ImGui::SetNextWindowSize(ImVec2(panelW, 0.0f));
-                ImGui::Begin("##StatusPanel", nullptr,
-                    ImGuiWindowFlags_NoTitleBar |
-                    ImGuiWindowFlags_NoResize |
-                    ImGuiWindowFlags_NoMove |
-                    ImGuiWindowFlags_NoScrollbar |
-                    ImGuiWindowFlags_NoSavedSettings |
-                    ImGuiWindowFlags_AlwaysAutoResize);
-
-                ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f), "VisuTwin Engine");
-                ImGui::SameLine();
-                ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.6f), "v0.1");
-
-                ImGui::Separator();
-
-                ImGui::Text("Mode %d: %s", currentMode + 1, modeNames[currentMode]);
-                ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                    "TF: %s", tfNames[currentTfIndex].c_str());
-
-                // Frame time (smoothed via ImGui's own delta)
-                const float imDt = ImGui::GetIO().DeltaTime;
-                static float smoothDt = 0.016f;
-                smoothDt = smoothDt * 0.95f + imDt * 0.05f;
-                ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                    "%.1f FPS (%.2f ms)", 1.0f / smoothDt, smoothDt * 1000.0f);
-
-                ImGui::End();
+            char text[96];
+            std::snprintf(text, sizeof(text), "Mode %d: %s", currentMode + 1, modeNames[currentMode]);
+            modeText->setText(text);
+            tfText->setText("TF: " + tfNames[currentTfIndex]);
+            if (dt > 0.0f) {
+                smoothDt = smoothDt * 0.95f + dt * 0.05f;
             }
+            std::snprintf(text, sizeof(text), "%.1f FPS (%.2f ms)", 1.0f / smoothDt, smoothDt * 1000.0f);
+            fpsText->setText(text);
 
-            // ── Mode 5: Temporal control panel (bottom) ──────────────
             if (currentMode == 4) {
-                const float barH = 60.0f;
-                ImGui::SetNextWindowPos(
-                    ImVec2(16.0f, static_cast<float>(wh) - barH - 16.0f),
-                    ImGuiCond_Always);
-                ImGui::SetNextWindowSize(
-                    ImVec2(static_cast<float>(ww) - 32.0f, barH));
-                ImGui::Begin("##TimelineBar", nullptr,
-                    ImGuiWindowFlags_NoTitleBar |
-                    ImGuiWindowFlags_NoResize |
-                    ImGuiWindowFlags_NoMove |
-                    ImGuiWindowFlags_NoScrollbar |
-                    ImGuiWindowFlags_NoSavedSettings);
-
-                // Play/pause + timeline scrubber
-                if (ImGui::Button(timeline.playing ? "||" : ">", ImVec2(28, 28))) {
-                    timeline.togglePlayback();
+                timelineBar->setWidth(app->windowSize().first - 32.0f);
+                playButton->setText(timeline.playing ? "||" : ">");
+                scrubber->setRange(0.0f, static_cast<float>(std::max(timeline.totalTimesteps - 1, 1)));
+                if (std::abs(scrubber->value() - static_cast<float>(timeline.currentTime)) > 1.0e-3f) {
+                    scrubber->setValue(static_cast<float>(timeline.currentTime));
                 }
-                ImGui::SameLine();
-
-                float scrubTime = static_cast<float>(timeline.currentTime);
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 220.0f);
-                if (ImGui::SliderFloat("##timeline", &scrubTime, 0.0f,
-                        static_cast<float>(timeline.totalTimesteps - 1), "t = %.1f")) {
-                    timeline.currentTime = scrubTime;
-                    timeline.playing = false;
-                }
-                ImGui::SameLine();
-
-                ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.8f),
-                    "Speed: %.1fx  %s  %s",
-                    timeline.playbackSpeed,
+                std::snprintf(text, sizeof(text), "Speed: %.1fx  %s  %s",
+                    static_cast<double>(timeline.playbackSpeed),
                     timeline.looping ? "Loop" : "Once",
                     timeline.interpMode == TemporalInterpolation::Nearest ? "Near" :
                     timeline.interpMode == TemporalInterpolation::Linear ? "Lerp" : "CR");
-
-                ImGui::End();
+                playbackText->setText(text);
             }
-
-            // ── Keyboard shortcut hint (bottom-left) ─────────────────
-            {
-                ImGui::SetNextWindowPos(ImVec2(16.0f, static_cast<float>(wh) - 30.0f),
-                    ImGuiCond_Always);
-                ImGui::SetNextWindowBgAlpha(0.0f);
-                ImGui::Begin("##Hints", nullptr,
-                    ImGuiWindowFlags_NoTitleBar |
-                    ImGuiWindowFlags_NoResize |
-                    ImGuiWindowFlags_AlwaysAutoResize |
-                    ImGuiWindowFlags_NoMove |
-                    ImGuiWindowFlags_NoScrollbar |
-                    ImGuiWindowFlags_NoSavedSettings |
-                    ImGuiWindowFlags_NoFocusOnAppearing |
-                    ImGuiWindowFlags_NoBringToFrontOnFocus |
-                    ImGuiWindowFlags_NoNav);
-                ImGui::TextColored(ImVec4(0.58f, 0.64f, 0.72f, 0.35f),
-                    "1-5: Mode  C: TF  T: TAA  F: Focus  R: Reset");
-                ImGui::End();
-            }
-        });
+        };
 
         // ── Main loop ──────────────────────────────────────────────────
 
@@ -1508,21 +1459,9 @@ namespace vis
             // Wait for the frame slot and the display BEFORE polling input, so the frame
             // shows input as fresh as it can be.
             engine->waitForNextFrame();
-            // The app hands each event to the overlay and the camera first; Escape and the
+            // The app hands each event to the panels and the camera first; Escape and the
             // keys not taken here fall through to its standard ones.
             running = app->pollEvents([&](const SDL_Event& event) -> bool {
-                // Nothing reaches the controls below while ImGui is using the input.
-                if (imguiOverlay.wantCaptureKeyboard() &&
-                    (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)) {
-                    return true;
-                }
-                if (imguiOverlay.wantCaptureMouse() &&
-                    (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-                     event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
-                     event.type == SDL_EVENT_MOUSE_MOTION ||
-                     event.type == SDL_EVENT_MOUSE_WHEEL)) {
-                    return true;
-                }
                 if (event.type == SDL_EVENT_KEY_DOWN) {
                     const auto key = event.key.key;
 
@@ -1687,6 +1626,7 @@ namespace vis
                 }
             }
 
+            updatePanels(static_cast<float>(dtSeconds));
             engine->update(static_cast<float>(dtSeconds));
             engine->render();
             ++frameCounter;
