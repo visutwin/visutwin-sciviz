@@ -22,12 +22,6 @@
     { "name": "assimp" },
     { "name": "boost-core" },
     { "name": "nlohmann-json" },
-    {
-      "name": "imgui",
-      "default-features": false,
-      "features": [ "docking-experimental", "metal-binding", "sdl3-binding" ]
-    },
-    { "name": "implot" },
     { "name": "joltphysics" },
     { "name": "ktx" },
     { "name": "shader-slang", "version>=": "2026.20" }

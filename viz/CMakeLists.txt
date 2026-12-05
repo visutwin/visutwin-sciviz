@@ -28,9 +28,8 @@ endfunction()
 #
 # viz/insitu and viz/types use nothing but the standard library, POSIX and the
 # header-only nlohmann-json (the JSON-RPC control channel), so a simulation can push
-# timesteps into the visualization pipeline without linking the engine, ImGui or the
-# rest of viz. Exported on its own for exactly that reason;
-# visutwin-viz below builds on it.
+# timesteps into the visualization pipeline without linking the engine or the rest of
+# viz. Exported on its own for exactly that reason; visutwin-viz below builds on it.
 add_library(visutwin-viz-insitu INTERFACE)
 add_library(visutwin::viz-insitu ALIAS visutwin-viz-insitu)
 set_target_properties(visutwin-viz-insitu PROPERTIES EXPORT_NAME viz-insitu)
@@ -40,34 +39,6 @@ target_include_directories(visutwin-viz-insitu
     INTERFACE
         $<BUILD_INTERFACE:${VISUTWIN_VIZ_ROOT_DIR}>
         $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
-
-# ── The ImGui/ImPlot overlay (viz/overlay/imguiOverlay.h) ──────────────
-#
-# A HUD drawn over an engine frame, on Metal and (when the engine has it) Vulkan. viz's own
-# panels use the engine's widget kit (framework/ui); this stays, exported, only for robotics'
-# HUD until that moves to the kit too. An engine package built with Vulkan needs imgui's
-# vulkan-binding feature in this manifest.
-add_library(visutwin-viz-overlay STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/overlay/imguiOverlay.cpp
-)
-if(APPLE)
-    target_sources(visutwin-viz-overlay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/overlay/imguiMetalBridge.mm)
-endif()
-add_library(visutwin::viz-overlay ALIAS visutwin-viz-overlay)
-set_target_properties(visutwin-viz-overlay PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
-    EXPORT_NAME viz-overlay)
-target_compile_features(visutwin-viz-overlay PUBLIC cxx_std_23)
-target_include_directories(visutwin-viz-overlay
-    PUBLIC
-        $<BUILD_INTERFACE:${VISUTWIN_VIZ_ROOT_DIR}>
-        $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
-target_link_libraries(visutwin-viz-overlay
-    PUBLIC
-        visutwin::engine
-        imgui::imgui
-        implot::implot
-)
 
 # ── The engine-free core (compiled; the standard library only) ─────────
 #
@@ -241,16 +212,13 @@ visutwin_viz_interactive(visutwin-fields com.visutwin.fields)
 
 # ── Install and export ─────────────────────────────────────────────────
 # Packaged: the in-situ API (header-only, no dependencies, which is what a simulation coupling
-# to viz needs) and the overlay (for robotics' HUD). The renderer side (visutwin-viz)
-# still expects a source checkout.
+# to viz needs). The renderer side (visutwin-viz) still expects a source checkout.
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-install(TARGETS visutwin-viz-insitu visutwin-viz-overlay EXPORT VisuTwinVizTargets
+install(TARGETS visutwin-viz-insitu EXPORT VisuTwinVizTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     INCLUDES DESTINATION ${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR})
-install(FILES "${VISUTWIN_VIZ_ROOT_DIR}/viz/overlay/imguiOverlay.h"
-    DESTINATION "${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}/viz/overlay")
 
 foreach(_dir IN ITEMS insitu types)
     install(DIRECTORY "${VISUTWIN_VIZ_ROOT_DIR}/viz/${_dir}"

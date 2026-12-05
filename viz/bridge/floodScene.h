@@ -109,7 +109,7 @@ namespace vis
     // ── Update water level ───────────────────────────────────────────
 
     /// Regenerate the flood isosurface at a new water level.
-    /// Called from the ImGui slider in the main loop.
+    /// Called from the panel's slider in the main loop.
     void updateFloodWaterLevel(
         FloodSceneResult& scene,
         visutwin::canvas::GraphicsDevice* device,

@@ -36,11 +36,9 @@ endif()
 find_package(VisuTwinEngine CONFIG REQUIRED)
 message(STATUS "visutwin-engine: ${VisuTwinEngine_DIR} (shared=${VISUTWIN_ENGINE_SHARED})")
 
-# ── ImGui / ImPlot (viz's own deps, not in the engine) ────────────────────
+# ── viz's own deps, not in the engine ────────────────────────────────────
 # JSON-RPC for the in-situ control channel (viz/insitu/rpc.h).
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(imgui CONFIG REQUIRED)
-find_package(implot CONFIG REQUIRED)
 
 # OBJCXX is enabled in the project() declaration above
 
