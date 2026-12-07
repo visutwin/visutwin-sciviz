@@ -161,13 +161,14 @@ int main(int argc, char** argv)
                                                 .width = 420.0f, .titleBar = false, .opacity = 0.0f});
     hints->label("F: Focus  R: Reset  T: TAA  N: Normals  ESC: Quit", {.color = Color(0.58f, 0.64f, 0.72f, 0.6f)});
 
-    // Labels need origin-centred world coords: worldPt = scale * (crsPos - center).
+    // Labels need centred world coords: worldPt = scale * (crsPos - center).
     std::vector<SceneLabel> sensorLabels;
     if (floodScene.heightfield) {
         const auto& hf = *floodScene.heightfield;
         const float s = floodParams.sceneScale;
-        const float cx = static_cast<float>(hf.xllcorner + hf.extentX() * 0.5);
-        const float cy = static_cast<float>(hf.yllcorner + hf.extentY() * 0.5);
+        // In doubles until the centre is taken off: map coordinates are too large for floats.
+        const double cx = hf.xllcorner + hf.extentX() * 0.5;
+        const double cy = hf.yllcorner + hf.extentY() * 0.5;
         const float cz = (floodScene.minElevation + floodScene.maxElevation) * 0.5f;
         const auto addLabel = [&](const Vector3& world, const char* title, const char* line1, const char* line2) {
             ui::Panel* panel = kit.createPanel(screen, {.width = 170.0f, .titleBar = false,
@@ -177,9 +178,9 @@ int main(int argc, char** argv)
             panel->label(line2, {.color = kMuted});
             sensorLabels.push_back({world, panel});
         };
-        addLabel(Vector3((538500.0f - cx) * s, (296300.0f - cy) * s, (32.0f - cz) * s),
+        addLabel(Vector3(static_cast<float>(538500.0 - cx) * s, static_cast<float>(296300.0 - cy) * s, (32.0f - cz) * s),
                  "HYDRO-40089", "Lielpechi Hydro", "Water Level Sensor");
-        addLabel(Vector3((538480.0f - cx) * s, (296210.0f - cy) * s, (33.0f - cz) * s),
+        addLabel(Vector3(static_cast<float>(538480.0 - cx) * s, static_cast<float>(296210.0 - cy) * s, (33.0f - cz) * s),
                  "MET-30058", "Lielpechi Met", "Rainfall Sensor");
     }
 

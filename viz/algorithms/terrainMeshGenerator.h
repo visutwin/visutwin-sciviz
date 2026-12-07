@@ -29,6 +29,9 @@ namespace vis
     {
         std::vector<TerrainVertex> vertices;
         std::vector<uint32_t> indices;
+        /// Where the vertices' zero is: the heightfield's corner, kept in doubles so positions
+        /// in a map projection's millions stay exact to the cell.
+        Vec3d origin{0.0, 0.0, 0.0};
 
         [[nodiscard]] bool empty() const { return vertices.empty(); }
         [[nodiscard]] size_t vertexCount() const { return vertices.size(); }
@@ -117,8 +120,10 @@ namespace vis
         result.indices.reserve(triCount * 3);
 
 
-        const auto originX = static_cast<float>(hf.xllcorner);
-        const auto originY = static_cast<float>(hf.yllcorner);
+        // Relative to the source's corner (a downsampled grid may start a little off it).
+        result.origin = {srcHf.xllcorner, srcHf.yllcorner, 0.0};
+        const auto originX = static_cast<float>(hf.xllcorner - srcHf.xllcorner);
+        const auto originY = static_cast<float>(hf.yllcorner - srcHf.yllcorner);
 
         for (int row = 0; row < ny; ++row) {
             for (int col = 0; col < nx; ++col) {

@@ -2,14 +2,15 @@
 // Copyright 2025-2026 Arnis Lektauers
 //
 // A simulation on its own thread publishes a density volume and a velocity field through a
-// CoProcessingStore; the window records them into time series and shows the latest as a slice,
-// a shell and glyphs. The record (the last 120 steps) can be stopped, stepped and played back
+// CoProcessingStore; the window records each step as a data set in a time series and shows the
+// latest as a slice, a shell and glyphs, each picking its array by name. The record (the last 120 steps) can be stopped, stepped and played back
 // while the simulation runs on.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
 //   F  focus    R  reset camera    ESC  quit
 //   L  follow the simulation      Space  play / pause the record      [ ]  a step back / on
+//   S  the slice shows density / speed (or start on speed: visutwin-insitu-series speed)
 //
 
 #include <algorithm>
@@ -17,11 +18,13 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <string_view>
 #include <thread>
 
 #include "core/log.h"
 #include "exampleApp.h"
 #include "../components/colorLegend.h"
+#include "../components/dataSetSource.h"
 #include "../components/glyphs.h"
 #include "../components/isosurface.h"
 #include "../components/slice.h"
@@ -105,7 +108,7 @@ namespace
     }
 }
 
-int main()
+int main(const int argc, char** argv)
 {
     log::init();
     spdlog::info("*** VisuTwin In-Situ Series Example Started ***");
@@ -117,13 +120,11 @@ int main()
     app->setLook({.ambient = Color(0.35f, 0.35f, 0.4f, 1.0f), .exposure = 1.0f, .skyboxMip = 3, .skyboxIntensity = 0.25f});
 
     const auto store = std::make_shared<vis::CoProcessingStore>();
-    const auto volumes = std::make_shared<vis::TimeSeries<vis::Volume3D>>(120);
-    const auto fields = std::make_shared<vis::TimeSeries<vis::VectorField3D>>(120);
+    const auto results = std::make_shared<vis::TimeSeries<vis::DataSet>>(120);
     vis::InSituSeriesRecorder<vis::CoProcessingStore> recorder(store);
-    recorder.follow("density", volumes);
-    recorder.follow("velocity", fields);
+    recorder.followSet(results, {"density"}, {"velocity"});
 
-    // Each entity's source comes first, so its siblings draw this update's frame.
+    // Each entity's series comes first and its data set next, so the rest draw this update's frame.
     Entity* sliceEntity = nullptr;
     Entity* shellEntity = nullptr;
     Entity* glyphEntity = nullptr;
@@ -135,21 +136,25 @@ int main()
         spdlog::error("The timeSeries script is missing");
         return 1;
     }
+    vis::DataSetSource* sets[3] = {addScript<vis::DataSetSource>(app->engine(), sliceEntity),
+        addScript<vis::DataSetSource>(app->engine(), shellEntity), addScript<vis::DataSetSource>(app->engine(), glyphEntity)};
     auto* slice = addScript<vis::Slice>(app->engine(), sliceEntity);
     auto* shell = addScript<vis::Isosurface>(app->engine(), shellEntity);
     auto* glyphs = addScript<vis::Glyphs>(app->engine(), glyphEntity);
-    if (!slice || !shell || !glyphs) {
+    if (!sets[0] || !sets[1] || !sets[2] || !slice || !shell || !glyphs) {
         spdlog::error("A viz script is missing");
         return 1;
     }
-    sources[0]->setVolumes(volumes);
-    sources[1]->setVolumes(volumes);
-    sources[2]->setFields(fields);
+    for (auto* source : sources) source->setDataSets(results);
+    // Optionally start with the slice on speed: visutwin-insitu-series speed
+    const bool startOnSpeed = argc > 1 && std::string_view(argv[1]) == "speed";
+    sets[0]->setScalar(startOnSpeed ? "velocity" : "density");
+    sets[1]->setScalar("density");
 
     // A fixed window: the colours mean the same from step to step.
     slice->setNormal(Vector3(0.0f, 1.0f, 0.0f));
     slice->setWindowMin(0.0f);
-    slice->setWindowMax(1.2f);
+    slice->setWindowMax(startOnSpeed ? 1.8f : 1.2f);
     slice->setContours(6);
     shell->setIsovalue(0.5f);
     shell->setOpacity(0.45f);
@@ -193,7 +198,7 @@ int main()
     });
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
-    spdlog::info("L follow the simulation, Space play / pause the record, [ ] a step back / on");
+    spdlog::info("L follow the simulation, Space play / pause the record, [ ] a step back / on, S the slice shows density / speed");
 
     const auto each = [&](const auto& set) {
         for (auto* source : sources) set(*source);
@@ -216,6 +221,14 @@ int main()
                 spdlog::info("{} the record, {:.2f} to {:.2f}", play ? "Playing" : "Paused", sources[0]->timeMin(), sources[0]->timeMax());
                 return true;
             }
+            case SDLK_S: {
+                // A vector array picked as the scalar gives its magnitude.
+                const bool speed = sets[0]->scalar() == "density";
+                sets[0]->setScalar(speed ? "velocity" : "density");
+                slice->setWindowMax(speed ? 1.8f : 1.2f);
+                spdlog::info("The slice shows {}", speed ? "speed" : "density");
+                return true;
+            }
             case SDLK_LEFTBRACKET:
             case SDLK_RIGHTBRACKET: {
                 const float step = static_cast<float>(event.key.key == SDLK_RIGHTBRACKET ? kTimestep : -kTimestep);
@@ -234,8 +247,8 @@ int main()
     store->shutdown();
     simulation.join();
 
-    spdlog::info("{} steps simulated; the last {} kept, {:.2f} to {:.2f}", store->timestepCount(), volumes->size(), volumes->timeMin(),
-        volumes->timeMax());
+    spdlog::info("{} steps simulated; the last {} kept, {:.2f} to {:.2f}", store->timestepCount(), results->size(), results->timeMin(),
+        results->timeMax());
     spdlog::info("*** VisuTwin In-Situ Series Example Finished ***");
     return 0;
 }

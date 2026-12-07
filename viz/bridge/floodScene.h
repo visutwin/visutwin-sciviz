@@ -61,6 +61,9 @@ namespace vis
     {
         visutwin::canvas::Entity* rootEntity = nullptr;
         std::shared_ptr<Heightfield2D> heightfield;
+        /// The DEM's corner: everything under the root is placed about it, so a point at map
+        /// coordinates p is at (p - origin) in the root's space.
+        Vec3d origin{0.0, 0.0, 0.0};
         float currentWaterLevel = 0.0f;
         float minElevation = 0.0f;
         float maxElevation = 0.0f;

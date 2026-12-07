@@ -18,6 +18,7 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -37,6 +38,7 @@
 #include "viz/components/glyphs.h"
 #include "viz/components/probe.h"
 #include "viz/components/timeSeriesSource.h"
+#include "viz/components/dataSetSource.h"
 #include "viz/components/hyperstreamlines.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -73,8 +75,10 @@ namespace
         {
             std::shared_ptr<vis::TimeSeries<vis::Volume3D>> volumes;
             std::shared_ptr<vis::TimeSeries<vis::VectorField3D>> fields;
+            std::shared_ptr<vis::TimeSeries<vis::DataSet>> dataSets;
         };
         std::unordered_map<vtv_time_series, Series> series;
+        std::unordered_map<vtv_dataset, std::shared_ptr<vis::DataSet>> dataSets;
     };
 
     // Per engine; entries are only touched from their engine's thread, but the map is shared.
@@ -807,7 +811,8 @@ vt_status vtv_time_series_create(vt_engine* engine, const size_t capacity, vtv_t
             return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
         }
         EngineVolumes::Series series{std::make_shared<vis::TimeSeries<vis::Volume3D>>(capacity),
-            std::make_shared<vis::TimeSeries<vis::VectorField3D>>(capacity)};
+            std::make_shared<vis::TimeSeries<vis::VectorField3D>>(capacity),
+            std::make_shared<vis::TimeSeries<vis::DataSet>>(capacity)};
         const vtv_time_series id = nextVolume.fetch_add(1);
         const std::lock_guard lock(enginesMutex);
         volumes->series.emplace(id, std::move(series));
@@ -862,6 +867,7 @@ vt_status vtv_time_series_clear(vt_engine* engine, const vtv_time_series series)
         }
         target.volumes->clear();
         target.fields->clear();
+        target.dataSets->clear();
         return VT_OK;
     });
 }
@@ -929,6 +935,158 @@ vt_status vtv_entity_set_time_series(vt_engine* engine, const vt_entity entity, 
         }
         source->setVolumes(target.volumes);
         source->setFields(target.fields);
+        source->setDataSets(target.dataSets);
+        return VT_OK;
+    });
+}
+
+// Data sets
+
+namespace
+{
+    vt_status dataSetOf(vt_engine* engine, const vtv_dataset id, EngineVolumes*& volumes, std::shared_ptr<vis::DataSet>& out)
+    {
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes->dataSets.find(id);
+        if (it == volumes->dataSets.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no data set " + std::to_string(id) + " in this engine");
+        }
+        out = it->second;
+        return VT_OK;
+    }
+}
+
+vt_status vtv_dataset_create(vt_engine* engine, vtv_dataset* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        const vtv_dataset id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->dataSets.emplace(id, std::make_shared<vis::DataSet>());
+        *out = id;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_dataset_set_array(vt_engine* engine, const vtv_dataset set, const char* name, const uint64_t data)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        std::shared_ptr<vis::DataSet> target;
+        if (const vt_status status = dataSetOf(engine, set, volumes, target); status != VT_OK) {
+            return status;
+        }
+        if (!name || !*name) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an array needs a name");
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (const auto it = volumes->volumes.find(data); it != volumes->volumes.end()) {
+            target->set(name, vis::DataSet::Scalar(it->second));
+        } else if (const auto field = volumes->fields.find(data); field != volumes->fields.end()) {
+            target->set(name, vis::DataSet::Vector(field->second));
+        } else if (const auto tensor = volumes->tensors.find(data); tensor != volumes->tensors.end()) {
+            target->set(name, vis::DataSet::Tensor(tensor->second));
+        } else {
+            return fail(VT_ERROR_NOT_FOUND, "no volume, vector field or tensor field " + std::to_string(data) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_dataset_remove_array(vt_engine* engine, const vtv_dataset set, const char* name)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        std::shared_ptr<vis::DataSet> target;
+        if (const vt_status status = dataSetOf(engine, set, volumes, target); status != VT_OK) {
+            return status;
+        }
+        if (!name || !target->remove(name)) {
+            return fail(VT_ERROR_NOT_FOUND, std::string("the data set holds no array '") + (name ? name : "") + "'");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_dataset_array_count(vt_engine* engine, const vtv_dataset set, size_t* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        std::shared_ptr<vis::DataSet> target;
+        if (const vt_status status = dataSetOf(engine, set, volumes, target); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        *out = target->size();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_dataset_release(vt_engine* engine, const vtv_dataset set)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->dataSets.erase(set) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no data set " + std::to_string(set) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_dataset(vt_engine* engine, const vt_entity entity, const vtv_dataset set)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* source = viz<vis::DataSetSource>(*e);
+        if (!source) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no dataSet");
+        }
+        std::shared_ptr<vis::DataSet> target;
+        if (set != 0) {
+            EngineVolumes* volumes = nullptr;
+            if (const vt_status status = dataSetOf(engine, set, volumes, target); status != VT_OK) {
+                return status;
+            }
+        }
+        source->setDataSet(std::move(target));
+        return VT_OK;
+    });
+}
+
+vt_status vtv_time_series_push_dataset(vt_engine* engine, const vtv_time_series series, const double time, const vtv_dataset set)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes::Series target;
+        if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
+            return status;
+        }
+        EngineVolumes* volumes = nullptr;
+        std::shared_ptr<vis::DataSet> source;
+        if (const vt_status status = dataSetOf(engine, set, volumes, source); status != VT_OK) {
+            return status;
+        }
+        // A copy: the caller's set goes on to the next timestep.
+        if (!target.dataSets->push(time, std::make_shared<const vis::DataSet>(*source))) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the time is before the series' last, or not a number");
+        }
         return VT_OK;
     });
 }
@@ -1093,6 +1251,67 @@ namespace
         }
         return fail(VT_ERROR_NOT_FOUND, "no volume or vector field " + std::to_string(data) + " in this engine");
     }
+}
+
+namespace
+{
+    vt_status domainOf(vt_engine* engine, const uint64_t data, std::shared_ptr<void>& keep, vis::Domain3D*& domain,
+        std::function<void()>& touch)
+    {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (const auto it = volumes->volumes.find(data); it != volumes->volumes.end()) {
+            keep = it->second;
+            domain = &it->second->domain;
+            touch = [v = it->second] { v->touch(); };
+            return VT_OK;
+        }
+        if (const auto it = volumes->fields.find(data); it != volumes->fields.end()) {
+            keep = it->second;
+            domain = &it->second->domain;
+            touch = [f = it->second] { f->touch(); };
+            return VT_OK;
+        }
+        return fail(VT_ERROR_NOT_FOUND, "no volume or vector field " + std::to_string(data) + " in this engine");
+    }
+}
+
+vt_status vtv_data_set_origin(vt_engine* engine, const uint64_t data, const double origin[3])
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<void> keep;
+        vis::Domain3D* domain = nullptr;
+        std::function<void()> touch;
+        if (const vt_status status = domainOf(engine, data, keep, domain, touch); status != VT_OK) {
+            return status;
+        }
+        if (!origin || !std::isfinite(origin[0]) || !std::isfinite(origin[1]) || !std::isfinite(origin[2])) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an origin is three finite numbers");
+        }
+        domain->origin = {origin[0], origin[1], origin[2]};
+        touch();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_data_get_origin(vt_engine* engine, const uint64_t data, double origin[3])
+{
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<void> keep;
+        vis::Domain3D* domain = nullptr;
+        std::function<void()> touch;
+        if (const vt_status status = domainOf(engine, data, keep, domain, touch); status != VT_OK) {
+            return status;
+        }
+        if (!origin) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        for (size_t a = 0; a < 3; ++a) origin[a] = domain->origin[a];
+        return VT_OK;
+    });
 }
 
 vt_status vtv_data_set_axis(vt_engine* engine, const uint64_t data, const int axis, const char* name, const char* unit)

@@ -904,11 +904,9 @@ namespace vis::io
                 }
             }
             Vec3f spacing{float(spacingD[0]), float(spacingD[1]), float(spacingD[2])};
-            Domain3D domain;
-            for (int a = 0; a < 3; ++a) {
-                domain.min[a] = float(originD[a] + extent[2 * a] * spacingD[a]);
-                domain.max[a] = domain.min[a] + spacing[a] * float(std::max(d[a] - 1, 1));
-            }
+            // Far from zero, the first sample becomes the box's origin, kept in doubles.
+            const Domain3D domain = gridDomain({originD[0] + double(extent[0]) * spacingD[0], originD[1] + double(extent[2]) * spacingD[1],
+                originD[2] + double(extent[4]) * spacingD[2]}, {spacingD[0], spacingD[1], spacingD[2]}, d);
             if (scalarArray) {
                 auto v = std::make_shared<Volume3D>();
                 v->dims = d;
@@ -1101,8 +1099,11 @@ namespace vis::io
             s << "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\">\n";
             std::ostringstream extent;
             for (int a = 0; a < 3; ++a) extent << "0 " << dims[a] - 1 << (a < 2 ? " " : "");
-            s << "  <ImageData WholeExtent=\"" << extent.str() << "\" Origin=\"" << domain.min[0] << ' ' << domain.min[1] << ' ' << domain.min[2]
+            const Vec3d first = domain.globalMin();
+            s.precision(domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
+            s << "  <ImageData WholeExtent=\"" << extent.str() << "\" Origin=\"" << first[0] << ' ' << first[1] << ' ' << first[2]
               << "\" Spacing=\"";
+            s.precision(9);
             for (int a = 0; a < 3; ++a) s << (domain.max[a] - domain.min[a]) / float(std::max(dims[a] - 1, 1)) << (a < 2 ? " " : "");
             s << "\">\n    <Piece Extent=\"" << extent.str() << "\">\n      <PointData " << (components == 1 ? "Scalars" : "Vectors") << "=\""
               << escape(name) << "\">\n        <DataArray type=\"Float32\" Name=\"" << escape(name) << "\" NumberOfComponents=\"" << components

@@ -203,6 +203,43 @@ VTV_API vt_status vtv_time_series_release(vt_engine* engine, vtv_time_series ser
  *  what they last had). VT_ERROR_NO_TARGET without a timeSeries. */
 VTV_API vt_status vtv_entity_set_time_series(vt_engine* engine, vt_entity entity, vtv_time_series series);
 
+/* Data sets */
+
+/* The named arrays of one result, for the components of an entity with a dataSet
+ * (vt_component_add(..., "dataSet")): what each shows is picked by name through the properties
+ * dataSet.scalar, dataSet.vector and dataSet.tensor (empty: the first of its kind).
+ *
+ *     vtv_dataset_create(engine, &set);
+ *     vtv_dataset_set_array(engine, set, "pressure", volume);
+ *     vtv_dataset_set_array(engine, set, "velocity", field);
+ *     vtv_entity_set_dataset(engine, entity, set);
+ */
+typedef uint64_t vtv_dataset;
+
+VTV_API vt_status vtv_dataset_create(vt_engine* engine, vtv_dataset* out);
+
+/** Adds `data` (a vtv_volume, vtv_vector_field or vtv_tensor_field) under `name`, replacing the
+ *  array of that name. The array is shared, not copied: a later vtv_volume_update shows.
+ *  VT_ERROR_INVALID_ARGUMENT for an empty name, VT_ERROR_NOT_FOUND for no such data. */
+VTV_API vt_status vtv_dataset_set_array(vt_engine* engine, vtv_dataset set, const char* name, uint64_t data);
+
+/** VT_ERROR_NOT_FOUND when the set holds no array of that name. */
+VTV_API vt_status vtv_dataset_remove_array(vt_engine* engine, vtv_dataset set, const char* name);
+
+VTV_API vt_status vtv_dataset_array_count(vt_engine* engine, vtv_dataset set, size_t* out);
+
+/** Gives up the caller's reference; an entity still showing it keeps it alive. */
+VTV_API vt_status vtv_dataset_release(vt_engine* engine, vtv_dataset set);
+
+/** The set an entity's dataSet component hands out; 0 for none (the other components keep what
+ *  they last had). VT_ERROR_NO_TARGET without a dataSet. */
+VTV_API vt_status vtv_entity_set_dataset(vt_engine* engine, vt_entity entity, vtv_dataset set);
+
+/** Appends the set as it is now at `time`: its arrays are shared, so give each timestep arrays
+ *  of its own. Shown through an entity's timeSeries and dataSet together. Refusals as
+ *  vtv_time_series_push_volume. */
+VTV_API vt_status vtv_time_series_push_dataset(vt_engine* engine, vtv_time_series series, double time, vtv_dataset set);
+
 typedef enum vtv_seed_space
 {
     VTV_SEEDS_FIELD = 0,    /* the field's own coordinates (the entity's local space) */
@@ -258,6 +295,13 @@ VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entit
  *     vt_set_string(engine, axes, fontFile, "fonts/roboto-regular.json");
  *
  * Ticks are in data coordinates; labels need the font file and a camera. */
+
+/** Where the box of a volume or vector field has its zero, in the data's own coordinates (a map
+ *  projection, say), as three doubles: a point of the data is origin + its place in the box.
+ *  Keep the box near zero and the far part here, so coordinates in the millions lose nothing.
+ *  Files read with their origin far from zero come so. Zero by default. */
+VTV_API vt_status vtv_data_set_origin(vt_engine* engine, uint64_t data, const double origin[3]);
+VTV_API vt_status vtv_data_get_origin(vt_engine* engine, uint64_t data, double origin[3]);
 
 /** Names axis 0-2 of a data box and its unit. NULL leaves one as it is; "" clears it. Carried to
  *  volumes derived from a field. */

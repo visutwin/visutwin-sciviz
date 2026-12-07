@@ -348,6 +348,7 @@ namespace vis::io
         std::string encoding = "raw", dataFile;
         bool bigEndian = false, haveEndian = false;
         Vec3f spacing{1, 1, 1}, origin{0, 0, 0};
+        Vec3d originD{0, 0, 0};
         bool flipped[3] = {false, false, false};   // axes whose space direction is negative
         size_t byteSkip = 0;
         std::string content, sampleUnits;
@@ -393,6 +394,10 @@ namespace vis::io
                 const auto o = vector(value);
                 if (!o) return R::fail("unreadable NRRD space origin: " + value);
                 origin = *o;
+                // Again in doubles: the floats lose a map projection's metres.
+                std::string numbers = value;
+                std::replace_if(numbers.begin(), numbers.end(), [](const char c) { return c == '(' || c == ')' || c == ','; }, ' ');
+                std::istringstream(numbers) >> originD[0] >> originD[1] >> originD[2];
             } else if (field == "data file" || field == "datafile") {
                 dataFile = value;
             } else if (field == "byte skip" || field == "byteskip") {
@@ -450,6 +455,15 @@ namespace vis::io
             domain.max[a] = domain.min[a] + spacing[a] * float(dims[a] - 1);
             if (dims[a] == 1) domain.max[a] = origin[a] + spacing[a];   // a single sample still spans its spacing
         }
+        // Far from zero, the box is moved to start there and the place kept in doubles.
+        if (const Domain3D far = gridDomain(originD, {double(spacing[0]), double(spacing[1]), double(spacing[2])}, dims);
+            far.origin != Vec3d{0.0, 0.0, 0.0}) {
+            for (size_t a = 0; a < 3; ++a) {
+                domain.min[a] -= origin[a];
+                domain.max[a] -= origin[a];
+            }
+            domain.origin = originD;
+        }
         setGeometry(*v, dims, domain);
         v->data.resize(*count);
         if (auto why = fill(*v, *data, offset, *type, bigEndian, text); !why.empty()) return R::fail(why);
@@ -475,8 +489,14 @@ namespace vis::io
         head << "NRRD0004\n# written by visutwin-viz\ntype: float\ndimension: 3\nspace dimension: 3\n"
              << "sizes: " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << '\n'
              << "space directions: (" << spacing[0] << ",0,0) (0," << spacing[1] << ",0) (0,0," << spacing[2] << ")\n"
-             << "space origin: (" << v.domain.min[0] << ',' << v.domain.min[1] << ',' << v.domain.min[2] << ")\n"
-             << "encoding: raw\nendian: little\n";
+             << "space origin: (";
+        {
+            const Vec3d first = v.domain.globalMin();
+            head.precision(v.domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
+            head << first[0] << ',' << first[1] << ',' << first[2] << ")\n";
+            head.precision(9);
+        }
+        head << "encoding: raw\nendian: little\n";
         // A header line ends at its newline, so one inside a name cannot be written.
         auto oneLine = [](std::string s) {
             std::replace_if(s.begin(), s.end(), [](const char c) { return c == '\n' || c == '\r'; }, ' ');

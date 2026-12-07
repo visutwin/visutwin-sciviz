@@ -24,7 +24,7 @@ namespace vis
         float zPadding = 2.0f;          ///< Meters above/below the elevation range.
     };
 
-    /// Domain matches the DEM in XY and the padded elevation range in Z.
+    /// Domain matches the DEM in XY, about its corner (domain.origin), and the padded elevation range in Z.
     inline std::shared_ptr<Volume3D> generateFloodVolume(
         const Heightfield2D& srcHf,
         const FloodVolumeParams& params)
@@ -51,14 +51,11 @@ namespace vis
 
         auto volume = std::make_shared<Volume3D>();
         volume->dims = {nx, ny, nz};
-        volume->domain = Domain3D{
-            {static_cast<float>(hf.xllcorner),
-             static_cast<float>(hf.yllcorner),
-             zMin},
-            {static_cast<float>(hf.xllcorner + hf.extentX()),
-             static_cast<float>(hf.yllcorner + hf.extentY()),
-             zMax}
-        };
+        // About the source's corner, as the terrain mesh is: map coordinates stay in doubles.
+        const auto x0 = static_cast<float>(hf.xllcorner - srcHf.xllcorner);
+        const auto y0 = static_cast<float>(hf.yllcorner - srcHf.yllcorner);
+        volume->domain = Domain3D{{x0, y0, zMin}, {x0 + static_cast<float>(hf.extentX()), y0 + static_cast<float>(hf.extentY()), zMax}};
+        volume->domain.origin = {srcHf.xllcorner, srcHf.yllcorner, 0.0};
 
         const size_t totalVoxels = static_cast<size_t>(nx) *
                                    static_cast<size_t>(ny) *

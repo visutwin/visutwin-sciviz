@@ -54,6 +54,7 @@ visutwin_viz_add_unit_test(visutwin-viz-volume-shader-composer-tests volume-shad
 visutwin_viz_add_unit_test(visutwin-viz-volume-occupancy-tests volume-occupancy volumeOccupancyTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-slice-shader-tests slice-shader sliceShaderTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-probe-tests probe probeTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-data-set-tests data-set dataSetTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-opacity-tests volume-opacity volumeOpacityTests.cpp)
 
 # The symmetric 3x3 eigensolver against Eigen, as an oracle. Eigen is a test-only dependency,
@@ -102,6 +103,7 @@ if(TARGET visutwin-viz)
         hyperstreamlinesComponentTests.cpp ENGINE LABELS engine)
     visutwin_viz_add_unit_test(visutwin-viz-field-components-tests field-components
         fieldComponentsTests.cpp ENGINE LABELS engine)
+    visutwin_viz_add_unit_test(visutwin-viz-origin-tests origin originTests.cpp ENGINE LABELS engine)
 endif()
 
 # The C API, from C99 on the null backend, with the engine's C API beside it.

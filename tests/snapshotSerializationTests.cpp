@@ -276,13 +276,14 @@ int main()
         auto vol = std::make_shared<Volume3D>();
         vol->resize({2, 2, 2});
         snap.volumes["v"] = vol;
-        check(!deserializeSnapshot(forged(snap, 48)).has_value(), "a volume claiming 2^32-1 samples is refused, unallocated");
+        // Past the name: dims, spacing, box (36) and its origin in doubles (24).
+        check(!deserializeSnapshot(forged(snap, 72)).has_value(), "a volume claiming 2^32-1 samples is refused, unallocated");
 
         snap = {};
         auto field = std::make_shared<VectorField3D>();
         field->resize({2, 2, 2});
         snap.fields["f"] = field;
-        check(!deserializeSnapshot(forged(snap, 36)).has_value(), "a vector field claiming 2^32-1 values is refused");
+        check(!deserializeSnapshot(forged(snap, 60)).has_value(), "a vector field claiming 2^32-1 values is refused");
 
         snap = {};
         auto sensors = std::make_shared<SensorDataSet>();

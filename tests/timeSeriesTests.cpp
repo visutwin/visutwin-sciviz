@@ -136,6 +136,10 @@ int main()
         recorder.follow("pressure", pressure);
         recorder.follow("velocity", velocity);
         recorder.follow("absent", std::make_shared<Series>());
+        auto results = std::make_shared<TimeSeries<DataSet>>();
+        auto nothing = std::make_shared<TimeSeries<DataSet>>();
+        recorder.followSet(results, {"pressure", "absent"}, {"velocity"});
+        recorder.followSet(nothing, {"absent"});
         check(recorder.poll() == 0 && pressure->empty(), "nothing published yet: nothing taken");
         const auto publish = [&](const double time, const int step, const float value) {
             store->beginTimestep(time, step);
@@ -144,15 +148,18 @@ int main()
             store->endTimestep();
         };
         publish(0.5, 0, 1.0f);
-        check(recorder.poll() == 2 && pressure->size() == 1 && velocity->size() == 1 && near(pressure->timeMax(), 0.5, 1e-12),
+        check(recorder.poll() == 3 && pressure->size() == 1 && velocity->size() == 1 && near(pressure->timeMax(), 0.5, 1e-12),
             "a timestep: each followed channel gains a frame at its time");
+        check(results->size() == 1 && results->latest().data->size() == 2 && results->latest().data->scalar("pressure") == pressure->latest().data &&
+                  results->latest().data->vector("velocity") == velocity->latest().data && nothing->empty(),
+            "and a followed set a data set of the channels there are; one with none of them gains nothing");
         check(recorder.poll() == 0 && pressure->size() == 1, "polled again before the next: nothing new");
         publish(1.0, 1, 2.0f);
         publish(1.5, 2, 3.0f);
-        check(recorder.poll() == 2 && pressure->size() == 2 && pressure->latest().data->data[0] == 3.0f,
+        check(recorder.poll() == 3 && pressure->size() == 2 && pressure->latest().data->data[0] == 3.0f,
             "two timesteps between polls: the later one is taken");
         publish(0.25, 0, 9.0f);
-        check(recorder.poll() == 2 && pressure->size() == 1 && near(pressure->timeMin(), 0.25, 1e-12),
+        check(recorder.poll() == 3 && pressure->size() == 1 && results->size() == 1 && near(pressure->timeMin(), 0.25, 1e-12),
             "a simulation started again from an earlier time: the series starts anew");
         check(InSituSeriesRecorder<InSituDataStore>(nullptr).poll() == 0, "no store: nothing");
 

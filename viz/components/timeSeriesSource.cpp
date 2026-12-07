@@ -3,11 +3,13 @@
 #include "timeSeriesSource.h"
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 #include "framework/components/script/scriptComponent.h"
 #include "framework/entity.h"
 
+#include "dataSetSource.h"
 #include "glyphs.h"
 #include "isosurface.h"
 #include "pathlines.h"
@@ -54,16 +56,22 @@ namespace vis
     {
         const bool hasVolumes = _volumes && !_volumes->empty();
         const bool hasFields = _fields && !_fields->empty();
-        _frameCount = static_cast<int>(hasVolumes ? _volumes->size() : hasFields ? _fields->size() : 0);
-        if (!hasVolumes && !hasFields) {
+        const bool hasSets = _dataSets && !_dataSets->empty();
+        _frameCount = static_cast<int>(hasVolumes ? _volumes->size() : hasFields ? _fields->size() : hasSets ? _dataSets->size() : 0);
+        if (!hasVolumes && !hasFields && !hasSets) {
             _timeMin = _timeMax = _frameTime = 0.0;
             _frameIndex = -1;
             return;
         }
-        _timeMin = hasVolumes && hasFields ? std::min(_volumes->timeMin(), _fields->timeMin())
-                   : hasVolumes ? _volumes->timeMin() : _fields->timeMin();
-        _timeMax = hasVolumes && hasFields ? std::max(_volumes->timeMax(), _fields->timeMax())
-                   : hasVolumes ? _volumes->timeMax() : _fields->timeMax();
+        _timeMin = std::numeric_limits<double>::infinity();
+        _timeMax = -_timeMin;
+        const auto span = [this](const auto& series) {
+            _timeMin = std::min(_timeMin, series.timeMin());
+            _timeMax = std::max(_timeMax, series.timeMax());
+        };
+        if (hasVolumes) span(*_volumes);
+        if (hasFields) span(*_fields);
+        if (hasSets) span(*_dataSets);
         if (_followLatest) {
             _time = _timeMax;
         } else if (_time > _timeMax) {
@@ -79,6 +87,12 @@ namespace vis
             return;
         }
         size_t index = 0;
+        if (hasSets) {
+            const DataSets::Frame frame = _dataSets->at(_time, &index);
+            _frameIndex = static_cast<int>(index);
+            _frameTime = frame.time;
+            if (auto* s = sibling<DataSetSource>(*e)) s->setDataSet(frame.data);
+        }
         if (hasFields) {
             const Fields::Frame frame = _fields->at(_time, &index);
             _frameIndex = static_cast<int>(index);

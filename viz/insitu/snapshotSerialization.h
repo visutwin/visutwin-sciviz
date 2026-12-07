@@ -18,7 +18,8 @@ namespace vis
 {
     /// "vtss" read as a little-endian uint32.
     constexpr uint32_t kVtssMagic   = 0x73737476;
-    constexpr uint32_t kVtssVersion = 1;
+    // 2: the box of a volume or a field carries its double origin.
+    constexpr uint32_t kVtssVersion = 2;
 
     enum class ChunkType : uint8_t
     {
@@ -225,13 +226,14 @@ namespace vis
             const std::string& name, const Volume3D& vol)
         {
             std::vector<uint8_t> buf;
-            buf.reserve(4 + name.size() + 52 + vol.data.size() * sizeof(float));
+            buf.reserve(4 + name.size() + 76 + vol.data.size() * sizeof(float));
 
             appendString(buf, name);
             appendRaw(buf, vol.dims[0]); appendRaw(buf, vol.dims[1]); appendRaw(buf, vol.dims[2]);
             appendRaw(buf, vol.spacing[0]); appendRaw(buf, vol.spacing[1]); appendRaw(buf, vol.spacing[2]);
             appendRaw(buf, vol.domain.min[0]); appendRaw(buf, vol.domain.min[1]); appendRaw(buf, vol.domain.min[2]);
             appendRaw(buf, vol.domain.max[0]); appendRaw(buf, vol.domain.max[1]); appendRaw(buf, vol.domain.max[2]);
+            appendRaw(buf, vol.domain.origin[0]); appendRaw(buf, vol.domain.origin[1]); appendRaw(buf, vol.domain.origin[2]);
             const auto count = static_cast<uint32_t>(vol.data.size());
             appendRaw(buf, count);
             appendSpan(buf, vol.data.data(), vol.data.size());
@@ -259,6 +261,9 @@ namespace vis
             if (!readRaw(data, len, offset, vol->domain.max[0])) return nullptr;
             if (!readRaw(data, len, offset, vol->domain.max[1])) return nullptr;
             if (!readRaw(data, len, offset, vol->domain.max[2])) return nullptr;
+            if (!readRaw(data, len, offset, vol->domain.origin[0])) return nullptr;
+            if (!readRaw(data, len, offset, vol->domain.origin[1])) return nullptr;
+            if (!readRaw(data, len, offset, vol->domain.origin[2])) return nullptr;
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
             if (!hasElements(len, offset, count, sizeof(float))) return nullptr;
@@ -271,12 +276,13 @@ namespace vis
             const std::string& name, const VectorField3D& field)
         {
             std::vector<uint8_t> buf;
-            buf.reserve(4 + name.size() + 40 + field.values.size() * sizeof(Vec3f));
+            buf.reserve(4 + name.size() + 64 + field.values.size() * sizeof(Vec3f));
 
             appendString(buf, name);
             appendRaw(buf, field.dims[0]); appendRaw(buf, field.dims[1]); appendRaw(buf, field.dims[2]);
             appendRaw(buf, field.domain.min[0]); appendRaw(buf, field.domain.min[1]); appendRaw(buf, field.domain.min[2]);
             appendRaw(buf, field.domain.max[0]); appendRaw(buf, field.domain.max[1]); appendRaw(buf, field.domain.max[2]);
+            appendRaw(buf, field.domain.origin[0]); appendRaw(buf, field.domain.origin[1]); appendRaw(buf, field.domain.origin[2]);
             const auto count = static_cast<uint32_t>(field.values.size());
             appendRaw(buf, count);
             appendSpan(buf, field.values.data(), field.values.size());
@@ -298,6 +304,9 @@ namespace vis
             if (!readRaw(data, len, offset, field->domain.max[0])) return nullptr;
             if (!readRaw(data, len, offset, field->domain.max[1])) return nullptr;
             if (!readRaw(data, len, offset, field->domain.max[2])) return nullptr;
+            if (!readRaw(data, len, offset, field->domain.origin[0])) return nullptr;
+            if (!readRaw(data, len, offset, field->domain.origin[1])) return nullptr;
+            if (!readRaw(data, len, offset, field->domain.origin[2])) return nullptr;
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
             if (!hasElements(len, offset, count, sizeof(Vec3f))) return nullptr;

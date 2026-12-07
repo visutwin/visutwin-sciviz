@@ -26,6 +26,7 @@
 #include "glyphs.h"
 #include "probe.h"
 #include "timeSeriesSource.h"
+#include "dataSetSource.h"
 #include "hyperstreamlines.h"
 #include "slice.h"
 #include "streamSurface.h"
@@ -667,8 +668,8 @@ namespace vis
                 "A series of volumes or vector fields over time, for the other viz components on the entity: "
                 "at every update each is given the frame in force at `time` (isosurface, volumeRender, slice, "
                 "probe; streamlines, streamSurface, glyphs), and pathlines the whole series. Following the "
-                "latest, they track a simulation as it publishes. The series are set from C++ "
-                "(TimeSeriesSource::setVolumes, setFields). Draws nothing; a script on the script component.",
+                "latest, they track a simulation as it publishes. A series of data sets goes to the entity's "
+                "dataSet. The series are set from C++ (TimeSeriesSource::setVolumes, setFields, setDataSets). Draws nothing; a script on the script component.",
                 [](Entity& entity) { return scriptOf<S>(entity); });
             type.component(addScript<S>, removeScript<S>);
             type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
@@ -687,6 +688,38 @@ namespace vis
                 .property("frameIndex", &S::frameIndex)
                     .describe("The frame handed out: its place in the series, -1 for none.")
                 .property("frameTime", &S::frameTime);
+        }
+
+        void registerDataSet(PropertyRegistry& registry)
+        {
+            using S = DataSetSource;
+            auto type = registry.registerType<S>("dataSet",
+                "The named arrays of one result, for the other viz components on the entity: at every update "
+                "the scalar picked goes to isosurface, volumeRender, slice and probe; the vector to streamlines, "
+                "streamSurface, glyphs and probe; the tensor to hyperstreamlines, and to glyphs when no vector "
+                "is picked. The set is given from C++ (DataSetSource::setDataSet) or by a timeSeries of data "
+                "sets on the entity. Draws nothing; a script on the script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("scalar", [](const S& s) { return std::string(s.scalar()); },
+                    [](S& s, const std::string& value) { s.setScalar(value); })
+                    .describe("The array shown as a scalar: empty for the set's first; a vector array's name gives its magnitude.")
+                .property("vector", [](const S& s) { return std::string(s.vector()); },
+                    [](S& s, const std::string& value) { s.setVector(value); })
+                    .describe("Empty for the set's first vector array.")
+                .property("tensor", [](const S& s) { return std::string(s.tensor()); },
+                    [](S& s, const std::string& value) { s.setTensor(value); })
+                    .describe("Empty for the set's first tensor array.")
+                .property("activeScalar", [](const S& s) { return std::string(s.activeScalar()); })
+                    .describe("What was handed out at the last update; empty for none.")
+                .property("activeVector", [](const S& s) { return std::string(s.activeVector()); })
+                .property("activeTensor", [](const S& s) { return std::string(s.activeTensor()); })
+                .property("arrayCount", &S::arrayCount)
+                .property("scalarNames", [](const S& s) { return s.names(DataSet::Kind::Scalar); })
+                    .describe("Space-separated, in the order added.")
+                .property("vectorNames", [](const S& s) { return s.names(DataSet::Kind::Vector); })
+                .property("tensorNames", [](const S& s) { return s.names(DataSet::Kind::Tensor); });
         }
 
         void registerUnstructuredGrid(PropertyRegistry& registry)
@@ -982,6 +1015,9 @@ namespace vis
             }
             if (!registry.type("timeSeries")) {
                 registerTimeSeries(registry);
+            }
+            if (!registry.type("dataSet")) {
+                registerDataSet(registry);
             }
             if (!registry.type("unstructuredGrid")) {
                 registerUnstructuredGrid(registry);

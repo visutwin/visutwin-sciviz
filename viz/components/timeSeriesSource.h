@@ -4,7 +4,7 @@
 // A time series component ("timeSeries"): holds a series of volumes, of vector fields, or both,
 // and at every update hands the frame in force at its time to the other viz components on its
 // entity (isosurface, volumeRender, slice, probe; streamlines, streamSurface, glyphs), and the
-// whole series of fields to pathlines. Following the latest frame, they track a simulation as
+// whole series of fields to pathlines. A series of data sets goes to the entity's dataSet. Following the latest frame, they track a simulation as
 // it publishes; otherwise the time is set, or played.
 //
 #pragma once
@@ -18,6 +18,7 @@
 #include "parkable.h"
 
 #include "../temporal/timeSeries.h"
+#include "../types/dataSet.h"
 #include "../types/vectorField3d.h"
 #include "../volume.h"
 
@@ -35,12 +36,16 @@ namespace vis
 
         using Volumes = TimeSeries<Volume3D>;
         using Fields = TimeSeries<VectorField3D>;
+        using DataSets = TimeSeries<DataSet>;
 
         /// Null stops handing volumes out; what the components hold stays.
         void setVolumes(std::shared_ptr<Volumes> series) { _volumes = std::move(series); }
         [[nodiscard]] const std::shared_ptr<Volumes>& volumes() const { return _volumes; }
         void setFields(std::shared_ptr<Fields> series) { _fields = std::move(series); }
         [[nodiscard]] const std::shared_ptr<Fields>& fields() const { return _fields; }
+        /// Handed to the entity's dataSet component, which picks the arrays.
+        void setDataSets(std::shared_ptr<DataSets> series) { _dataSets = std::move(series); }
+        [[nodiscard]] const std::shared_ptr<DataSets>& dataSets() const { return _dataSets; }
 
         /// The time shown stays at the series' end as it grows.
         [[nodiscard]] bool followLatest() const { return _followLatest; }
@@ -57,10 +62,10 @@ namespace vis
         [[nodiscard]] bool loop() const { return _loop; }
         void setLoop(const bool value) { _loop = value; }
 
-        /// Over both series; 0 with no frames.
+        /// Over all the series; 0 with no frames.
         [[nodiscard]] float timeMin() const { return static_cast<float>(_timeMin); }
         [[nodiscard]] float timeMax() const { return static_cast<float>(_timeMax); }
-        /// Of the volumes, or of the fields when there are no volumes.
+        /// Of the volumes, else of the fields, else of the data sets.
         [[nodiscard]] int frameCount() const { return _frameCount; }
         /// The frame handed out: its place in the series (-1 for none) and its time.
         [[nodiscard]] int frameIndex() const { return _frameIndex; }
@@ -78,6 +83,7 @@ namespace vis
     private:
         std::shared_ptr<Volumes> _volumes;
         std::shared_ptr<Fields> _fields;
+        std::shared_ptr<DataSets> _dataSets;
         bool _followLatest = true;
         bool _playing = false;
         bool _loop = true;

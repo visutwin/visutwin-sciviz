@@ -187,7 +187,8 @@ namespace vis::io
         out->dataset = in.token();
 
         long long dims[3] = {0, 0, 0};
-        Vec3f origin{0, 0, 0}, spacing{1, 1, 1};
+        Vec3d origin{0, 0, 0};
+        Vec3f spacing{1, 1, 1};
         std::vector<double> coords[3], points;
         std::vector<CellDescriptor> cells;
         std::vector<uint32_t> connectivity;
@@ -210,12 +211,13 @@ namespace vis::io
                 if (!in.integer(dims[0]) || !in.integer(dims[1]) || !in.integer(dims[2])) return fail("bad DIMENSIONS");
             } else if (key == "ORIGIN" || key == "SPACING" || key == "ASPECT_RATIO") {
                 // Three ASCII numbers, in a BINARY file too.
-                Vec3f& target = key == "ORIGIN" ? origin : spacing;
                 for (int a = 0; a < 3; ++a) {
                     const std::string t = in.token();
                     char* end = nullptr;
-                    target[a] = std::strtof(t.c_str(), &end);
+                    const double value = std::strtod(t.c_str(), &end);
                     if (t.empty() || end != t.c_str() + t.size()) return fail("bad " + key);
+                    if (key == "ORIGIN") origin[a] = value;
+                    else spacing[a] = float(value);
                 }
             } else if (key == "X_COORDINATES" || key == "Y_COORDINATES" || key == "Z_COORDINATES") {
                 coords[key[0] - 'X'] = block(1);
@@ -287,8 +289,8 @@ namespace vis::io
         if (out->dataset == "STRUCTURED_POINTS") {
             if (!structuredCount || !expect(scalars, 1, *structuredCount) || !expect(vectors, 3, *structuredCount))
                 return fail("the point data does not match DIMENSIONS");
-            Domain3D domain{origin, origin};
-            for (int a = 0; a < 3; ++a) domain.max[a] = origin[a] + spacing[a] * float(std::max(d[a] - 1, 1));
+            // Far from zero, the origin is kept in doubles and the box starts at zero.
+            const Domain3D domain = gridDomain(origin, {double(spacing[0]), double(spacing[1]), double(spacing[2])}, d);
             if (!scalars.empty()) {
                 auto v = std::make_shared<Volume3D>();
                 v->dims = d;
@@ -469,8 +471,13 @@ namespace vis::io
         std::vector<uint8_t> body;
         std::ostringstream h;
         h.precision(9);
-        h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << "\nORIGIN "
-          << v.domain.min[0] << ' ' << v.domain.min[1] << ' ' << v.domain.min[2] << "\nSPACING ";
+        h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << "\nORIGIN ";
+        {
+            const Vec3d first = v.domain.globalMin();
+            const auto digits = h.precision(v.domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
+            h << first[0] << ' ' << first[1] << ' ' << first[2] << "\nSPACING ";
+            h.precision(digits);
+        }
         for (int a = 0; a < 3; ++a) h << (v.domain.max[a] - v.domain.min[a]) / float(std::max(v.dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
         h << "POINT_DATA " << v.data.size() << "\nSCALARS " << arrayName(name, v.quantity, "scalars")
           << " float 1\nLOOKUP_TABLE default\n";
@@ -488,8 +495,13 @@ namespace vis::io
         std::vector<uint8_t> body;
         std::ostringstream h;
         h.precision(9);
-        h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << f.dims[0] << ' ' << f.dims[1] << ' ' << f.dims[2] << "\nORIGIN "
-          << f.domain.min[0] << ' ' << f.domain.min[1] << ' ' << f.domain.min[2] << "\nSPACING ";
+        h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << f.dims[0] << ' ' << f.dims[1] << ' ' << f.dims[2] << "\nORIGIN ";
+        {
+            const Vec3d first = f.domain.globalMin();
+            const auto digits = h.precision(f.domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
+            h << first[0] << ' ' << first[1] << ' ' << first[2] << "\nSPACING ";
+            h.precision(digits);
+        }
         for (int a = 0; a < 3; ++a) h << (f.domain.max[a] - f.domain.min[a]) / float(std::max(f.dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
         h << "POINT_DATA " << f.values.size() << "\nVECTORS " << arrayName(name, f.quantity, "vectors") << " float\n";
         line(body, h.str());

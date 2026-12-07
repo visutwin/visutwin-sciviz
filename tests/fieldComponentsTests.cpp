@@ -41,6 +41,7 @@
 #include "viz/components/isosurface.h"
 #include "viz/components/pathlines.h"
 #include "viz/components/timeSeriesSource.h"
+#include "viz/components/dataSetSource.h"
 #include "viz/components/probe.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -583,6 +584,105 @@ int main()
         const TypeDesc* type = PropertyRegistry::instance().type("probe");
         check(type && type->removeFrom(*e) && e->script() == nullptr && e->findComponent<RenderComponent>() == nullptr,
             "the table's removeFrom removes it and what it added");
+    }
+
+    std::cout << "\na data set for the components of an entity\n";
+    {
+        Entity* e = addEntity(*engine, "Result");
+        auto* source = added<DataSetSource>(*e, "dataSet");
+        auto* slice = added<Slice>(*e, "slice");
+        auto* glyphs = added<Glyphs>(*e, "glyphs");
+        auto* probe = added<Probe>(*e, "probe");
+        if (!check(source && slice && glyphs && probe, "the property table gives an entity a dataSet beside a slice, glyphs and a probe")) {
+            engine->destroy();
+            return finish("field-components");
+        }
+        const auto flow = [](const float speed) {
+            auto f = std::make_shared<VectorField3D>();
+            f->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+            f->resize({5, 5, 5});
+            for (Vec3f& v : f->values) v = {speed, 0.0f, 0.0f};
+            f->touch();
+            return f;
+        };
+        const auto pressure = ramp();
+        auto temperature = ramp();
+        for (float& x : temperature->data) x += 10.0f;
+        temperature->touch();
+        const auto velocity = flow(3.0f);
+        auto tensors = std::make_shared<TensorField3D>();
+        tensors->dims = {3, 3, 3};
+        tensors->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        tensors->values.assign(27, {1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 0.0f});
+        tensors->version = 1;
+
+        auto set = std::make_shared<DataSet>();
+        set->set("pressure", pressure);
+        set->set("temperature", temperature);
+        set->set("velocity", velocity);
+        source->setDataSet(set);
+        probe->setPosition(Vector3(1.0f, 0.5f, 0.5f));   // where the ramp is 1
+        engine->update(frame);
+        engine->update(frame);
+        check(slice->volume() == pressure && glyphs->field() == velocity && probe->volume() == pressure &&
+                  read<std::string>(*e, "dataSet.activeScalar") == "pressure" && read<std::string>(*e, "dataSet.activeVector") == "velocity",
+            "with no names given, each component has the first array of its kind");
+        check(read<int>(*e, "dataSet.arrayCount") == 3 && read<std::string>(*e, "dataSet.scalarNames") == "pressure temperature" &&
+                  read<std::string>(*e, "dataSet.vectorNames") == "velocity" && read<std::string>(*e, "dataSet.tensorNames").empty(),
+            "the names of the arrays are read by kind");
+
+        check(write(*e, "dataSet.scalar", std::string("temperature")), "the scalar is picked by name");
+        engine->update(frame);
+        engine->update(frame);
+        check(slice->volume() == temperature && near(probe->value(), 11.0f, 1e-4f), "the slice and the probe move to it");
+
+        write(*e, "dataSet.scalar", std::string("velocity"));
+        engine->update(frame);
+        engine->update(frame);
+        const auto speed = slice->volume();
+        check(speed && speed != temperature && near(probe->value(), 3.0f, 1e-4f) && read<std::string>(*e, "dataSet.activeScalar") == "velocity",
+            "a vector array picked as the scalar gives its magnitude");
+        engine->update(frame);
+        check(slice->volume() == speed, "derived once, not at every update");
+
+        write(*e, "dataSet.scalar", std::string("nothing"));
+        engine->update(frame);
+        check(slice->volume() == speed && read<std::string>(*e, "dataSet.activeScalar").empty(),
+            "a name the set does not hold hands nothing out; what the slice has stays");
+
+        // Tensors go to glyphs only when no vector is picked.
+        set->set("stress", tensors);
+        engine->update(frame);
+        check(glyphs->field() == velocity && !glyphs->tensorField() && read<std::string>(*e, "dataSet.activeTensor") == "stress",
+            "with a vector picked, glyphs keep it");
+        set->remove("velocity");
+        engine->update(frame);
+        check(glyphs->tensorField() == tensors, "without one, glyphs take the tensors");
+
+        // A series of data sets through the entity's timeSeries.
+        auto* series = added<TimeSeriesSource>(*e, "timeSeries");
+        auto later = std::make_shared<DataSet>();
+        later->set("pressure", temperature);
+        auto earlier = std::make_shared<DataSet>();
+        earlier->set("pressure", pressure);
+        auto sets = std::make_shared<TimeSeries<DataSet>>();
+        sets->push(0.0, earlier);
+        sets->push(1.0, later);
+        write(*e, "dataSet.scalar", std::string("pressure"));
+        if (check(series != nullptr, "a timeSeries beside it")) {
+            series->setDataSets(sets);
+            engine->update(frame);
+            engine->update(frame);
+            check(source->dataSet() == later && slice->volume() == temperature && read<int>(*e, "timeSeries.frameCount") == 2,
+                "a series of data sets: the latest set is handed on, and its array picked");
+            write(*e, "timeSeries.time", 0.2f);
+            engine->update(frame);
+            engine->update(frame);
+            check(source->dataSet() == earlier && slice->volume() == pressure, "and the one in force at a time set");
+        }
+
+        const TypeDesc* type = PropertyRegistry::instance().type("dataSet");
+        check(type && type->removeFrom(*e) && !type->resolve(*e), "the table's removeFrom removes it");
     }
 
     std::cout << "\na time series for the components of an entity\n";

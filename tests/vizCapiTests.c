@@ -553,6 +553,20 @@ int main(void)
             vtv_data_get_axis_unit(engine, density, 0, text, sizeof(text), &length) == VT_OK && strcmp(text, "Angstrom") == 0 &&
             vtv_data_get_axis_name(engine, density, 2, text, sizeof(text), &length) == VT_OK && length == 0,
             "a volume's axes are named and given units, each alone or both");
+        {
+            const double place[3] = {536800.0804, 6295798.1206, 12.5};
+            const double bad[3] = {0.0, NAN, 0.0};
+            double got[3] = {1.0, 1.0, 1.0};
+            check(vtv_data_get_origin(engine, density, got) == VT_OK && got[0] == 0.0 && got[1] == 0.0 && got[2] == 0.0 &&
+                vtv_data_set_origin(engine, density, place) == VT_OK && vtv_data_get_origin(engine, density, got) == VT_OK &&
+                got[0] == place[0] && got[1] == place[1] && got[2] == place[2],
+                "a volume's origin is zero until set, then read back in doubles to the last digit");
+            check(vtv_data_set_origin(engine, density, bad) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_data_set_origin(engine, density, NULL) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_data_set_origin(engine, 987654321u, place) == VT_ERROR_NOT_FOUND &&
+                vtv_data_get_origin(engine, density, got) == VT_OK && got[1] == place[1],
+                "an origin that is not a number, or no such data, is refused and nothing changes");
+        }
         check(vtv_data_set_axis(engine, density, 3, "w", "") == VT_ERROR_INVALID_ARGUMENT &&
             vtv_data_set_axis(engine, 987654321u, 0, "x", "") == VT_ERROR_NOT_FOUND, "a fourth axis, or no such volume, is refused");
         check(vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK && vt_component_add(engine, cloud, "volumeRender") == VT_OK &&
@@ -1144,6 +1158,70 @@ int main(void)
                     vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, live, "probe.value") - 2.0f) < 1e-5f &&
                     vtv_entity_set_time_series(engine, live, 0) == VT_OK,
                     "released, the entity still shows it; then it is taken away");
+            }
+
+            /* A data set: the ramp as "pressure" and twice it as "temperature", picked by name. */
+            {
+                static float twice[SN * SN * SN];
+                char picked[64];
+                size_t length = 0, count = 0;
+                vt_entity result = 0;
+                vtv_dataset set = 0;
+                vtv_volume pressure = 0, temperature = 0;
+                vtv_time_series steps = 0;
+                vtv_volume_desc warm = sdesc;
+                for (i = 0; i < SN * SN * SN; ++i) {
+                    twice[i] = 2.0f * ramp[i];
+                }
+                warm.data = twice;
+                check(vt_type_find("dataSet", &type) == VT_OK && vtv_dataset_create(engine, &set) == VT_OK && set != 0 &&
+                    vtv_volume_create(engine, &sdesc, &pressure) == VT_OK && vtv_volume_create(engine, &warm, &temperature) == VT_OK &&
+                    vtv_dataset_set_array(engine, set, "pressure", pressure) == VT_OK &&
+                    vtv_dataset_set_array(engine, set, "temperature", temperature) == VT_OK &&
+                    vtv_dataset_array_count(engine, set, &count) == VT_OK && count == 2,
+                    "a data set is made of two volumes by name");
+                check(vt_entity_create(engine, 0, "Result", &result) == VT_OK && vt_component_add(engine, result, "timeSeries") == VT_OK &&
+                    vt_component_add(engine, result, "dataSet") == VT_OK && vt_component_add(engine, result, "probe") == VT_OK &&
+                    vtv_entity_set_dataset(engine, result, set) == VT_OK &&
+                    vt_set_vec3(engine, result, property("probe.position"), (vt_vec3){1, 0.5f, 0.5f}) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    fabsf(floatProperty(engine, result, "probe.value") - 1.0f) < 1e-5f &&
+                    vt_get_string(engine, result, property("dataSet.scalarNames"), picked, sizeof(picked), &length) == VT_OK &&
+                    strcmp(picked, "pressure temperature") == 0,
+                    "given to an entity with a dataSet and a probe: the first scalar is read, the names listed");
+                check(vt_set_string(engine, result, property("dataSet.scalar"), "temperature") == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, result, "probe.value") - 2.0f) < 1e-5f &&
+                    vt_get_string(engine, result, property("dataSet.activeScalar"), picked, sizeof(picked), &length) == VT_OK &&
+                    strcmp(picked, "temperature") == 0,
+                    "another picked by name");
+                check(vtv_dataset_set_array(engine, set, "", pressure) == VT_ERROR_INVALID_ARGUMENT &&
+                    vtv_dataset_set_array(engine, set, "x", 987654) == VT_ERROR_NOT_FOUND &&
+                    vtv_dataset_set_array(engine, 987654, "x", pressure) == VT_ERROR_NOT_FOUND &&
+                    vtv_dataset_remove_array(engine, set, "nothing") == VT_ERROR_NOT_FOUND &&
+                    vtv_entity_set_dataset(engine, plane, set) == VT_ERROR_NO_TARGET &&
+                    vtv_entity_set_dataset(engine, result, 987654) == VT_ERROR_NOT_FOUND &&
+                    vtv_dataset_array_count(engine, set, &count) == VT_OK && count == 2,
+                    "no name, unknown data, an unknown set and an entity without a dataSet are refused");
+
+                /* Two timesteps of the set: "pressure" is the ramp, then twice it. */
+                check(vt_set_string(engine, result, property("dataSet.scalar"), "pressure") == VT_OK &&
+                    vtv_time_series_create(engine, 0, &steps) == VT_OK && vtv_time_series_push_dataset(engine, steps, 0.0, set) == VT_OK &&
+                    vtv_dataset_set_array(engine, set, "pressure", temperature) == VT_OK &&
+                    vtv_time_series_push_dataset(engine, steps, 1.0, set) == VT_OK &&
+                    vtv_time_series_push_dataset(engine, steps, 0.5, set) == VT_ERROR_INVALID_ARGUMENT &&
+                    vtv_time_series_push_dataset(engine, steps, 2.0, 987654) == VT_ERROR_NOT_FOUND &&
+                    vtv_entity_set_time_series(engine, result, steps) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, result, "probe.value") - 2.0f) < 1e-5f,
+                    "pushed into a time series as it stands at each step: the latest is shown");
+                check(vt_set_float(engine, result, property("timeSeries.time"), 0.0f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, result, "probe.value") - 1.0f) < 1e-5f,
+                    "and the earlier step at its time, unchanged by what the set became");
+                check(vtv_dataset_remove_array(engine, set, "temperature") == VT_OK && vtv_dataset_array_count(engine, set, &count) == VT_OK &&
+                    count == 1 && vtv_time_series_release(engine, steps) == VT_OK && vtv_dataset_release(engine, set) == VT_OK &&
+                    vtv_dataset_release(engine, set) == VT_ERROR_NOT_FOUND && vtv_entity_set_time_series(engine, result, 0) == VT_OK &&
+                    vtv_entity_set_dataset(engine, result, 0) == VT_OK && vtv_volume_release(engine, pressure) == VT_OK &&
+                    vtv_volume_release(engine, temperature) == VT_OK,
+                    "an array is removed, and the set released once");
             }
 
             memset(&gdesc, 0, sizeof(gdesc));

@@ -209,6 +209,8 @@ namespace vis::example
             } else if (options.screen) {
                 engineOptions.registerComponentSystem<ScreenComponentSystem>();
                 engineOptions.registerComponentSystem<ElementComponentSystem>();
+                // Elements are drawn by the element input.
+                engineOptions.elementInput = std::make_shared<ElementInput>();
             }
             app->_engine = std::make_shared<Engine>(app->_window);
             app->_engine->init(engineOptions);

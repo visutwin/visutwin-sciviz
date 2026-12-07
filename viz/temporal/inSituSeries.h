@@ -6,6 +6,7 @@
 //
 //   InSituSeriesRecorder recorder(store);
 //   recorder.follow("pressure", pressureSeries);
+//   recorder.followSet(results, {"pressure"}, {"velocity"});     whole timesteps, as data sets
 //   ...each frame:  recorder.poll();
 //
 #pragma once
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "../types/dataSet.h"
 #include "../types/vectorField3d.h"
 #include "../volume.h"
 #include "timeSeries.h"
@@ -37,6 +39,14 @@ namespace vis
         void follow(std::string channel, std::shared_ptr<TimeSeries<VectorField3D>> series)
         {
             if (series) _fields.emplace_back(std::move(channel), std::move(series));
+        }
+
+        /// Each timestep's named volume and field channels as one data set, the arrays named as
+        /// the channels; a timestep with none of them adds nothing.
+        void followSet(std::shared_ptr<TimeSeries<DataSet>> series, std::vector<std::string> volumeChannels,
+            std::vector<std::string> fieldChannels = {})
+        {
+            if (series) _sets.push_back({std::move(series), std::move(volumeChannels), std::move(fieldChannels)});
         }
 
         /// Appends the store's current timestep if it has not been taken yet; returns how many
@@ -61,6 +71,18 @@ namespace vis
             for (auto& [channel, series] : _fields) {
                 added += take(*series, time, _store->getField(channel));
             }
+            for (auto& followed : _sets) {
+                auto set = std::make_shared<DataSet>();
+                for (const std::string& channel : followed.volumes) {
+                    set->set(channel, DataSet::Scalar(_store->getVolume(channel)));
+                }
+                for (const std::string& channel : followed.fields) {
+                    set->set(channel, DataSet::Vector(_store->getField(channel)));
+                }
+                if (!set->empty()) {
+                    added += take(*followed.series, time, std::move(set));
+                }
+            }
             return added;
         }
 
@@ -77,7 +99,14 @@ namespace vis
             return series.push(time, std::move(data)) ? 1 : 0;
         }
 
+        struct FollowedSet
+        {
+            std::shared_ptr<TimeSeries<DataSet>> series;
+            std::vector<std::string> volumes, fields;
+        };
+
         std::shared_ptr<const Store> _store;
+        std::vector<FollowedSet> _sets;
         std::vector<std::pair<std::string, std::shared_ptr<TimeSeries<Volume3D>>>> _volumes;
         std::vector<std::pair<std::string, std::shared_ptr<TimeSeries<VectorField3D>>>> _fields;
         uint64_t _taken = 0;

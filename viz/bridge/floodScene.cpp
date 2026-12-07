@@ -7,9 +7,13 @@ namespace vis
 {
     namespace detail_flood
     {
-        /// Lielpechi hydro and met stations at approximate LKS-92 coordinates in the Ogre River DEM.
-        inline SensorDataSet createLielpechiSensors()
+        /// Lielpechi hydro and met stations at approximate LKS-92 coordinates in the Ogre River DEM,
+        /// placed about `origin`.
+        inline SensorDataSet createLielpechiSensors(const Vec3d& origin)
         {
+            const auto about = [&origin](const double x, const double y, const double z) {
+                return Vec3f{static_cast<float>(x - origin[0]), static_cast<float>(y - origin[1]), static_cast<float>(z - origin[2])};
+            };
             SensorDataSet data;
 
             SensorDescriptor hydro;
@@ -17,7 +21,7 @@ namespace vis
             hydro.label = "Lielpechi Hydro";
             hydro.unit = "cm";
             hydro.type = SensorType::Scalar;
-            hydro.position = {538500.0f, 296300.0f, 30.0f};  // approx LKS-92 + terrain elev
+            hydro.position = about(538500.0, 296300.0, 30.0);  // approx LKS-92 + terrain elev
             hydro.timeSeries.addSample(0.0, {150.0f, 0, 0, 0});    // 150cm = normal
             hydro.timeSeries.addSample(3600.0, {180.0f, 0, 0, 0}); // rising
             hydro.timeSeries.addSample(7200.0, {250.0f, 0, 0, 0}); // flood
@@ -30,7 +34,7 @@ namespace vis
             met.label = "Lielpechi Met";
             met.unit = "mm";
             met.type = SensorType::Scalar;
-            met.position = {538480.0f, 296210.0f, 31.0f};
+            met.position = about(538480.0, 296210.0, 31.0);
             met.timeSeries.addSample(0.0, {0.0f, 0, 0, 0});
             met.timeSeries.addSample(3600.0, {5.2f, 0, 0, 0});
             met.timeSeries.addSample(7200.0, {12.8f, 0, 0, 0});
@@ -119,7 +123,9 @@ namespace vis
         }
 
 
-        auto sensorData = detail_flood::createLielpechiSensors();
+        // Everything under the root is about the DEM's corner.
+        result.origin = {result.heightfield->xllcorner, result.heightfield->yllcorner, 0.0};
+        auto sensorData = detail_flood::createLielpechiSensors(result.origin);
 
         SensorGlyphParams sensorParams;
         sensorParams.glyphType = SensorGlyphType::Cylinder;
@@ -182,11 +188,9 @@ namespace vis
             result.sensorEntities.push_back(sensorEntity);
         }
 
-        // CRS coordinates are huge, so offset by -center * scale to centre the scene at the origin.
-        const double centerX = result.heightfield->xllcorner
-                             + result.heightfield->extentX() * 0.5;
-        const double centerY = result.heightfield->yllcorner
-                             + result.heightfield->extentY() * 0.5;
+        // The meshes are about the DEM's corner: offset by -center * scale to centre the scene.
+        const double centerX = result.heightfield->extentX() * 0.5;
+        const double centerY = result.heightfield->extentY() * 0.5;
         const double centerZ = static_cast<double>(minElev + maxElev) * 0.5;
         const float s = params.sceneScale;
 
