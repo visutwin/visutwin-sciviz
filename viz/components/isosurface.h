@@ -20,6 +20,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class Mesh;
     class StandardMaterial;
 }
@@ -100,6 +101,8 @@ namespace vis
 
         /// True if this script added the render component (and removes it on removal).
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         /// Re-extracts now if needed; update() already calls it every frame.
         void refresh();

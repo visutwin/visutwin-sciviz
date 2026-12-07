@@ -651,7 +651,6 @@ namespace vis::io
                 const size_t need = count * dataSize(*type);
                 const bool swap = bigEndian != (std::endian::native == std::endian::big);
                 const std::string ends = "the file ends inside it";
-                out.resize(count);
 
                 if (!compressed) {
                     const uint8_t* p = take(h);
@@ -663,6 +662,7 @@ namespace vis::io
                     }
                     p = take(h + need);
                     if (!p) return fail(ends);
+                    out.resize(count);
                     convert(p + h, count, *type, swap, out.data());
                     return out;
                 }
@@ -689,6 +689,8 @@ namespace vis::io
                 }
                 p = take(headerBytes + packed);
                 if (!p) return fail(ends);
+                // Deflate expands at most 1032:1, so a short stream cannot claim a huge array.
+                if (need / 1032 > packed) return fail("its compressed blocks are too short for " + std::to_string(need) + " bytes");
                 std::vector<uint8_t> bytes(need);
                 size_t in = headerBytes, at = 0;
                 for (size_t i = 0; i < sizes.size(); ++i) {
@@ -697,6 +699,7 @@ namespace vis::io
                     in += sizes[i];
                     at += n;
                 }
+                out.resize(count);
                 convert(bytes.data(), count, *type, swap, out.data());
                 return out;
             }

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -27,6 +28,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class Mesh;
     class StandardMaterial;
 }
@@ -65,16 +67,16 @@ namespace vis
         void setSteps(int value) { _steps = std::clamp(value, 1, 100000); }
         /// One step, as a fraction of the field's longest side.
         [[nodiscard]] float stepSize() const { return _stepSize; }
-        void setStepSize(float value) { _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
+        void setStepSize(float value) { if (!std::isfinite(value)) return; _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
 
         /// The half-width the largest cross eigenvalue is drawn with, as a fraction of the
         /// field's longest side.
         [[nodiscard]] float radius() const { return _radius; }
-        void setRadius(float value) { _radius = std::clamp(value, 1.0e-5f, 1.0f); }
+        void setRadius(float value) { if (!std::isfinite(value)) return; _radius = std::clamp(value, 1.0e-5f, 1.0f); }
         /// Power applied to eigenvalue shares for widths and colours alike: 1 is proportional,
         /// lower (down to 0.05) boosts small eigenvalues so thin tubes stay visible.
         [[nodiscard]] float exponent() const { return _exponent; }
-        void setExponent(float value) { _exponent = std::clamp(value, 0.05f, 1.0f); }
+        void setExponent(float value) { if (!std::isfinite(value)) return; _exponent = std::clamp(value, 0.05f, 1.0f); }
         /// Segments around a tube's cross-section.
         [[nodiscard]] int segments() const { return _segments; }
         void setSegments(int value) { _segments = std::clamp(value, 3, 64); }
@@ -103,6 +105,8 @@ namespace vis
         [[nodiscard]] uint64_t traceCount() const { return _traceCount; }
         [[nodiscard]] uint64_t buildCount() const { return _buildCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         void refresh();
         void initialize() override;

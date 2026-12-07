@@ -3,6 +3,10 @@
 //
 #include "contourExtractor3d.h"
 
+#include <deque>
+#include <limits>
+#include <unordered_map>
+
 namespace vis
 {
     ContourLineSet ContourExtractor3D::extractContours(
@@ -176,66 +180,87 @@ namespace vis
             return dx*dx + dy*dy + dz*dz;
         };
 
+        // Endpoints bucketed on a grid coarser than the tolerance: a match lies in the 27 cells
+        // around the query. Slots are 2 * segment + end, in ascending order per cell.
+        static constexpr double cellSize = 1.0e-4;
+        static constexpr double cellLimit = 4.0e18;   // keeps far-off coordinates inside int64
+        auto cellOf = [](const float v) {
+            return static_cast<int64_t>(std::clamp(std::floor(static_cast<double>(v) / cellSize), -cellLimit, cellLimit));
+        };
+        auto keyOf = [](const int64_t x, const int64_t y, const int64_t z) {
+            uint64_t h = static_cast<uint64_t>(x) * 0x9E3779B97F4A7C15ull;
+            h = (h ^ (h >> 32)) + static_cast<uint64_t>(y) * 0xC2B2AE3D27D4EB4Full;
+            h = (h ^ (h >> 29)) + static_cast<uint64_t>(z) * 0x165667B19E3779F9ull;
+            return h ^ (h >> 31);
+        };
+        auto finite = [](const Vec3f& p) {
+            return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+        };
+        auto endpoint = [&](const size_t slot) -> const Vec3f& {
+            return (slot & 1) ? segments[slot / 2].b : segments[slot / 2].a;
+        };
+
+        std::unordered_map<uint64_t, std::vector<size_t>> buckets;
+        buckets.reserve(segments.size() * 2);
+        for (size_t slot = 0; slot < segments.size() * 2; ++slot) {
+            const Vec3f& p = endpoint(slot);
+            if (finite(p)) {   // a non-finite point matches nothing
+                buckets[keyOf(cellOf(p[0]), cellOf(p[1]), cellOf(p[2]))].push_back(slot);
+            }
+        }
+
         std::vector<bool> used(segments.size(), false);
+        constexpr size_t none = std::numeric_limits<size_t>::max();
+
+        // The lowest unused segment with an end at `p`, as the linear scan would find it.
+        auto findAt = [&](const Vec3f& p) {
+            size_t best = none;
+            if (!finite(p)) return best;
+            const int64_t cx = cellOf(p[0]), cy = cellOf(p[1]), cz = cellOf(p[2]);
+            for (int64_t dz = -1; dz <= 1; ++dz) {
+                for (int64_t dy = -1; dy <= 1; ++dy) {
+                    for (int64_t dx = -1; dx <= 1; ++dx) {
+                        const auto it = buckets.find(keyOf(cx + dx, cy + dy, cz + dz));
+                        if (it == buckets.end()) continue;
+                        for (const size_t slot : it->second) {
+                            const size_t j = slot / 2;
+                            if (j >= best) break;   // ascending: nothing lower follows
+                            if (!used[j] && dist2(p, endpoint(slot)) < eps2) {
+                                best = j;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            return best;
+        };
+
         std::vector<std::vector<Vec3f>> chains;
 
         for (size_t startIdx = 0; startIdx < segments.size(); ++startIdx) {
             if (used[startIdx]) continue;
 
             used[startIdx] = true;
-            std::vector<Vec3f> chain;
+            std::deque<Vec3f> chain;
             chain.push_back(segments[startIdx].a);
             chain.push_back(segments[startIdx].b);
 
             // Grow forward from chain.back()
-            bool extended = true;
-            while (extended) {
-                extended = false;
-                const Vec3f& tail = chain.back();
-
-                for (size_t j = 0; j < segments.size(); ++j) {
-                    if (used[j]) continue;
-
-                    if (dist2(tail, segments[j].a) < eps2) {
-                        chain.push_back(segments[j].b);
-                        used[j] = true;
-                        extended = true;
-                        break;
-                    }
-                    if (dist2(tail, segments[j].b) < eps2) {
-                        chain.push_back(segments[j].a);
-                        used[j] = true;
-                        extended = true;
-                        break;
-                    }
-                }
+            for (size_t j; (j = findAt(chain.back())) != none;) {
+                const Vec3f tail = chain.back();
+                chain.push_back(dist2(tail, segments[j].a) < eps2 ? segments[j].b : segments[j].a);
+                used[j] = true;
             }
 
             // Grow backward from chain.front()
-            extended = true;
-            while (extended) {
-                extended = false;
-                const Vec3f& head = chain.front();
-
-                for (size_t j = 0; j < segments.size(); ++j) {
-                    if (used[j]) continue;
-
-                    if (dist2(head, segments[j].b) < eps2) {
-                        chain.insert(chain.begin(), segments[j].a);
-                        used[j] = true;
-                        extended = true;
-                        break;
-                    }
-                    if (dist2(head, segments[j].a) < eps2) {
-                        chain.insert(chain.begin(), segments[j].b);
-                        used[j] = true;
-                        extended = true;
-                        break;
-                    }
-                }
+            for (size_t j; (j = findAt(chain.front())) != none;) {
+                const Vec3f head = chain.front();
+                chain.push_front(dist2(head, segments[j].b) < eps2 ? segments[j].a : segments[j].b);
+                used[j] = true;
             }
 
-            chains.push_back(std::move(chain));
+            chains.emplace_back(chain.begin(), chain.end());
         }
 
         return chains;

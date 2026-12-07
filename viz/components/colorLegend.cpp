@@ -95,9 +95,9 @@ namespace vis
     void ColorLegend::setFont(FontResource* font) { _givenFont = font; }
     void ColorLegend::setFontSize(const int value) { _fontSize = std::clamp(value, 4, 200); }
     void ColorLegend::setTickCount(const int value) { _tickCount = std::clamp(value, 2, 50); }
-    void ColorLegend::setBarWidth(const float value) { _barWidth = std::clamp(value, 1.0f, 2000.0f); }
-    void ColorLegend::setBarLength(const float value) { _barLength = std::clamp(value, 8.0f, 8000.0f); }
-    void ColorLegend::setMargin(const float value) { _margin = std::clamp(value, 0.0f, 8000.0f); }
+    void ColorLegend::setBarWidth(const float value) { if (!std::isfinite(value)) return; _barWidth = std::clamp(value, 1.0f, 2000.0f); }
+    void ColorLegend::setBarLength(const float value) { if (!std::isfinite(value)) return; _barLength = std::clamp(value, 8.0f, 8000.0f); }
+    void ColorLegend::setMargin(const float value) { if (!std::isfinite(value)) return; _margin = std::clamp(value, 0.0f, 8000.0f); }
 
     void ColorLegend::initialize() { refresh(); }
     void ColorLegend::update(float /*dt*/) { refresh(); }

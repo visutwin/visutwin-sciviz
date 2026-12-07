@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -73,16 +74,17 @@ namespace vis
             result.windowSize = windowSize;
             result.centerTimestep = centerTimestep;
 
-            const int halfW = windowSize / 2;
+            const int halfW = std::max(0, windowSize) / 2;
             const int lo = std::max(0, centerTimestep - halfW);
             const int hi = std::min(cache_->config().totalTimesteps - 1, centerTimestep + halfW);
 
             std::vector<std::shared_ptr<Volume3D>> vols;
-            vols.reserve(static_cast<size_t>(hi - lo + 1));
+            if (hi >= lo) vols.reserve(static_cast<size_t>(hi - lo + 1));
 
             for (int i = lo; i <= hi; ++i) {
                 auto vol = cache_->getTimestep(i);
-                if (vol && vol->valid()) {
+                // Every statistic indexes all volumes by the first one's sample count.
+                if (vol && vol->valid() && (vols.empty() || sameGrid(*vols.front(), *vol))) {
                     vols.push_back(std::move(vol));
                 }
             }
@@ -132,6 +134,12 @@ namespace vis
         }
 
     private:
+        [[nodiscard]] static bool sameGrid(const Volume3D& a, const Volume3D& b)
+        {
+            return a.valid() && b.valid() &&
+                   a.dims[0] == b.dims[0] && a.dims[1] == b.dims[1] && a.dims[2] == b.dims[2];
+        }
+
         static std::shared_ptr<Volume3D> makeResultLike(const Volume3D& ref)
         {
             auto out = std::make_shared<Volume3D>();
@@ -246,7 +254,7 @@ namespace vis
             return minVol;
         }
 
-        /// Central difference.
+        /// Central difference, per timestep.
         [[nodiscard]] std::shared_ptr<Volume3D> computeGradient(int centerTimestep) const
         {
             const int prev = std::max(0, centerTimestep - 1);
@@ -255,15 +263,16 @@ namespace vis
             auto volPrev = cache_->getTimestep(prev);
             auto volNext = cache_->getTimestep(next);
 
-            if (!volPrev || !volNext) return nullptr;
+            if (!volPrev || !volNext || !sameGrid(*volPrev, *volNext)) return nullptr;
 
             auto out = makeResultLike(*volPrev);
             const size_t count = out->data.size();
 
-            const float invTwoDt = (prev == next) ? 0.0f : 0.5f / static_cast<float>(next - prev);
+            // next - prev is the whole span (2, or 1 at an end): no further halving.
+            const float invDt = (prev == next) ? 0.0f : 1.0f / static_cast<float>(next - prev);
 
             for (size_t i = 0; i < count; ++i) {
-                out->data[i] = (volNext->data[i] - volPrev->data[i]) * invTwoDt;
+                out->data[i] = (volNext->data[i] - volPrev->data[i]) * invDt;
             }
 
             // Normalized to [0,1] for display.
@@ -290,7 +299,7 @@ namespace vis
             int centerTimestep) const
         {
             auto currentVol = cache_->getTimestep(centerTimestep);
-            if (!currentVol) return nullptr;
+            if (!currentVol || !sameGrid(*vols.front(), *currentVol)) return nullptr;
 
             auto mean = computeMean(vols);
             auto stddev = computeStdDev(vols);

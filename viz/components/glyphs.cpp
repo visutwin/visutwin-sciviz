@@ -53,9 +53,9 @@ namespace vis
     }
 
     float Glyphs::opacity() const { return _material->opacity(); }
-    void Glyphs::setOpacity(const float value) { detail_components::setOpacity(*_material, value); }
+    void Glyphs::setOpacity(const float value) { if (!std::isfinite(value)) return; detail_components::setOpacity(*_material, value); }
     float Glyphs::gloss() const { return _material->gloss(); }
-    void Glyphs::setGloss(const float value) { _material->setGloss(value); }
+    void Glyphs::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     ColorScale Glyphs::colorScale() const
     {
@@ -168,4 +168,6 @@ namespace vis
         _triangleCount = static_cast<int>(mesh.triangleCount());
         detail_components::show(entity(), mesh, _material, _ownsRenderComponent, "glyphs");
     }
+
+    const Material* Glyphs::drawnMaterial() const { return _material.get(); }
 }

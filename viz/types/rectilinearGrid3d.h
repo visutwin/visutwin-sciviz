@@ -27,7 +27,7 @@ namespace vis
         inline std::pair<int, float> findCell(const std::vector<float>& coords, const float value)
         {
             const int n = static_cast<int>(coords.size());
-            if (n < 2 || value <= coords.front()) {
+            if (n < 2 || !(value > coords.front())) {   // also NaN
                 return {0, 0.0f};
             }
             if (value >= coords.back()) {
@@ -44,7 +44,7 @@ namespace vis
         inline int findNearest(const std::vector<float>& coords, const float value)
         {
             const int n = static_cast<int>(coords.size());
-            if (n == 0 || value <= coords.front()) {
+            if (n == 0 || !(value > coords.front())) {   // also NaN
                 return 0;
             }
             if (value >= coords.back()) {
@@ -107,7 +107,7 @@ namespace vis
             /// Points outside clamp to the boundary.
             [[nodiscard]] Value sampleTrilinear(const Vec3f& worldPos) const
             {
-                if (!valid()) {
+                if (!valid() || std::isnan(worldPos[0]) || std::isnan(worldPos[1]) || std::isnan(worldPos[2])) {
                     return vecmath::zeroValue<Value>();
                 }
                 using vecmath::lerp;
@@ -137,7 +137,7 @@ namespace vis
 
             [[nodiscard]] Value sampleNearest(const Vec3f& worldPos) const
             {
-                if (!valid()) {
+                if (!valid() || std::isnan(worldPos[0]) || std::isnan(worldPos[1]) || std::isnan(worldPos[2])) {
                     return vecmath::zeroValue<Value>();
                 }
                 return at(findNearest(xCoords, worldPos[0]), findNearest(yCoords, worldPos[1]),

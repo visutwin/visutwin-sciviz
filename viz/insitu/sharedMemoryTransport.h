@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -103,12 +104,15 @@ namespace vis
                 return post(config_.isWriter ? 1 : 0, message);
             }
             if (!config_.isWriter) return fail("the reader sends no snapshots");
-            const uint64_t capacity = control_->bufferCapacity.load(std::memory_order_relaxed);
+            const uint64_t capacity = bufferCapacity_;
             if (message.size() > capacity) {
                 return fail("snapshot of " + std::to_string(message.size()) + " bytes exceeds the buffer of " +
                             std::to_string(capacity));
             }
-            const uint32_t target = 1 - control_->activeBuffer.load(std::memory_order_acquire);
+            // The other process can write the control block: an index from it is checked.
+            const uint32_t active = control_->activeBuffer.load(std::memory_order_acquire);
+            if (active > 1) return fail("active buffer " + std::to_string(active) + " out of range");
+            const uint32_t target = 1 - active;
             auto& seq = control_->bufferSeq[target];
             const uint64_t s = seq.load(std::memory_order_relaxed);
             seq.store(s + 1, std::memory_order_relaxed);             // odd: being written
@@ -132,11 +136,12 @@ namespace vis
             const uint64_t latest = control_->writerSeq.load(std::memory_order_acquire);
             if (latest <= lastTaken_) return TransportStatus::WouldBlock;
             const uint32_t which = control_->activeBuffer.load(std::memory_order_acquire);
+            if (which > 1) return fail("active buffer " + std::to_string(which) + " out of range");
             auto& seq = control_->bufferSeq[which];
             const uint64_t before = seq.load(std::memory_order_acquire);
             if (before & 1u) return TransportStatus::WouldBlock;   // being written now
             const uint64_t size = control_->bufferSize[which].load(std::memory_order_relaxed);
-            if (size == 0 || size > control_->bufferCapacity.load(std::memory_order_relaxed)) {
+            if (size == 0 || size > bufferCapacity_) {
                 return fail("snapshot size " + std::to_string(size) + " out of range");
             }
             out.kind = MessageKind::Binary;
@@ -145,7 +150,7 @@ namespace vis
             std::memcpy(out.data.data(), buffer(which), static_cast<size_t>(size));
             std::atomic_thread_fence(std::memory_order_acquire);
             if (seq.load(std::memory_order_relaxed) != before) {
-                ++tornReads_;
+                tornReads_.fetch_add(1, std::memory_order_relaxed);
                 out.data.clear();
                 return TransportStatus::WouldBlock;
             }
@@ -154,34 +159,38 @@ namespace vis
             return TransportStatus::Ok;
         }
 
-        [[nodiscard]] std::string lastError() const override { return error_; }
+        [[nodiscard]] std::string lastError() const override
+        {
+            const std::lock_guard lock(errorMutex_);
+            return error_;
+        }
         [[nodiscard]] const SharedMemoryConfig& config() const { return config_; }
         /// Snapshot copies thrown away because the writer rewrote the buffer during them.
-        [[nodiscard]] uint64_t tornReads() const { return tornReads_; }
+        [[nodiscard]] uint64_t tornReads() const { return tornReads_.load(std::memory_order_relaxed); }
 
     private:
         TransportStatus fail(std::string why)
         {
+            const std::lock_guard lock(errorMutex_);
             error_ = std::move(why);
             return TransportStatus::Error;
         }
 
+        // Offsets use the capacities checked at open, not the shared block's current ones.
+
         [[nodiscard]] uint8_t* mailbox(const int box) const
         {
-            return static_cast<uint8_t*>(region_) + sizeof(ShmControlBlock) +
-                   static_cast<size_t>(box) * static_cast<size_t>(control_->mailboxCapacity.load(std::memory_order_relaxed));
+            return static_cast<uint8_t*>(region_) + sizeof(ShmControlBlock) + static_cast<size_t>(box) * mailboxCapacity_;
         }
 
         [[nodiscard]] uint8_t* buffer(const uint32_t which) const
         {
-            const auto mail = static_cast<size_t>(control_->mailboxCapacity.load(std::memory_order_relaxed));
-            const auto cap = static_cast<size_t>(control_->bufferCapacity.load(std::memory_order_relaxed));
-            return static_cast<uint8_t*>(region_) + sizeof(ShmControlBlock) + 2 * mail + which * cap;
+            return static_cast<uint8_t*>(region_) + sizeof(ShmControlBlock) + 2 * mailboxCapacity_ + which * bufferCapacity_;
         }
 
         TransportStatus post(const int box, const TransportMessage& m)
         {
-            const uint64_t capacity = control_->mailboxCapacity.load(std::memory_order_relaxed);
+            const uint64_t capacity = mailboxCapacity_;
             if (m.size() > capacity) {
                 return fail("JSON message of " + std::to_string(m.size()) + " bytes exceeds the mailbox of " +
                             std::to_string(capacity));
@@ -203,7 +212,7 @@ namespace vis
                 return TransportStatus::WouldBlock;
             }
             const uint64_t size = control_->mailSize[box].load(std::memory_order_relaxed);
-            if (size > control_->mailboxCapacity.load(std::memory_order_relaxed)) {
+            if (size > mailboxCapacity_) {
                 control_->mailTaken[box].store(posted, std::memory_order_release);
                 return fail("mailbox message size out of range");
             }
@@ -223,6 +232,8 @@ namespace vis
                 return failOpen("cannot size " + config_.name + ": " + std::strerror(errno));
             }
             if (!map()) return false;
+            bufferCapacity_ = config_.bufferSize;
+            mailboxCapacity_ = config_.mailboxSize;
             std::memset(region_, 0, sizeof(ShmControlBlock));
             control_->bufferCapacity.store(config_.bufferSize, std::memory_order_relaxed);
             control_->mailboxCapacity.store(config_.mailboxSize, std::memory_order_relaxed);
@@ -250,11 +261,15 @@ namespace vis
                 return failOpen(config_.name + " is vtsm version " + std::to_string(v) + ", this side " +
                                 std::to_string(kVtsmVersion));
             }
-            const uint64_t need = sizeof(ShmControlBlock) + 2 * control_->mailboxCapacity.load() +
-                                  2 * control_->bufferCapacity.load();
-            if (need > regionSize_) {
+            // Compared by division: 2 * capacity from another process can wrap around 2^64.
+            const uint64_t mail = control_->mailboxCapacity.load();
+            const uint64_t cap = control_->bufferCapacity.load();
+            const uint64_t room = regionSize_ - sizeof(ShmControlBlock);
+            if (mail > room / 2 || cap > (room - 2 * mail) / 2) {
                 return failOpen(config_.name + " is smaller than its control block says");
             }
+            mailboxCapacity_ = static_cast<size_t>(mail);
+            bufferCapacity_ = static_cast<size_t>(cap);
             control_->readerPid.store(static_cast<uint32_t>(::getpid()), std::memory_order_release);
             lastTaken_ = control_->readerSeq.load(std::memory_order_acquire);
             isOpen_.store(true);
@@ -272,7 +287,10 @@ namespace vis
 
         bool failOpen(std::string why)
         {
-            error_ = std::move(why);
+            {
+                const std::lock_guard lock(errorMutex_);
+                error_ = std::move(why);
+            }
             close();
             return false;
         }
@@ -285,7 +303,10 @@ namespace vis
         bool created_ = false;
         std::atomic<bool> isOpen_{false};
         uint64_t lastTaken_ = 0;
-        uint64_t tornReads_ = 0;
+        size_t bufferCapacity_ = 0;    ///< As checked at open.
+        size_t mailboxCapacity_ = 0;
+        std::atomic<uint64_t> tornReads_{0};
+        mutable std::mutex errorMutex_;
         std::string error_;
     };
 

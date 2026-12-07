@@ -39,7 +39,7 @@ namespace vis
         return true;
     }
 
-    void Pathlines::setStepSize(const float value) { _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
+    void Pathlines::setStepSize(const float value) { if (!std::isfinite(value)) return; _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
 
     const Domain3D* Pathlines::fieldDomain() const
     {

@@ -125,6 +125,13 @@ namespace vis::io
             }
         };
 
+        /// `x` as an index no greater than `limit`; nothing for a negative, NaN or larger one.
+        inline std::optional<size_t> indexUpTo(const double x, const size_t limit)
+        {
+            if (!(x >= 0.0 && x <= double(limit))) return std::nullopt;
+            return size_t(x);
+        }
+
         template <class Grid>
         void fillValues(Grid& g, const std::vector<double>& v, const int components)
         {
@@ -189,7 +196,7 @@ namespace vis::io
 
         auto block = [&](const size_t width) -> std::vector<double> {
             long long n = 0;
-            if (!in.integer(n) || n < 0) {
+            if (!in.integer(n) || n < 0 || size_t(n) > kMaxItems) {   // bounded before the multiply
                 in.error = "a bad count";
                 return {};
             }
@@ -234,7 +241,7 @@ namespace vis::io
                 cellTypes = in.numbers(size_t(n), "int");
             } else if (key == "POINT_DATA") {
                 long long n = 0;
-                if (!in.integer(n) || n < 0) return fail("bad POINT_DATA");
+                if (!in.integer(n) || n < 0 || size_t(n) > kMaxItems) return fail("bad POINT_DATA");
                 pointCount = size_t(n);
             } else if (key == "SCALARS") {
                 const std::string name = in.token(), type = in.token();
@@ -244,6 +251,7 @@ namespace vis::io
                 long long comps = 1;
                 if (next != "LOOKUP_TABLE") {
                     try { comps = std::stoll(next); } catch (...) { return fail("bad SCALARS component count"); }
+                    if (comps > static_cast<long long>(kMaxItems)) return fail("bad SCALARS component count");
                     next = in.token();
                 }
                 if (next != "LOOKUP_TABLE") { in.pos = save; return fail("expected LOOKUP_TABLE after SCALARS"); }
@@ -353,18 +361,18 @@ namespace vis::io
             std::vector<double> ids;
             if (!rawCells.empty()) {
                 for (size_t i = 0; i < rawCells.size();) {
-                    const auto n = size_t(rawCells[i]);
-                    if (i + 1 + n > rawCells.size()) return fail("the CELLS list runs past its size");
-                    spans.push_back({ids.size(), n});
-                    ids.insert(ids.end(), rawCells.begin() + std::ptrdiff_t(i + 1), rawCells.begin() + std::ptrdiff_t(i + 1 + n));
-                    i += 1 + n;
+                    const auto n = indexUpTo(rawCells[i], rawCells.size() - i - 1);
+                    if (!n) return fail("the CELLS list runs past its size");
+                    spans.push_back({ids.size(), *n});
+                    ids.insert(ids.end(), rawCells.begin() + std::ptrdiff_t(i + 1), rawCells.begin() + std::ptrdiff_t(i + 1 + *n));
+                    i += 1 + *n;
                 }
             } else {
                 ids = rawConnectivity;
                 for (size_t i = 0; i + 1 < rawOffsets.size(); ++i) {
-                    const auto a = size_t(rawOffsets[i]), b = size_t(rawOffsets[i + 1]);
-                    if (b < a || b > ids.size()) return fail("bad OFFSETS");
-                    spans.push_back({a, b - a});
+                    const auto a = indexUpTo(rawOffsets[i], ids.size()), b = indexUpTo(rawOffsets[i + 1], ids.size());
+                    if (!a || !b || *b < *a) return fail("bad OFFSETS");
+                    spans.push_back({*a, *b - *a});
                 }
             }
             if (spans.size() != cellTypes.size()) return fail("CELLS and CELL_TYPES disagree on the cell count");
@@ -372,7 +380,8 @@ namespace vis::io
                 g.positions.resize(np);
                 for (size_t i = 0; i < np; ++i) g.positions[i] = {float(points[3 * i]), float(points[3 * i + 1]), float(points[3 * i + 2])};
                 for (size_t c = 0; c < spans.size(); ++c) {
-                    const int type = int(cellTypes[c]);
+                    const auto listed = indexUpTo(cellTypes[c], 1u << 20);
+                    const int type = listed ? int(*listed) : -1;   // -1: no VTK cell type
                     // A voxel (11) is a hexahedron with its points in another order.
                     const auto known = cellTypeFromVtk(type == 11 ? 12 : type);
                     if (!known || spans[c].second != size_t(cellVertexCount(*known))) {
@@ -383,8 +392,12 @@ namespace vis::io
                     g.cells.push_back({ct, uint32_t(g.connectivity.size())});
                     for (size_t k = 0; k < spans[c].second; ++k) {
                         const double id = ids[spans[c].first + k];
-                        if (id < 0 || id >= double(np)) return "a cell names point " + std::to_string(static_cast<long long>(id)) + " of " + std::to_string(np);
-                        g.connectivity.push_back(uint32_t(id));
+                        const auto point = indexUpTo(id, np - 1);   // a NaN id fails too
+                        if (!point) {
+                            return "a cell names point " + (std::abs(id) < 9.0e18 ? std::to_string(static_cast<long long>(id)) : std::to_string(id)) +
+                                   " of " + std::to_string(np);
+                        }
+                        g.connectivity.push_back(uint32_t(*point));
                     }
                     if (type == 11) {
                         const auto first = g.connectivity.end() - 8;

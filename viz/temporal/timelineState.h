@@ -53,7 +53,8 @@ namespace vis
                 }
             } else {
                 currentTime = std::clamp(currentTime, 0.0, maxTime());
-                if (currentTime >= maxTime() || currentTime <= 0.0) {
+                // Only the end being played towards stops it, else t = 0 would on the first frame.
+                if (direction >= 0 ? currentTime >= maxTime() : currentTime <= 0.0) {
                     playing = false;
                 }
             }

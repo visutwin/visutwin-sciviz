@@ -4,7 +4,7 @@
 // Inviwo's Data<Self, Repr>; not thread-safe.
 //
 //   auto handle = DataHandle<Volume3D>(volumePtr);
-//   const auto& gpuTex = handle.gpu<VolumeTexture3D>(device);
+//   const auto* gpuTex = handle.gpu<VolumeTexture3D>(device);   // null for an invalid volume
 //
 
 #pragma once
@@ -47,13 +47,16 @@ namespace vis
 
         [[nodiscard]] std::shared_ptr<CpuData> cpuShared() const { return _cpu; }
 
-        /// The GPU representation, (re)created when missing or stale. Repr must satisfy GpuRepresentation
-        /// (static createFrom(cpu, device)).
+        /// The GPU representation, (re)created when missing or stale; null when there is no data or
+        /// device, or createFrom refuses the data (an invalid volume). Repr must satisfy
+        /// GpuRepresentation (static createFrom(cpu, device)).
         template <typename Repr>
             requires GpuRepresentation<Repr, CpuData>
-        [[nodiscard]] const Repr& gpu(visutwin::canvas::GraphicsDevice* device) const
+        [[nodiscard]] const Repr* gpu(visutwin::canvas::GraphicsDevice* device) const
         {
-            assert(_cpu && device);
+            if (!_cpu || !device) {
+                return nullptr;
+            }
 
             const auto key = std::type_index(typeid(Repr));
             const uint64_t cpuVersion = _cpu->version;
@@ -63,18 +66,18 @@ namespace vis
 
             const bool needsCreate =
                 reprIt == _representations.end() ||
-                !reprIt->second ||
                 versionIt == _reprVersions.end() ||
                 versionIt->second != cpuVersion;
 
             if (needsCreate) {
-                auto repr = Repr::createFrom(*_cpu, device);
+                // A null result is cached too, so refused data is not retried until it changes.
+                std::shared_ptr<Repr> repr = Repr::createFrom(*_cpu, device);
                 _representations[key] = repr;
                 _reprVersions[key]    = cpuVersion;
-                return *std::static_pointer_cast<Repr>(repr);
+                return repr.get();
             }
 
-            return *std::static_pointer_cast<Repr>(reprIt->second);
+            return static_cast<const Repr*>(reprIt->second.get());
         }
 
         /// Whether a representation of this type exists and is current.

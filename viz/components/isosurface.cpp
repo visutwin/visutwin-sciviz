@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 10.11.2026
 //
 #include "isosurface.h"
+#include "coloredMesh.h"
+#include "finite.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -53,6 +55,7 @@ namespace vis
 
     void Isosurface::setIsovalue(const float value)
     {
+        if (!std::isfinite(value)) return;
         _isovalue = value;
     }
 
@@ -68,12 +71,14 @@ namespace vis
 
     void Isosurface::setClipMin(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         _clipMin = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f),
             std::clamp(value.getZ(), 0.0f, 1.0f)};
     }
 
     void Isosurface::setClipMax(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         _clipMax = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f),
             std::clamp(value.getZ(), 0.0f, 1.0f)};
     }
@@ -90,6 +95,7 @@ namespace vis
 
     void Isosurface::setReduction(const float value)
     {
+        if (!std::isfinite(value)) return;
         _reduction = std::clamp(value, 0.0f, 0.99f);
     }
 
@@ -130,6 +136,7 @@ namespace vis
 
     void Isosurface::setOpacity(const float value)
     {
+        if (!std::isfinite(value)) return;
         const float opacity = std::clamp(value, 0.0f, 1.0f);
         const bool blend = opacity < 1.0f;
         _material->setOpacity(opacity);
@@ -140,10 +147,10 @@ namespace vis
     }
 
     float Isosurface::gloss() const { return _material->gloss(); }
-    void Isosurface::setGloss(const float value) { _material->setGloss(value); }
+    void Isosurface::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     float Isosurface::metalness() const { return _material->metalness(); }
-    void Isosurface::setMetalness(const float value) { _material->setMetalness(value); }
+    void Isosurface::setMetalness(const float value) { if (!std::isfinite(value)) return; _material->setMetalness(value); }
 
     bool Isosurface::twoSided() const { return _material->twoSidedLighting(); }
     void Isosurface::setTwoSided(const bool value)
@@ -249,7 +256,7 @@ namespace vis
         auto* render = e->findComponent<RenderComponent>();
         if (!mesh) {
             if (render) {
-                render->clearMeshInstances();
+                detail_components::removeDrawn(*render, _material.get());
             }
             return;
         }
@@ -264,7 +271,7 @@ namespace vis
         }
         // "asset": the render component draws the given mesh, building no primitive of its own.
         render->setType("asset");
-        render->clearMeshInstances();
+        detail_components::removeDrawn(*render, _material.get());
         render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));
     }
 
@@ -288,4 +295,6 @@ namespace vis
         // Present samples only (Volume3D::missing).
         std::tie(_valueMin, _valueMax) = _volume->valueRange();
     }
+
+    const Material* Isosurface::drawnMaterial() const { return _material.get(); }
 }

@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 13.11.2026
 //
 #include "streamSurface.h"
+#include "coloredMesh.h"
+#include "finite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +24,7 @@
 #include "../algorithms/streamSurface3d.h"
 #include "../bridge/tubeMeshBridge.h"
 #include "../data/transferFunctionPresets.h"
+#include "../bridge/engineShaderBits.h"
 
 namespace vis
 {
@@ -68,8 +71,7 @@ namespace vis
         _material->setMetalness(0.0f);
         _material->setUseMetalness(true);
         _material->setGloss(0.35f);
-        constexpr uint64_t vertexColorsBit = 1ull << 21;
-        _material->setShaderVariantKey(_material->shaderVariantKey() | vertexColorsBit);
+        _material->setShaderVariantKey(_material->shaderVariantKey() | kShaderVariantVertexColors);
         _material->setVertexColorGamma(true);
         setTwoSided(true);
     }
@@ -83,9 +85,9 @@ namespace vis
     }
 
     Vector3 StreamSurfaceComponent::seedStart() const { return toVector(_seedStart); }
-    void StreamSurfaceComponent::setSeedStart(const Vector3& value) { _seedStart = clamp01(value); }
+    void StreamSurfaceComponent::setSeedStart(const Vector3& value) { if (!detail_components::finite(value)) return; _seedStart = clamp01(value); }
     Vector3 StreamSurfaceComponent::seedEnd() const { return toVector(_seedEnd); }
-    void StreamSurfaceComponent::setSeedEnd(const Vector3& value) { _seedEnd = clamp01(value); }
+    void StreamSurfaceComponent::setSeedEnd(const Vector3& value) { if (!detail_components::finite(value)) return; _seedEnd = clamp01(value); }
 
     void StreamSurfaceComponent::setTransferFunction(const int value)
     {
@@ -96,6 +98,7 @@ namespace vis
     float StreamSurfaceComponent::opacity() const { return _material->opacity(); }
     void StreamSurfaceComponent::setOpacity(const float value)
     {
+        if (!std::isfinite(value)) return;
         const float opacity = std::clamp(value, 0.0f, 1.0f);
         const bool blend = opacity < 1.0f;
         _material->setOpacity(opacity);
@@ -105,7 +108,7 @@ namespace vis
     }
 
     float StreamSurfaceComponent::gloss() const { return _material->gloss(); }
-    void StreamSurfaceComponent::setGloss(const float value) { _material->setGloss(value); }
+    void StreamSurfaceComponent::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     bool StreamSurfaceComponent::twoSided() const { return _material->twoSidedLighting(); }
     void StreamSurfaceComponent::setTwoSided(const bool value)
@@ -210,7 +213,7 @@ namespace vis
         auto* render = e->findComponent<RenderComponent>();
         if (!mesh) {
             if (render) {
-                render->clearMeshInstances();
+                detail_components::removeDrawn(*render, _material.get());
             }
             return;
         }
@@ -223,7 +226,9 @@ namespace vis
             _ownsRenderComponent = true;
         }
         render->setType("asset");
-        render->clearMeshInstances();
+        detail_components::removeDrawn(*render, _material.get());
         render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));
     }
+
+    const Material* StreamSurfaceComponent::drawnMaterial() const { return _material.get(); }
 }

@@ -25,7 +25,7 @@ namespace vis
         float tNext    = 0.0f;           ///< t + h.
         float hNext    = 0.0f;           ///< Suggested next step size.
         float error    = 0.0f;           ///< Local error estimate (adaptive only).
-        bool  accepted = true;           ///< If false, retry with hNext.
+        bool  accepted = true;           ///< If false, retry with hNext (0: failed, do not retry).
     };
 
     /// Used by adaptive integrators only; the caller enforces step bounds for fixed-step ones.
@@ -204,6 +204,15 @@ namespace vis
             r.tNext = t + h;
             r.error = err;
 
+            // NaN or infinite samples: fail the step; shrinking h cannot fix it.
+            if (!std::isfinite(err)) {
+                r.xNext = x;
+                r.tNext = t;
+                r.hNext = 0.0f;
+                r.accepted = false;
+                return r;
+            }
+
             if (err < 1.0e-30f) {
                 // Zero error: accept and grow.
                 r.hNext = clampSignedMagnitude(h * 2.0f, params.minStepSize, params.maxStepSize);
@@ -222,16 +231,10 @@ namespace vis
                 return r;
             }
 
-            // Reject; at the minimum step accept anyway, to avoid looping at a stagnation point.
-            const float newH = clampSignedMagnitude(h * std::max(factor, 0.2f),
-                                                    params.minStepSize, params.maxStepSize);
-            if (std::abs(newH) <= params.minStepSize * 1.01f) {
-                r.hNext = newH;
-                r.accepted = true;
-            } else {
-                r.hNext = newH;
-                r.accepted = false;
-            }
+            // Reject; a step already at the minimum is accepted, to avoid looping at a stagnation point.
+            r.hNext = clampSignedMagnitude(h * std::max(factor, 0.2f),
+                                           params.minStepSize, params.maxStepSize);
+            r.accepted = std::abs(h) <= params.minStepSize * 1.01f;
             return r;
         }
 

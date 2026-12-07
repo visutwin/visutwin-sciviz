@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -259,6 +260,8 @@ namespace vis
         bool start()
         {
             if (running_.load()) return true;
+            // A loop that ended by itself (a disconnect) left its thread to be joined.
+            if (thread_.joinable()) thread_.join();
             if (!transport_->isOpen() && !transport_->open()) return false;
             running_.store(true);
             thread_ = std::thread([this] { receiveLoop(); });
@@ -397,12 +400,18 @@ namespace vis
                 return;
             }
             if (message->is_object() && message->contains("method") && !message->contains("id")) {
+                if (!(*message)["method"].is_string()) return;   // malformed: nothing to answer
                 std::function<void(const std::string&, const rpc::json&)> f;
                 {
                     const std::lock_guard lock(pendingMutex_);
                     f = onNotification_;
                 }
-                if (f) f((*message)["method"].get<std::string>(), message->value("params", rpc::json(nullptr)));
+                if (!f) return;
+                try {
+                    f((*message)["method"].get<std::string>(), message->value("params", rpc::json(nullptr)));
+                } catch (const std::exception& e) {   // e.g. a callback reading params of the wrong shape
+                    std::fprintf(stderr, "[TransportReceiver] notification handler failed: %s\n", e.what());
+                }
                 return;
             }
             // A request from the simulation: this side has no methods; answer as the spec asks.

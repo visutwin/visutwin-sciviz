@@ -261,5 +261,82 @@ int main()
         check(!deserializeSnapshot(msg).has_value(), "a message shorter than its header is refused");
     }
 
+    std::cout << "\ncounts and chunk bounds from a hostile sender\n";
+    {
+        // Every element count is checked against the bytes left before anything is sized by it
+        // (0xffffffff floats would be 16 GB; as many sensors, far more).
+        auto forged = [](const InSituDataStore::Snapshot& snap, const size_t countOffsetAfterName) {
+            auto msg = serializeSnapshot(snap);
+            const auto desc = firstChunk(msg);
+            const uint32_t huge = 0xffffffffu;
+            std::memcpy(msg.data.data() + desc.dataOffset + 4 + desc.nameLength + countOffsetAfterName, &huge, 4);
+            return msg;
+        };
+        InSituDataStore::Snapshot snap;
+        auto vol = std::make_shared<Volume3D>();
+        vol->resize({2, 2, 2});
+        snap.volumes["v"] = vol;
+        check(!deserializeSnapshot(forged(snap, 48)).has_value(), "a volume claiming 2^32-1 samples is refused, unallocated");
+
+        snap = {};
+        auto field = std::make_shared<VectorField3D>();
+        field->resize({2, 2, 2});
+        snap.fields["f"] = field;
+        check(!deserializeSnapshot(forged(snap, 36)).has_value(), "a vector field claiming 2^32-1 values is refused");
+
+        snap = {};
+        auto sensors = std::make_shared<SensorDataSet>();
+        sensors->sensors.resize(1);
+        sensors->sensors[0].id = "s0";
+        sensors->sensors[0].timeSeries.samples.resize(2);
+        snap.sensors["s"] = sensors;
+        check(deserializeSnapshot(serializeSnapshot(snap)).has_value(), "sensors survive a round trip");
+        check(!deserializeSnapshot(forged(snap, 0)).has_value(), "a sensor count of 2^32-1 is refused");
+        // Past the count: id (4 + 2), label (4), unit (4), type and padding (4), position (12).
+        check(!deserializeSnapshot(forged(snap, 4 + 6 + 4 + 4 + 4 + 12)).has_value(), "and so is a sample count of 2^32-1");
+
+        snap = {};
+        auto mesh = std::make_shared<SimMesh>();
+        mesh->positions = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+        mesh->indices = {0, 1, 2};
+        snap.meshes["m"] = mesh;
+        check(deserializeSnapshot(serializeSnapshot(snap)).has_value(), "a mesh survives a round trip");
+        check(!deserializeSnapshot(forged(snap, 0)).has_value(), "a mesh claiming 2^32-1 vertices is refused");
+        check(!deserializeSnapshot(forged(snap, 4)).has_value(), "or 2^32-1 indices");
+
+        snap = {};
+        auto notes = std::make_shared<AnnotationSet>();
+        notes->annotations.push_back({"a0", "text", 0.5f, 1.0});
+        snap.annotations["a"] = notes;
+        check(deserializeSnapshot(serializeSnapshot(snap)).has_value(), "annotations survive a round trip");
+        check(!deserializeSnapshot(forged(snap, 0)).has_value(), "an annotation count of 2^32-1 is refused");
+    }
+    {
+        // A chunk is read within its own length, not the message's: here its last sample lies
+        // past the chunk's end (but inside the message, where the next chunk would be).
+        const auto msg = validMessage();
+        auto desc = firstChunk(msg);
+        desc.dataLength -= sizeof(float);
+        check(!deserializeSnapshot(withFirstChunk(msg, desc)).has_value(),
+            "a chunk whose samples run past its own end is refused");
+    }
+    {
+        // Two chunks, the first cut short: it may not borrow the second one's bytes.
+        InSituDataStore::Snapshot snap;
+        auto mesh = std::make_shared<SimMesh>();
+        mesh->positions = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+        mesh->indices = {0, 1, 2};
+        snap.meshes["m"] = mesh;
+        auto notes = std::make_shared<AnnotationSet>();
+        notes->annotations.push_back({"a0", "text", 0.5f, 1.0});
+        snap.annotations["a"] = notes;
+        auto msg = serializeSnapshot(snap);
+        check(deserializeSnapshot(msg).has_value(), "a two-chunk message decodes");
+        auto desc = firstChunk(msg);
+        desc.dataLength -= 8;
+        check(!deserializeSnapshot(withFirstChunk(msg, desc)).has_value(),
+            "a chunk shortened in the directory does not read on into the next one");
+    }
+
     return finish("snapshot-serialization");
 }

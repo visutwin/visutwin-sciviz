@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 15.11.2026
 //
 #include "hyperstreamlines.h"
+#include "coloredMesh.h"
+#include "finite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +25,7 @@
 #include "../algorithms/parallel.h"
 #include "../bridge/tubeMeshBridge.h"
 #include "../data/transferFunctionPresets.h"
+#include "../bridge/engineShaderBits.h"
 
 namespace vis
 {
@@ -48,8 +51,7 @@ namespace vis
         _material->setMetalness(0.0f);
         _material->setUseMetalness(true);
         _material->setGloss(0.45f);
-        constexpr uint64_t vertexColorsBit = 1ull << 21;
-        _material->setShaderVariantKey(_material->shaderVariantKey() | vertexColorsBit);
+        _material->setShaderVariantKey(_material->shaderVariantKey() | kShaderVariantVertexColors);
         _material->setVertexColorGamma(true);
         const auto names = presets::names();
         for (size_t i = 0; i < names.size(); ++i) {
@@ -66,9 +68,9 @@ namespace vis
     }
 
     Vector3 HyperStreamlines::seedMin() const { return toVector(_seedMin); }
-    void HyperStreamlines::setSeedMin(const Vector3& value) { _seedMin = clamp01(value); }
+    void HyperStreamlines::setSeedMin(const Vector3& value) { if (!detail_components::finite(value)) return; _seedMin = clamp01(value); }
     Vector3 HyperStreamlines::seedMax() const { return toVector(_seedMax); }
-    void HyperStreamlines::setSeedMax(const Vector3& value) { _seedMax = clamp01(value); }
+    void HyperStreamlines::setSeedMax(const Vector3& value) { if (!detail_components::finite(value)) return; _seedMax = clamp01(value); }
 
     void HyperStreamlines::setTransferFunction(const int value)
     {
@@ -78,6 +80,7 @@ namespace vis
     float HyperStreamlines::opacity() const { return _material->opacity(); }
     void HyperStreamlines::setOpacity(const float value)
     {
+        if (!std::isfinite(value)) return;
         const float opacity = std::clamp(value, 0.0f, 1.0f);
         const bool blend = opacity < 1.0f;
         _material->setOpacity(opacity);
@@ -87,7 +90,7 @@ namespace vis
     }
 
     float HyperStreamlines::gloss() const { return _material->gloss(); }
-    void HyperStreamlines::setGloss(const float value) { _material->setGloss(value); }
+    void HyperStreamlines::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     ColorScale HyperStreamlines::colorScale() const
     {
@@ -223,7 +226,7 @@ namespace vis
         auto* render = e->findComponent<RenderComponent>();
         if (!mesh) {
             if (render) {
-                render->clearMeshInstances();
+                detail_components::removeDrawn(*render, _material.get());
             }
             return;
         }
@@ -236,7 +239,9 @@ namespace vis
             _ownsRenderComponent = true;
         }
         render->setType("asset");
-        render->clearMeshInstances();
+        detail_components::removeDrawn(*render, _material.get());
         render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));
     }
+
+    const Material* HyperStreamlines::drawnMaterial() const { return _material.get(); }
 }

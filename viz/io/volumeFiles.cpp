@@ -59,6 +59,49 @@ namespace vis::io
             return v;
         }
 
+        /// The three "(x,y,z)" tuples of a NRRD `space directions` value, spaces inside them or not.
+        inline std::optional<std::array<Vec3f, 3>> vectors(std::string_view s)
+        {
+            std::array<Vec3f, 3> out;
+            for (auto& v : out) {
+                s = trim(s);
+                const size_t close = s.find(')');
+                if (close == std::string_view::npos) return std::nullopt;
+                const auto one = vector(s.substr(0, close + 1));
+                if (!one) return std::nullopt;
+                v = *one;
+                s.remove_prefix(close + 1);
+            }
+            if (!trim(s).empty()) return std::nullopt;
+            return out;
+        }
+
+        /// Where a header's detached data file is: under the header's own folder, or nowhere.
+        inline std::optional<std::string> besideHeader(const std::string& headerPath, const std::string& name)
+        {
+            const std::filesystem::path p = std::filesystem::path(name).lexically_normal();
+            // A header is untrusted: it may not name /etc/passwd or ../../anything.
+            if (p.empty() || p.is_absolute() || p.has_root_path() || *p.begin() == "..") return std::nullopt;
+            return (std::filesystem::path(headerPath).parent_path() / p).string();
+        }
+
+        /// Reverses the samples along `axis`.
+        inline void flipAxis(Volume3D& v, const int axis)
+        {
+            const size_t n[3] = {size_t(v.dims[0]), size_t(v.dims[1]), size_t(v.dims[2])};
+            const size_t stride[3] = {1, n[0], n[0] * n[1]};
+            size_t c[3];
+            for (c[2] = 0; c[2] < n[2]; ++c[2]) {
+                for (c[1] = 0; c[1] < n[1]; ++c[1]) {
+                    for (c[0] = 0; c[0] < n[0]; ++c[0]) {
+                        if (c[axis] >= n[axis] / 2) continue;
+                        const size_t i = c[0] + c[1] * stride[1] + c[2] * stride[2];
+                        std::swap(v.data[i], v.data[i + (n[axis] - 1 - 2 * c[axis]) * stride[axis]]);
+                    }
+                }
+            }
+        }
+
         /// The samples in `bytes` from `offset` into the volume (raw or text).
         inline std::string fill(Volume3D& v, const std::vector<uint8_t>& bytes, const size_t offset, const SampleType type,
             const bool bigEndian, const bool text)
@@ -248,7 +291,9 @@ namespace vis::io
             domain.max[a] = domain.min[a] + extent[a];
         }
 
-        const auto rawPath = (std::filesystem::path(path).parent_path() / rawFile).string();
+        const auto beside = besideHeader(path, rawFile);
+        if (!beside) return R::fail("the Inviwo .dat raw file must be beside its header, not at " + rawFile);
+        const std::string& rawPath = *beside;
         const auto raw = readFile(rawPath);
         if (!raw) return R::fail("cannot read the Inviwo .dat raw file " + rawPath);
         auto v = std::make_shared<Volume3D>();
@@ -303,6 +348,7 @@ namespace vis::io
         std::string encoding = "raw", dataFile;
         bool bigEndian = false, haveEndian = false;
         Vec3f spacing{1, 1, 1}, origin{0, 0, 0};
+        bool flipped[3] = {false, false, false};   // axes whose space direction is negative
         size_t byteSkip = 0;
         std::string content, sampleUnits;
         while (nextLine(line)) {
@@ -330,16 +376,19 @@ namespace vis::io
             } else if (field == "spacings") {
                 in >> spacing[0] >> spacing[1] >> spacing[2];
             } else if (field == "space directions") {
-                std::string a, b, c;
-                in >> a >> b >> c;
-                const auto da = vector(a), db = vector(b), dc = vector(c);
-                if (!da || !db || !dc) return R::fail("unreadable NRRD space directions: " + value);
+                const auto directions = vectors(value);
+                if (!directions) return R::fail("unreadable NRRD space directions: " + value);
+                const Vec3f* da = &(*directions)[0];
+                const Vec3f* db = da + 1;
+                const Vec3f* dc = da + 2;
                 spacing = {vecmath::length(*da), vecmath::length(*db), vecmath::length(*dc)};
+                if (!(spacing[0] > 0.0f && spacing[1] > 0.0f && spacing[2] > 0.0f)) return R::fail("a NRRD space direction has no length: " + value);
                 // A rotated or sheared grid cannot be a Volume3D, whose axes are the world's.
                 const bool aligned = std::abs((*da)[1]) + std::abs((*da)[2]) <= 1e-6f * spacing[0] &&
                                      std::abs((*db)[0]) + std::abs((*db)[2]) <= 1e-6f * spacing[1] &&
                                      std::abs((*dc)[0]) + std::abs((*dc)[1]) <= 1e-6f * spacing[2];
                 if (!aligned) return R::fail("NRRD space directions are not axis-aligned; a Volume3D's axes are the world's");
+                for (int a = 0; a < 3; ++a) flipped[a] = (*directions)[size_t(a)][a] < 0.0f;
             } else if (field == "space origin") {
                 const auto o = vector(value);
                 if (!o) return R::fail("unreadable NRRD space origin: " + value);
@@ -374,7 +423,9 @@ namespace vis::io
         const std::vector<uint8_t>* data = &bytes;
         size_t offset = pos;
         if (!dataFile.empty()) {
-            const auto dataPath = (std::filesystem::path(path).parent_path() / dataFile).string();
+            const auto beside = besideHeader(path, dataFile);
+            if (!beside) return R::fail("the NRRD data file must be beside its header, not at " + dataFile);
+            const std::string& dataPath = *beside;
             auto d = readFile(dataPath);
             if (!d) return R::fail("cannot read the NRRD data file " + dataPath);
             detached = std::move(*d);
@@ -385,17 +436,24 @@ namespace vis::io
         if (!text && (offset > data->size() || data->size() - offset < *count * sampleSize(*type))) {
             return R::fail("the NRRD data is shorter than its " + std::to_string(*count * sampleSize(*type)) + " bytes");
         }
+        // A text sample takes a digit and a separator: checked before allocating, as above.
+        if (text && (data->size() - std::min(offset, data->size()) + 1) / 2 < *count) {
+            return R::fail("the NRRD text data is too short for its " + std::to_string(*count) + " samples");
+        }
 
         auto v = std::make_shared<Volume3D>();
         const Vec3i dims{int(sizes[0]), int(sizes[1]), int(sizes[2])};
         Domain3D domain{origin, origin};
         for (int a = 0; a < 3; ++a) {
-            domain.max[a] = origin[a] + spacing[a] * float(dims[a] - 1);
+            // A negative direction counts down from the origin: its last sample is the box's min.
+            if (flipped[a]) domain.min[a] = origin[a] - spacing[a] * float(dims[a] - 1);
+            domain.max[a] = domain.min[a] + spacing[a] * float(dims[a] - 1);
             if (dims[a] == 1) domain.max[a] = origin[a] + spacing[a];   // a single sample still spans its spacing
         }
         setGeometry(*v, dims, domain);
         v->data.resize(*count);
         if (auto why = fill(*v, *data, offset, *type, bigEndian, text); !why.empty()) return R::fail(why);
+        for (int a = 0; a < 3; ++a) if (flipped[a]) flipAxis(*v, a);
         v->quantity = content;
         v->unit = sampleUnits;
         finish(*v);

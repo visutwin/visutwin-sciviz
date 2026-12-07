@@ -131,6 +131,14 @@ namespace
                          {"jsonrpc": "2.0", "method": "add", "params": [1, 1]},
                          {"jsonrpc": "2.0", "id": 2, "method": "nope"}])");
         check(r && r->is_array() && r->size() == 2, "a batch is answered for its requests, not its notifications");
+        // Fields of the wrong type are the peer's doing: answered, never thrown.
+        r = d.handleText(R"({"jsonrpc": 2.0, "id": 6, "method": "add"})");
+        check(r && (*r)["error"]["code"] == rpc::InvalidRequest && (*r)["id"] == 6, "a \"jsonrpc\" that is not a string: -32600");
+        r = d.handleText(R"({"jsonrpc": "2.0", "id": 7, "method": ["add"]})");
+        check(r && (*r)["error"]["code"] == rpc::InvalidRequest, "a method that is not a string: -32600");
+        check(rpc::stringOr(json::parse(R"({"a": 1})"), "a", "x") == "x" && rpc::intOr(json::parse(R"({"a": "1"})"), "a", 5) == 5 &&
+                  rpc::stringOr(json(3), "a", "x") == "x",
+            "stringOr and intOr fall back on a value of another type");
     }
 
     void testTcpHandshake()
@@ -294,6 +302,144 @@ namespace
         server.close();
         NetworkClientTransport nobody(loopback(port));
         check(!nobody.open() && !nobody.lastError().empty(), "connecting to a closed port fails, with the reason");
+    }
+
+    /// A listening loopback socket for a server written by hand; its port in `port`.
+    int rawListen(uint16_t& port)
+    {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(a);
+        if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || ::listen(fd, 4) != 0 ||
+            ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+            ::close(fd);
+            return -1;
+        }
+        port = ntohs(a.sin_port);
+        return fd;
+    }
+
+    void testMalformedJson()
+    {
+        std::cout << "\nTCP: JSON of the wrong shape\n";
+        // Hellos whose fields have the wrong types: each is refused with an error, none throws.
+        {
+            NetworkServerTransport server([] {
+                auto c = loopback();
+                c.token = "s3cret";
+                return c;
+            }());
+            server.listen();
+            const uint16_t port = server.boundPort();
+            auto accepted = std::async(std::launch::async, [&] { return server.accept(); });
+            const char* hostile[] = {
+                R"({"jsonrpc":"2.0","id":0,"method":5,"params":{}})",
+                R"({"jsonrpc":"2.0","id":0,"method":"vtsn.hello","params":{"protocol":"two"}})",
+                R"({"jsonrpc":"2.0","id":0,"method":"vtsn.hello","params":{"protocol":2,"token":7}})",
+                R"({"jsonrpc":"2.0","id":0,"method":"vtsn.hello","params":[2]})",
+                R"([1, 2, 3])",
+            };
+            bool allRefused = true;
+            for (const char* text : hostile) {
+                const int fd = rawConnect(port);
+                rawFrame(fd, MessageKind::Json, text);
+                const auto answer = rpc::parse(rawRead(fd));
+                allRefused = allRefused && answer && answer->is_object() && answer->contains("error");
+                ::close(fd);
+            }
+            check(allRefused, "hellos with a numeric method, a string protocol, a numeric token: each answered with an error");
+            const int fd = rawConnect(port);
+            rawFrame(fd, MessageKind::Json,
+                R"({"jsonrpc":"2.0","id":0,"method":"vtsn.hello","params":{"protocol":2,"token":"s3cret","role":9}})");
+            const auto answer = rpc::parse(rawRead(fd));
+            check(answer && answer->contains("result") && accepted.wait_for(3s) == std::future_status::ready && accepted.get(),
+                "and the server is still there for a well-formed one (a role that is no string reads as none)");
+            check(server.peerRole().empty() && server.lastError().find("refused") != std::string::npos,
+                "peerRole() and lastError() report it");
+            ::close(fd);
+        }
+        // A server answering the hello with JSON of the wrong shape: open() fails, with the reason.
+        {
+            const char* answers[] = {
+                R"({"jsonrpc":"2.0","id":0,"error":"nope"})",
+                R"({"jsonrpc":"2.0","id":0,"error":{"message":404}})",
+                R"({"jsonrpc":"2.0","id":0})",
+                R"({"jsonrpc":"2.0","id":0,"result":{"protocol":"2"}})",
+                R"({"jsonrpc":"2.0","id":0,"result":7})",
+            };
+            bool allFailed = true;
+            for (const char* text : answers) {
+                uint16_t port = 0;
+                const int listening = rawListen(port);
+                auto serving = std::async(std::launch::async, [&] {
+                    const int fd = ::accept(listening, nullptr, nullptr);
+                    rawRead(fd);
+                    rawFrame(fd, MessageKind::Json, text);
+                    char c;
+                    timeval tv{2, 0};
+                    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                    [[maybe_unused]] const auto n = ::recv(fd, &c, 1, 0);   // until the client hangs up
+                    ::close(fd);
+                });
+                NetworkClientTransport client(loopback(port));
+                allFailed = allFailed && !client.open() && !client.lastError().empty();
+                client.close();
+                serving.get();
+                ::close(listening);
+            }
+            check(allFailed, "handshake answers with a string error, no result, a string protocol: open() fails, nothing throws");
+        }
+        // A notification whose method is no string, then a handler that throws: the receive thread lives on.
+        {
+            auto serverTransport = std::make_shared<NetworkServerTransport>(loopback());
+            serverTransport->listen();
+            const uint16_t port = serverTransport->boundPort();
+            TransportReceiver receiver(serverTransport, std::make_shared<InSituDataStore>());
+            auto started = std::async(std::launch::async, [&] { return receiver.start(); });
+            const int fd = rawConnect(port);
+            rawFrame(fd, MessageKind::Json, hello());
+            rawRead(fd);
+            check(started.get(), "a receiver with a hand-written simulation");
+            std::promise<void> seen;
+            auto seenFuture = seen.get_future();
+            receiver.setOnNotification([&](const std::string& method, const json& params) {
+                if (method == "done") seen.set_value();
+                [[maybe_unused]] const int x = params.at("x").get<int>();   // throws on "bad"
+            });
+            rawFrame(fd, MessageKind::Json, R"({"jsonrpc":"2.0","method":42})");
+            rawFrame(fd, MessageKind::Json, R"({"jsonrpc":"2.0","method":"bad","params":{"x":"text"}})");
+            rawFrame(fd, MessageKind::Json, R"({"jsonrpc":"2.0","method":"done","params":{"x":1}})");
+            check(seenFuture.wait_for(3s) == std::future_status::ready && receiver.isRunning(),
+                "a numeric method and a throwing handler are survived; the next notification arrives");
+            receiver.stop();
+            ::close(fd);
+        }
+    }
+
+    void testReceiverRestart()
+    {
+        std::cout << "\nreceiver: start() again after a disconnect\n";
+        NetworkServerTransport server(loopback());
+        server.listen();
+        auto accepted = std::async(std::launch::async, [&] { return server.accept(); });
+        TransportReceiver receiver(std::make_shared<NetworkClientTransport>(loopback(server.boundPort())),
+            std::make_shared<InSituDataStore>());
+        check(receiver.start() && accepted.get(), "a receiver on a client transport connects");
+
+        // The server drops it: the receive loop ends by itself, its thread still joinable.
+        auto again = std::async(std::launch::async, [&] { return server.waitForReconnect(); });
+        bool ended = false;
+        for (int i = 0; i < 600 && !ended; ++i) {
+            ended = !receiver.isRunning();
+            if (!ended) std::this_thread::sleep_for(5ms);
+        }
+        check(ended, "dropped by the server, its loop ends");
+        check(receiver.start() && receiver.isRunning(), "start() joins the old thread and reconnects (it used to terminate)");
+        check(again.wait_for(3s) == std::future_status::ready && again.get(), "and the server has its client back");
+        receiver.stop();
+        server.close();
     }
 
     /// A protocol-1 frame by hand: [magic][u32 length][payload], as CAST-Twin's Kotlin client writes.
@@ -538,6 +684,55 @@ namespace
         writer.close();
         check(::shm_open(name.c_str(), O_RDONLY, 0) < 0, "the writer removes the region when it closes");
     }
+
+    void testSharedMemoryHostile()
+    {
+        std::cout << "\nshared memory: a control block rewritten by the other process\n";
+        const std::string name = "/vtss_hostile_" + std::to_string(::getpid());
+        SharedMemoryTransport writer({.name = name, .bufferSize = 4096, .mailboxSize = 512, .isWriter = true});
+        SharedMemoryTransport reader({.name = name});
+        check(writer.open() && reader.open(), "a region with both ends attached");
+        const int fd = ::shm_open(name.c_str(), O_RDWR, 0);
+        auto* block = static_cast<ShmControlBlock*>(::mmap(nullptr, sizeof(ShmControlBlock), PROT_READ | PROT_WRITE,
+            MAP_SHARED, fd, 0));
+
+        TransportMessage m;
+        writer.send(TransportMessage{MessageKind::Binary, std::vector<uint8_t>(64, 1)});
+        const uint32_t active = block->activeBuffer.load();
+        block->activeBuffer.store(7);
+        check(reader.receive(m) == TransportStatus::Error && reader.lastError().find("out of range") != std::string::npos,
+            "the reader refuses an active buffer of 7 (it indexed with it)");
+        check(writer.send(TransportMessage{MessageKind::Binary, std::vector<uint8_t>(64, 2)}) == TransportStatus::Error,
+            "and so does the writer");
+        block->activeBuffer.store(active);
+
+        // Capacities changed after the open: offsets and limits stay those checked then.
+        block->bufferCapacity.store(1ull << 40);
+        block->mailboxCapacity.store(1ull << 40);
+        check(writer.send(TransportMessage{MessageKind::Binary, std::vector<uint8_t>(5000)}) == TransportStatus::Error,
+            "a capacity raised afterwards does not let a larger snapshot through");
+        check(writer.send(TransportMessage{MessageKind::Binary, std::vector<uint8_t>(64, 3)}) == TransportStatus::Ok &&
+                  reader.receive(m) == TransportStatus::Ok && m.size() == 64 && m.data[63] == 3,
+            "and snapshots still go where they did");
+        check(reader.send(TransportMessage::text("{}")) == TransportStatus::Ok && writer.receive(m) == TransportStatus::Ok &&
+                  m.asText() == "{}",
+            "as do mailbox messages");
+
+        // 2 * capacity wraps around 2^64 to something small.
+        block->mailboxCapacity.store(512);
+        block->bufferCapacity.store((1ull << 63) + 16);
+        SharedMemoryTransport late({.name = name});
+        check(!late.open() && late.lastError().find("smaller") != std::string::npos,
+            "a buffer capacity whose double wraps around is not taken for one that fits");
+        block->bufferCapacity.store(4096);
+        block->mailboxCapacity.store((1ull << 63) + 16);
+        check(!late.open(), "nor such a mailbox capacity");
+
+        ::munmap(block, sizeof(ShmControlBlock));
+        ::close(fd);
+        reader.close();
+        writer.close();
+    }
 }
 
 int main()
@@ -546,8 +741,11 @@ int main()
     testRpc();
     testTcpHandshake();
     testTcpLimits();
+    testMalformedJson();
     testLegacyClients();
     testEndToEnd();
+    testReceiverRestart();
     testSharedMemory();
+    testSharedMemoryHostile();
     return finish("insitu-transport");
 }

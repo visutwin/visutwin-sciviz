@@ -63,7 +63,7 @@ typedef struct vtv_volume_desc
     vt_vec3 domain_max;
 } vtv_volume_desc;
 
-/** A volume from an array (copied during the call). */
+/** A volume from an array (copied during the call). Non-finite samples are marked missing. */
 VTV_API vt_status vtv_volume_create(vt_engine* engine, const vtv_volume_desc* desc, vtv_volume* out);
 
 /** Replaces a volume's samples, and its dims and box if they changed: every isosurface

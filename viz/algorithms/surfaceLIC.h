@@ -54,6 +54,7 @@ namespace vis
         /// Bilinear, in fractional pixel coordinates.
         [[nodiscard]] Vec2f sample(float fx, float fy) const
         {
+            if (std::isnan(fx) || std::isnan(fy)) return {0.0f, 0.0f};
             const float cx = std::clamp(fx, 0.0f, static_cast<float>(width - 1));
             const float cy = std::clamp(fy, 0.0f, static_cast<float>(height - 1));
 
@@ -109,6 +110,7 @@ namespace vis
         /// Bilinear, wrapping so the noise tiles seamlessly.
         [[nodiscard]] float sampleWrapped(float fx, float fy) const
         {
+            if (!std::isfinite(fx) || !std::isfinite(fy)) return 0.0f;
             fx = std::fmod(fx, static_cast<float>(width));
             fy = std::fmod(fy, static_cast<float>(height));
             if (fx < 0.0f) fx += static_cast<float>(width);

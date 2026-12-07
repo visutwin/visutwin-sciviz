@@ -18,7 +18,7 @@ namespace vis
         float magnitude(const Vec3f& v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
     }
 
-    void Streamlines::setStepSize(const float value) { _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
+    void Streamlines::setStepSize(const float value) { if (!std::isfinite(value)) return; _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
 
     const Domain3D* Streamlines::fieldDomain() const
     {

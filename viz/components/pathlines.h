@@ -9,6 +9,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -32,11 +33,11 @@ namespace vis
 
         /// Clamped into the series' time range.
         [[nodiscard]] float startTime() const { return _startTime; }
-        void setStartTime(float value) { _startTime = value; }
+        void setStartTime(float value) { if (!std::isfinite(value)) return; _startTime = value; }
 
         /// 0 follows particles to the end of the series.
         [[nodiscard]] float duration() const { return _duration; }
-        void setDuration(float value) { _duration = std::max(value, 0.0f); }
+        void setDuration(float value) { if (!std::isfinite(value)) return; _duration = std::max(value, 0.0f); }
 
         /// A fraction of the series' time span.
         [[nodiscard]] float stepSize() const { return _stepSize; }

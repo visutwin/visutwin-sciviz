@@ -88,7 +88,7 @@ namespace vis
 
     void VolumeAxes::setFontSize(const int value) { _fontSize = std::clamp(value, 4, 200); }
     void VolumeAxes::setTickCount(const int value) { _tickCount = std::clamp(value, 2, 50); }
-    void VolumeAxes::setTickLength(const float value) { _tickLength = std::clamp(value, 0.0f, 1.0f); }
+    void VolumeAxes::setTickLength(const float value) { if (!std::isfinite(value)) return; _tickLength = std::clamp(value, 0.0f, 1.0f); }
 
     void VolumeAxes::initialize() {}
 

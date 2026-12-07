@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -71,7 +72,7 @@ namespace vis
     struct CacheSlot
     {
         int timestepIndex = -1;
-        SlotState state = SlotState::Empty;
+        std::atomic<SlotState> state{SlotState::Empty};   ///< Read under mapMutex_, written under rwMutex.
         std::shared_ptr<T> data;
         std::atomic<uint64_t> lastAccessFrame{0};
         mutable std::shared_mutex rwMutex;
@@ -340,6 +341,9 @@ namespace vis
 
                 {
                     auto& slot = *slots_[slotIdx];
+                    // Lock order everywhere: mapMutex_, then the slot.
+                    std::unique_lock mapLock(mapMutex_, std::defer_lock);
+                    if (!data) mapLock.lock();
                     std::unique_lock slotLock(slot.rwMutex);
 
                     if (data) {
@@ -352,7 +356,6 @@ namespace vis
                     } else {
                         VIS_TEMPORAL_LOG_WARN("[TimestepCache] Failed to load timestep {}",
                             timestepToLoad);
-                        std::unique_lock mapLock(mapMutex_);
                         indexToSlot_.erase(timestepToLoad);
                         slot.reset();
                     }

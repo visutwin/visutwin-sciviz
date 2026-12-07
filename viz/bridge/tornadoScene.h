@@ -118,8 +118,7 @@ namespace vis
         return lines;
     }
 
-    /// Tubes-only entity; the caller adds it to the scene graph. Its GPU resources live for
-    /// the process; prefer buildTornadoScene to release them with the scene.
+    /// Tubes-only entity; the caller adds it to the scene graph. Its GPU resources are released with it.
     /// `tracedLines`, when given, receives the streamlines in the same unscaled coordinates.
     inline visutwin::canvas::Entity* createTornadoScene(
         visutwin::canvas::GraphicsDevice* device,
@@ -147,10 +146,7 @@ namespace vis
             return nullptr;
         }
 
-        // RenderComponent stores raw Mesh/Material pointers and the bare entity cannot own them.
-        static std::vector<TubeMeshBridgeResult> s_ownedResources;
-        s_ownedResources.push_back(std::move(tubes.resources));
-
+        // The entity's mesh instance shares ownership of the mesh and material.
         return tubes.entity;
     }
 

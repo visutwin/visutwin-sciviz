@@ -81,15 +81,28 @@ namespace vis
         }
 
         const int count = std::clamp(targetCount, 2, 50);
-        scale.step = niceNumber((high - low) / static_cast<double>(count - 1));
+        const double divisor = static_cast<double>(count - 1);
+        const bool wide = !std::isfinite(high - low);   // overflows: divide before subtracting
+        scale.step = niceNumber(wide ? high / divisor - low / divisor : (high - low) / divisor);
         // Ticks are whole multiples of the step (no accumulated error); slack keeps round ends.
-        const double slack = 1.0e-9 * (high - low) / scale.step;
-        const auto first = static_cast<long long>(std::ceil(low / scale.step - slack));
-        const auto last = static_cast<long long>(std::floor(high / scale.step + slack));
+        const double slack = 1.0e-9 * (wide ? high / scale.step - low / scale.step : (high - low) / scale.step);
+        const double firstIndex = std::ceil(low / scale.step - slack);
+        const double lastIndex = std::floor(high / scale.step + slack);
+        // A step lost to underflow, or indices past exact integers: one tick, as a single value.
+        constexpr double exact = 9.0e15;
+        if (!(scale.step > 0.0) || !std::isfinite(scale.step) || !(std::abs(firstIndex) <= exact) ||
+            !(std::abs(lastIndex) <= exact) || !(lastIndex - firstIndex <= 1000.0)) {
+            scale.step = 0.0;
+            scale.ticks.push_back({low, lo <= hi ? 0.0f : 1.0f, format(low / unit, 0)});
+            return scale;
+        }
+        const auto first = static_cast<long long>(firstIndex);
+        const auto last = static_cast<long long>(lastIndex);
         scale.decimals = std::max(0, -static_cast<int>(std::floor(std::log10(scale.step / unit) + 1.0e-9)));
         for (long long i = first; i <= last; ++i) {
             const double value = static_cast<double>(i) * scale.step;
-            scale.ticks.push_back({value, static_cast<float>(std::clamp((value - lo) / (hi - lo), 0.0, 1.0)),
+            const double position = wide ? (value / 2 - lo / 2) / (hi / 2 - lo / 2) : (value - lo) / (hi - lo);
+            scale.ticks.push_back({value, static_cast<float>(std::clamp(position, 0.0, 1.0)),
                 format(value / unit, scale.decimals)});
         }
         return scale;

@@ -18,6 +18,7 @@
 #include "spdlog/spdlog.h"
 
 #include "../bridge/tubeMeshBridge.h"
+#include "../bridge/engineShaderBits.h"
 
 namespace vis::detail_components
 {
@@ -31,8 +32,7 @@ namespace vis::detail_components
         material->setMetalness(0.0f);
         material->setUseMetalness(true);
         material->setGloss(gloss);
-        constexpr uint64_t vertexColorsBit = 1ull << 21;
-        material->setShaderVariantKey(material->shaderVariantKey() | vertexColorsBit);
+        material->setShaderVariantKey(material->shaderVariantKey() | kShaderVariantVertexColors);
         material->setVertexColorGamma(true);
         material->setTwoSidedLighting(twoSided);
         material->setCullMode(twoSided ? CullMode::CULLFACE_NONE : CullMode::CULLFACE_BACK);
@@ -46,6 +46,17 @@ namespace vis::detail_components
         material.setOpacity(opacity);
         if (blend != (material.alphaMode() == AlphaMode::BLEND)) {
             material.setAlphaMode(blend ? AlphaMode::BLEND : AlphaMode::OPAQUE);
+        }
+    }
+
+    void removeDrawn(RenderComponent& render, const Material* material)
+    {
+        // A copy: removing rebuilds the component's view.
+        const std::vector<MeshInstance*> instances = render.meshInstances();
+        for (const MeshInstance* instance : instances) {
+            if (instance && instance->material() == material) {
+                render.removeMeshInstance(instance);
+            }
         }
     }
 
@@ -67,7 +78,7 @@ namespace vis::detail_components
         }
         if (!drawn) {
             if (render) {
-                render->clearMeshInstances();
+                removeDrawn(*render, material.get());
             }
             return;
         }
@@ -80,7 +91,7 @@ namespace vis::detail_components
             ownsRender = true;
         }
         render->setType("asset");
-        render->clearMeshInstances();
+        removeDrawn(*render, material.get());
         render->addMeshInstance(std::make_unique<MeshInstance>(std::move(drawn), material, e));
     }
 }

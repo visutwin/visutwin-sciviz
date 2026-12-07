@@ -17,7 +17,10 @@
 
 #include "framework/components/screen/screenComponent.h"
 
+#include "scene/meshInstance.h"
+
 #include "colorLegend.h"
+#include "coloredMesh.h"
 #include "isosurface.h"
 #include "pathlines.h"
 #include "glyphs.h"
@@ -46,11 +49,31 @@ namespace vis
 
         Isosurface* isosurfaceOf(Entity& entity) { return scriptOf<Isosurface>(entity); }
 
+        /// Shows or hides the instances `script` drew, by its material.
+        template <class S>
+        void setDrawnVisible(Entity& entity, const S& script, const bool visible)
+        {
+            if constexpr (requires { script.drawnMaterial(); }) {
+                if (auto* render = entity.findComponent<RenderComponent>()) {
+                    for (MeshInstance* instance : render->meshInstances()) {
+                        if (instance && instance->material() == script.drawnMaterial()) {
+                            instance->setVisible(visible);
+                        }
+                    }
+                }
+            }
+        }
+
         /// Gives the entity the script S, as a component by name.
         template <class S>
         bool addScript(Entity& entity)
         {
-            if (scriptOf<S>(entity)) {
+            if (S* existing = scriptOf<S>(entity)) {
+                // Parked by a removal beside sibling scripts: bring it back.
+                if (!existing->enabled()) {
+                    existing->setEnabled(true);
+                    setDrawnVisible(entity, *existing, true);
+                }
                 return true;
             }
             // Register in this engine's registry, not the process-wide ScriptFactories static: a
@@ -68,23 +91,40 @@ namespace vis
             return entity.script()->create<S>() != nullptr;
         }
 
-        /// Removes the script S: its script component, and the render component when it added
-        /// it (otherwise just what it drew there).
+        /// The engine cannot remove one script from a script component: with siblings there the
+        /// script is parked (disabled) instead. True when parked.
+        bool parkBesideSiblings(Entity& entity, Script& script)
+        {
+            if (entity.script()->scriptCount() <= 1) {
+                return false;
+            }
+            script.setEnabled(false);
+            return true;
+        }
+
+        /// Removes the script S and what it drew; the render component too when S added it and
+        /// nothing else draws there. Sibling scripts and their mesh instances stay.
         template <class S>
         bool removeScript(Entity& entity)
         {
-            const S* script = scriptOf<S>(entity);
+            S* script = scriptOf<S>(entity);
             if (!script) {
                 return false;
             }
+            if (parkBesideSiblings(entity, *script)) {
+                setDrawnVisible(entity, *script, false);
+                return true;
+            }
             const bool ownsRender = script->ownsRenderComponent();
+            auto* render = entity.findComponent<RenderComponent>();
+            if (render) {
+                detail_components::removeDrawn(*render, script->drawnMaterial());
+            }
             if (!entity.removeComponent<ScriptComponent>()) {
                 return false;
             }
-            if (ownsRender) {
+            if (ownsRender && render && render->meshInstances().empty()) {
                 entity.removeComponent<RenderComponent>();
-            } else if (auto* render = entity.findComponent<RenderComponent>()) {
-                render->clearMeshInstances();
             }
             return true;
         }
@@ -657,6 +697,9 @@ namespace vis
             }
             const bool ownsScreen = legend->ownsScreenComponent();
             legend->clear();   // the elements it drew, while it is still there to say which
+            if (parkBesideSiblings(entity, *legend)) {
+                return true;
+            }
             if (!entity.removeComponent<ScriptComponent>()) {
                 return false;
             }
@@ -734,6 +777,9 @@ namespace vis
             }
             const bool ownsScreen = axes->ownsScreenComponent();
             axes->clear();   // the text it made, while it is still there to say which
+            if (parkBesideSiblings(entity, *axes)) {
+                return true;
+            }
             if (!entity.removeComponent<ScriptComponent>()) {
                 return false;
             }

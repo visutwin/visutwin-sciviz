@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -24,6 +25,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class StandardMaterial;
 }
 
@@ -51,15 +53,15 @@ namespace vis
         [[nodiscard]] Show show() const { return _show; }
         void setShow(Show value) { _show = value; }
         [[nodiscard]] float isovalue() const { return _isovalue; }
-        void setIsovalue(float value) { _isovalue = value; }
+        void setIsovalue(float value) { if (!std::isfinite(value)) return; _isovalue = value; }
 
         /// Keeps only cells whose every vertex lies in [thresholdMin, thresholdMax].
         [[nodiscard]] bool threshold() const { return _threshold; }
         void setThreshold(bool value) { _threshold = value; }
         [[nodiscard]] float thresholdMin() const { return _thresholdMin; }
-        void setThresholdMin(float value) { _thresholdMin = value; }
+        void setThresholdMin(float value) { if (!std::isfinite(value)) return; _thresholdMin = value; }
         [[nodiscard]] float thresholdMax() const { return _thresholdMax; }
-        void setThresholdMax(float value) { _thresholdMax = value; }
+        void setThresholdMax(float value) { if (!std::isfinite(value)) return; _thresholdMax = value; }
 
         /// Keeps the side of the plane its normal points to; crossed cells are cut.
         [[nodiscard]] bool clip() const { return _clip; }
@@ -77,9 +79,9 @@ namespace vis
         [[nodiscard]] bool autoWindow() const { return _autoWindow; }
         void setAutoWindow(bool value) { _autoWindow = value; }
         [[nodiscard]] float windowMin() const { return _windowMin; }
-        void setWindowMin(float value) { _windowMin = value; _autoWindow = false; }
+        void setWindowMin(float value) { if (!std::isfinite(value)) return; _windowMin = value; _autoWindow = false; }
         [[nodiscard]] float windowMax() const { return _windowMax; }
-        void setWindowMax(float value) { _windowMax = value; _autoWindow = false; }
+        void setWindowMax(float value) { if (!std::isfinite(value)) return; _windowMax = value; _autoWindow = false; }
         [[nodiscard]] float opacity() const;
         void setOpacity(float value);
         [[nodiscard]] float gloss() const;
@@ -96,6 +98,8 @@ namespace vis
         [[nodiscard]] int triangleCount() const { return _triangleCount; }
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         void refresh();
         void initialize() override;

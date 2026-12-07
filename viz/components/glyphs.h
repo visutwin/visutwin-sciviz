@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 
@@ -21,6 +22,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class StandardMaterial;
 }
 
@@ -46,7 +48,7 @@ namespace vis
         void setStride(int value) { _stride = std::clamp(value, 1, 256); }
         /// The largest glyph's size (arrow length, longest ellipsoid half-axis) as a fraction of the box's longest side.
         [[nodiscard]] float scale() const { return _scale; }
-        void setScale(float value) { _scale = std::clamp(value, 1.0e-4f, 1.0f); }
+        void setScale(float value) { if (!std::isfinite(value)) return; _scale = std::clamp(value, 1.0e-4f, 1.0f); }
         /// Size by magnitude (arrows from 30% to 100% of scale; ellipsoids by eigenvalue); off, all one size.
         [[nodiscard]] bool scaleByMagnitude() const { return _scaleByMagnitude; }
         void setScaleByMagnitude(bool value) { _scaleByMagnitude = value; }
@@ -69,6 +71,8 @@ namespace vis
         [[nodiscard]] float valueMax() const { return _valueMax; }
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         void refresh();
         void initialize() override;

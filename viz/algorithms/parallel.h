@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -69,10 +70,18 @@ namespace vis
                 }
             }
         };
-        for (unsigned c = 1; c < chunks; ++c) {
-            workers.emplace_back(run, c);
+        // A thread that cannot start leaves its chunk, and the rest, to this one.
+        unsigned started = 1;
+        try {
+            for (; started < chunks; ++started) {
+                workers.emplace_back(run, started);
+            }
+        } catch (const std::system_error&) {
         }
         run(0);
+        for (unsigned c = started; c < chunks; ++c) {
+            run(c);
+        }
         for (auto& worker : workers) {
             worker.join();
         }

@@ -52,6 +52,13 @@ namespace vis
             return static_cast<float>(h >> 8) * (1.0f / 16777215.0f);
         }
 
+        /// Unsigned: int overflows on large dims; the hash only needs it modulo 2^32.
+        inline uint32_t sampleIndex(const Vec3i& dims, const int x, const int y, const int z)
+        {
+            return (static_cast<uint32_t>(z) * static_cast<uint32_t>(dims[1]) + static_cast<uint32_t>(y)) *
+                       static_cast<uint32_t>(dims[0]) + static_cast<uint32_t>(x);
+        }
+
         /// Interpolated noise at a position in sample units (0 to dims - 1).
         inline float noiseAt(const float gx, const float gy, const float gz, const Vec3i& dims, const uint32_t seed)
         {
@@ -63,7 +70,7 @@ namespace vis
             const float fy = std::clamp(gy - static_cast<float>(y0), 0.0f, 1.0f);
             const float fz = std::clamp(gz - static_cast<float>(z0), 0.0f, 1.0f);
             const auto n = [&](const int x, const int y, const int z) {
-                return noise(static_cast<uint32_t>((z * dims[1] + y) * dims[0] + x), seed);
+                return noise(sampleIndex(dims, x, y, z), seed);
             };
             const float a = (n(x0, y0, z0) * (1 - fx) + n(x1, y0, z0) * fx) * (1 - fy) + (n(x0, y1, z0) * (1 - fx) + n(x1, y1, z0) * fx) * fy;
             const float b = (n(x0, y0, z1) * (1 - fx) + n(x1, y0, z1) * fx) * (1 - fy) + (n(x0, y1, z1) * (1 - fx) + n(x1, y1, z1) * fx) * fy;
@@ -76,7 +83,7 @@ namespace vis
         /// The unconvolved noise volume (what a zero field gives).
         [[nodiscard]] inline float noise(const Vec3i& dims, const int x, const int y, const int z, const uint32_t seed = 1)
         {
-            return detail_lic3d::noise(static_cast<uint32_t>((z * dims[1] + y) * dims[0] + x), seed);
+            return detail_lic3d::noise(detail_lic3d::sampleIndex(dims, x, y, z), seed);
         }
 
         /// Null for an invalid field or a hand-given dimension below 2.

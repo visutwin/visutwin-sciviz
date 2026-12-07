@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 #include "sensorGlyphBridge.h"
+#include "engineShaderBits.h"
 
 namespace vis
 {
@@ -572,7 +573,6 @@ namespace vis
         result.sharedVB = std::move(vb);
         result.sharedIB = std::move(ib);
 
-        // Bit 33 selects the instancing shader variant.
         auto material = std::make_shared<StandardMaterial>();
         material->setName("sensorGlyph_instanced");
         material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));  // Overridden per-instance in shader.
@@ -580,7 +580,7 @@ namespace vis
         material->setUseMetalness(true);
         material->setGloss(params.gloss);
         material->setTwoSidedLighting(false);
-        material->setShaderVariantKey(material->shaderVariantKey() | (1ull << 33));
+        material->setShaderVariantKey(material->shaderVariantKey() | kShaderVariantInstancing);
         result.material = std::move(material);
 
         const auto values = data.sampleAll(queryTime);
@@ -627,7 +627,7 @@ namespace vis
         InstancedSensorGlyphResult& result,
         const SensorDataSet& data,
         const double queryTime,
-        const SensorGlyphParams& /*params*/)
+        const SensorGlyphParams& params)
     {
         const auto values = data.sampleAll(queryTime);
 
@@ -635,10 +635,20 @@ namespace vis
             return values;
         }
 
-        const int count = std::min(result.instanceCount, static_cast<int>(values.size()));
+        const size_t count = std::min({static_cast<size_t>(std::max(result.instanceCount, 0)), values.size(), data.sensors.size()});
 
-        // TODO: colours are not re-uploaded yet; call createInstancedSensorGlyphs() again when values change.
-        std::vector<uint8_t> instanceBytes(static_cast<size_t>(count) * detail::kInstanceDataBytes);
+        // The buffer's CPU copy keeps the model matrices; only the colours change.
+        std::vector<uint8_t> instanceBytes = result.instanceBuffer->storage();
+        if (instanceBytes.size() < count * detail::kInstanceDataBytes) {
+            return values;   // zero-copy buffer: nothing to rewrite
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const float mag = sensorMagnitude(values[i], data.sensors[i].type);
+            const float t = sensorNormalize(mag, params.valueMin, params.valueMax);
+            const Vec4f color = params.transferFn.sample(t);
+            std::memcpy(instanceBytes.data() + i * detail::kInstanceDataBytes + 64, color.data(), 16);
+        }
+        result.instanceBuffer->setData(instanceBytes);
 
         return values;
     }

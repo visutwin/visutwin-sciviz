@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 13.11.2026
 //
 #include "tracedLines.h"
+#include "coloredMesh.h"
+#include "finite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +29,7 @@
 #include "../generators/tubeMeshGenerator.h"
 #include "../types/lineScalars.h"
 #include "../volume.h"
+#include "../bridge/engineShaderBits.h"
 
 namespace vis
 {
@@ -53,8 +56,7 @@ namespace vis
         _material->setUseMetalness(true);
         _material->setGloss(0.4f);
         // Authored sRGB.
-        constexpr uint64_t vertexColorsBit = 1ull << 21;
-        _material->setShaderVariantKey(_material->shaderVariantKey() | vertexColorsBit);
+        _material->setShaderVariantKey(_material->shaderVariantKey() | kShaderVariantVertexColors);
         _material->setVertexColorGamma(true);
     }
 
@@ -68,13 +70,13 @@ namespace vis
 
     void TracedLines::setSeedCount(const int value) { _seedCount = std::clamp(value, 0, 1 << 20); }
     Vector3 TracedLines::seedMin() const { return toVector(_seedMin); }
-    void TracedLines::setSeedMin(const Vector3& value) { _seedMin = clamp01(value); }
+    void TracedLines::setSeedMin(const Vector3& value) { if (!detail_components::finite(value)) return; _seedMin = clamp01(value); }
     Vector3 TracedLines::seedMax() const { return toVector(_seedMax); }
-    void TracedLines::setSeedMax(const Vector3& value) { _seedMax = clamp01(value); }
+    void TracedLines::setSeedMax(const Vector3& value) { if (!detail_components::finite(value)) return; _seedMax = clamp01(value); }
     void TracedLines::setDirection(const Direction value) { _direction = value; }
     void TracedLines::setMaxSteps(const int value) { _maxSteps = std::clamp(value, 1, 1 << 20); }
 
-    void TracedLines::setRadius(const float value) { _radius = std::clamp(value, 0.0f, 1.0f); }
+    void TracedLines::setRadius(const float value) { if (!std::isfinite(value)) return; _radius = std::clamp(value, 0.0f, 1.0f); }
     void TracedLines::setColorBy(const ColorBy value) { _colorBy = value; }
 
     void TracedLines::setTransferFunction(const int value)
@@ -104,7 +106,7 @@ namespace vis
         return out;
     }
 
-    void TracedLines::setHighlightScale(const float value) { _highlightScale = std::clamp(value, 1.0f, 20.0f); }
+    void TracedLines::setHighlightScale(const float value) { if (!std::isfinite(value)) return; _highlightScale = std::clamp(value, 1.0f, 20.0f); }
 
     bool TracedLines::nearestLine(const Vec3f& point, uint32_t& seedIndex, float* distance) const
     {
@@ -141,6 +143,7 @@ namespace vis
     float TracedLines::valueMin() const { return _valueAutoRange ? _lineValueMin : _valueMin; }
     void TracedLines::setValueMin(const float value)
     {
+        if (!std::isfinite(value)) return;
         if (_valueAutoRange) _valueMax = _lineValueMax;   // the other end stays where it was shown
         _valueMin = value;
         _valueAutoRange = false;
@@ -149,6 +152,7 @@ namespace vis
     float TracedLines::valueMax() const { return _valueAutoRange ? _lineValueMax : _valueMax; }
     void TracedLines::setValueMax(const float value)
     {
+        if (!std::isfinite(value)) return;
         if (_valueAutoRange) _valueMin = _lineValueMin;
         _valueMax = value;
         _valueAutoRange = false;
@@ -158,6 +162,7 @@ namespace vis
     float TracedLines::speedMin() const { return _autoRange ? _lineSpeedMin : _speedMin; }
     void TracedLines::setSpeedMin(const float value)
     {
+        if (!std::isfinite(value)) return;
         if (_autoRange) _speedMax = _lineSpeedMax;   // the other end stays where it was shown
         _speedMin = value;
         _autoRange = false;
@@ -166,6 +171,7 @@ namespace vis
     float TracedLines::speedMax() const { return _autoRange ? _lineSpeedMax : _speedMax; }
     void TracedLines::setSpeedMax(const float value)
     {
+        if (!std::isfinite(value)) return;
         if (_autoRange) _speedMin = _lineSpeedMin;
         _speedMax = value;
         _autoRange = false;
@@ -208,7 +214,7 @@ namespace vis
     }
 
     float TracedLines::gloss() const { return _material->gloss(); }
-    void TracedLines::setGloss(const float value) { _material->setGloss(value); }
+    void TracedLines::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     float TracedLines::longestSide() const
     {
@@ -423,7 +429,7 @@ namespace vis
         auto* render = e->findComponent<RenderComponent>();
         if (!mesh) {
             if (render) {
-                render->clearMeshInstances();
+                detail_components::removeDrawn(*render, _material.get());
             }
             return;
         }
@@ -436,7 +442,7 @@ namespace vis
             _ownsRenderComponent = true;
         }
         render->setType("asset");
-        render->clearMeshInstances();
+        detail_components::removeDrawn(*render, _material.get());
         render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));
     }
 
@@ -453,4 +459,6 @@ namespace vis
         std::fill(std::begin(_endCounts), std::end(_endCounts), 0);
         show(nullptr);
     }
+
+    const Material* TracedLines::drawnMaterial() const { return _material.get(); }
 }

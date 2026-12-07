@@ -107,7 +107,8 @@ namespace vis
         const float positionScale = 1.0f,
         const float glyphEntityScale = 1.0f);
 
-    /// Updates only instance colours; model matrices are kept since positions don't change.
+    /// Re-uploads only the instance colours; the model matrices are kept. The colours stay as
+    /// they were if the instance buffer has no CPU copy.
     std::vector<Vec4f> updateInstancedSensorGlyphs(
         InstancedSensorGlyphResult& result,
         const SensorDataSet& data,

@@ -101,6 +101,12 @@ namespace vis
                 std::array<int, 4> order{};
                 int inside = 0;
                 for (int i = 0; i < 4; ++i) {
+                    // NaN is neither inside nor outside, which would leave `order` half filled.
+                    if (!std::isfinite(level(tet[i]))) {
+                        return;
+                    }
+                }
+                for (int i = 0; i < 4; ++i) {
                     if (level(tet[i]) >= iso) {
                         order[inside++] = i;
                     }

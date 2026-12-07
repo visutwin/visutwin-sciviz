@@ -23,6 +23,7 @@
 #include "platform/graphics/vertexFormat.h"
 #include "core/math/vector3.h"
 #include "core/shape/boundingBox.h"
+#include "engineShaderBits.h"
 
 namespace vis
 {
@@ -175,8 +176,7 @@ namespace vis
         material->setGloss(matParams.gloss);
         material->setTwoSidedLighting(matParams.twoSidedLighting);
 
-        constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
-        material->setShaderVariantKey(material->shaderVariantKey() | VERTEX_COLORS_BIT);
+        material->setShaderVariantKey(material->shaderVariantKey() | kShaderVariantVertexColors);
         // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
         material->setVertexColorGamma(true);
 

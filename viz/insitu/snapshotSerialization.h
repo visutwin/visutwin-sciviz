@@ -112,6 +112,13 @@ namespace vis
             return true;
         }
 
+        /// Whether `count` elements of at least `elemBytes` each can still follow offset. Checked
+        /// before allocating for a count off the wire.
+        inline bool hasElements(const size_t dataLen, const size_t offset, const uint64_t count, const size_t elemBytes)
+        {
+            return offset <= dataLen && count <= (dataLen - offset) / elemBytes;
+        }
+
         /// Advances offset.
         inline bool readString(const uint8_t* data, size_t dataLen,
                                size_t& offset, std::string& out)
@@ -254,6 +261,7 @@ namespace vis
             if (!readRaw(data, len, offset, vol->domain.max[2])) return nullptr;
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
+            if (!hasElements(len, offset, count, sizeof(float))) return nullptr;
             vol->data.resize(count);
             if (!readSpan(data, len, offset, vol->data.data(), count)) return nullptr;
             return vol;
@@ -292,6 +300,7 @@ namespace vis
             if (!readRaw(data, len, offset, field->domain.max[2])) return nullptr;
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
+            if (!hasElements(len, offset, count, sizeof(Vec3f))) return nullptr;
             field->values.resize(count);
             if (!readSpan(data, len, offset, field->values.data(), count)) return nullptr;
             return field;
@@ -335,6 +344,8 @@ namespace vis
             uint32_t sensorCount = 0;
             if (!readRaw(data, len, offset, sensorCount)) return nullptr;
 
+            // The least a sensor takes: three string lengths, type and padding, sample count.
+            if (!hasElements(len, offset, sensorCount, 20)) return nullptr;
             sensors->sensors.resize(sensorCount);
             for (uint32_t i = 0; i < sensorCount; ++i) {
                 auto& sd = sensors->sensors[i];
@@ -351,6 +362,10 @@ namespace vis
                 if (!readRaw(data, len, offset, sd.position[2])) return nullptr;
                 uint32_t sampleCount = 0;
                 if (!readRaw(data, len, offset, sampleCount)) return nullptr;
+                if (!hasElements(len, offset, sampleCount,
+                        sizeof(sd.timeSeries.samples[0].timestamp) + 4 * sizeof(sd.timeSeries.samples[0].value[0]))) {
+                    return nullptr;
+                }
                 sd.timeSeries.samples.resize(sampleCount);
                 for (uint32_t j = 0; j < sampleCount; ++j) {
                     auto& s = sd.timeSeries.samples[j];
@@ -403,18 +418,16 @@ namespace vis
             uint8_t mpad[2];
             if (!readSpan(data, len, offset, mpad, 2)) return nullptr;
 
-            mesh->positions.resize(vertexCount);
-            if (!readSpan(data, len, offset, mesh->positions.data(), vertexCount)) return nullptr;
-            if (hasNormals) {
-                mesh->normals.resize(vertexCount);
-                if (!readSpan(data, len, offset, mesh->normals.data(), vertexCount)) return nullptr;
-            }
-            mesh->indices.resize(indexCount);
-            if (!readSpan(data, len, offset, mesh->indices.data(), indexCount)) return nullptr;
-            if (hasColors) {
-                mesh->colors.resize(vertexCount);
-                if (!readSpan(data, len, offset, mesh->colors.data(), vertexCount)) return nullptr;
-            }
+            // Each array is sized only once its bytes are known to be there.
+            auto readArray = [&](auto& out, const uint32_t count) {
+                if (!hasElements(len, offset, count, sizeof(out[0]))) return false;
+                out.resize(count);
+                return readSpan(data, len, offset, out.data(), count);
+            };
+            if (!readArray(mesh->positions, vertexCount)) return nullptr;
+            if (hasNormals && !readArray(mesh->normals, vertexCount)) return nullptr;
+            if (!readArray(mesh->indices, indexCount)) return nullptr;
+            if (hasColors && !readArray(mesh->colors, vertexCount)) return nullptr;
             return mesh;
         }
 
@@ -440,6 +453,10 @@ namespace vis
             auto set = std::make_shared<AnnotationSet>();
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
+            // The least an annotation takes: two string lengths, severity, timestamp.
+            if (!hasElements(len, offset, count, 8 + sizeof(set->annotations[0].severity) + sizeof(set->annotations[0].timestamp))) {
+                return nullptr;
+            }
             set->annotations.resize(count);
             for (uint32_t i = 0; i < count; ++i) {
                 auto& a = set->annotations[i];
@@ -581,16 +598,18 @@ namespace vis
         for (const auto& desc : descriptors) {
             if (!detail::fits(desc.dataOffset, desc.dataLength, len)) return std::nullopt;
 
+            // Decoders are bounded by the chunk, not the message: none reads into the next one.
+            const size_t chunkEnd = static_cast<size_t>(desc.dataOffset + desc.dataLength);
             size_t offset = desc.dataOffset;
             std::string name;
-            if (!detail::readString(data, len, offset, name)) return std::nullopt;
+            if (!detail::readString(data, chunkEnd, offset, name)) return std::nullopt;
 
             switch (desc.type) {
                 case ChunkType::Volume: {
-                    auto vol = detail::decodeVolumeChunk(data, len, offset, name);
+                    auto vol = detail::decodeVolumeChunk(data, chunkEnd, offset, name);
                     if (!vol) return std::nullopt;
                     detail::Sections sections;
-                    if (!detail::readSections(data, desc.dataOffset + desc.dataLength, offset, vol->data.size(), sections)) {
+                    if (!detail::readSections(data, chunkEnd, offset, vol->data.size(), sections)) {
                         return std::nullopt;
                     }
                     vol->quantity = std::move(sections.quantity);
@@ -604,10 +623,10 @@ namespace vis
                     break;
                 }
                 case ChunkType::VectorField: {
-                    auto field = detail::decodeVectorFieldChunk(data, len, offset);
+                    auto field = detail::decodeVectorFieldChunk(data, chunkEnd, offset);
                     if (!field) return std::nullopt;
                     detail::Sections sections;
-                    if (!detail::readSections(data, desc.dataOffset + desc.dataLength, offset, 0, sections)) {
+                    if (!detail::readSections(data, chunkEnd, offset, 0, sections)) {
                         return std::nullopt;
                     }
                     field->quantity = std::move(sections.quantity);
@@ -619,21 +638,21 @@ namespace vis
                     break;
                 }
                 case ChunkType::Sensors: {
-                    auto sensors = detail::decodeSensorsChunk(data, len, offset);
+                    auto sensors = detail::decodeSensorsChunk(data, chunkEnd, offset);
                     if (!sensors) return std::nullopt;
                     sensors->version = desc.version;
                     snap.sensors[name] = std::move(sensors);
                     break;
                 }
                 case ChunkType::Mesh: {
-                    auto mesh = detail::decodeMeshChunk(data, len, offset);
+                    auto mesh = detail::decodeMeshChunk(data, chunkEnd, offset);
                     if (!mesh) return std::nullopt;
                     mesh->version = desc.version;
                     snap.meshes[name] = std::move(mesh);
                     break;
                 }
                 case ChunkType::Annotations: {
-                    auto ann = detail::decodeAnnotationsChunk(data, len, offset);
+                    auto ann = detail::decodeAnnotationsChunk(data, chunkEnd, offset);
                     if (!ann) return std::nullopt;
                     ann->version = desc.version;
                     snap.annotations[name] = std::move(ann);

@@ -186,7 +186,8 @@ namespace
                 static_cast<float>(std::max(desc->dims[axis] - 1, 1));
         }
         out.data.assign(desc->data, desc->data + count);
-        out.touch();
+        // As vtv_volume_load: non-finite samples are missing (also touches).
+        out.markMissing([](const float v) { return !std::isfinite(v); });
         return VT_OK;
     }
 

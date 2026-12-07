@@ -13,12 +13,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
 
 #include <spdlog/spdlog.h>
 
+#include "../io/ioCommon.h"
 #include "../types/vectorField3d.h"
 #include "../types/vectorTypes.h"
 #include "../volume.h"
@@ -94,6 +96,18 @@ namespace vis
             return result;
         }
 
+        // Checked before allocating: the header's dims against the bytes the file has.
+        std::error_code sizeError;
+        const auto fileSize = std::filesystem::file_size(path, sizeError);
+        const auto cells = io::product(hdr.dimX, hdr.dimY, hdr.dimZ, size_t{1} << 31);
+        if (sizeError || !cells || fileSize < sizeof(hdr) || (fileSize - sizeof(hdr)) / sizeof(Vec3f) < *cells) {
+            result.error = "Payload truncated — the file is too short for " + std::to_string(hdr.dimX) + "x" +
+                std::to_string(hdr.dimY) + "x" + std::to_string(hdr.dimZ) + " vectors";
+            spdlog::warn("[FlyWire] {}", result.error);
+            return result;
+        }
+        const size_t vectorBytes = *cells * sizeof(Vec3f);
+
         auto field = std::make_shared<VectorField3D>();
         field->domain = Domain3D{
             {hdr.domainMin[0], hdr.domainMin[1], hdr.domainMin[2]},
@@ -127,6 +141,10 @@ namespace vis
             if (file.gcount() != static_cast<std::streamsize>(sizeof(float))) {
                 spdlog::warn("[FlyWire] Density channel advertised but the "
                              "block is missing — continuing without it");
+            } else if (const size_t densityAt = sizeof(hdr) + vectorBytes + sizeof(float);
+                       fileSize < densityAt || (fileSize - densityAt) / sizeof(float) < *cells) {
+                // Before allocating, as above.
+                spdlog::warn("[FlyWire] Density channel truncated — continuing without it");
             } else {
                 auto vol = std::make_shared<Volume3D>();
                 vol->resize({hdr.dimX, hdr.dimY, hdr.dimZ});

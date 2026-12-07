@@ -22,6 +22,7 @@
 #include "scene/mesh.h"
 #include "scene/meshInstance.h"
 #include "scene/materials/standardMaterial.h"
+#include "engineShaderBits.h"
 
 namespace vis
 {
@@ -169,9 +170,8 @@ namespace vis
         result.material->setGloss(matParams.gloss);
         result.material->setTwoSidedLighting(matParams.twoSidedLighting);
 
-        constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
         result.material->setShaderVariantKey(
-            result.material->shaderVariantKey() | VERTEX_COLORS_BIT);
+            result.material->shaderVariantKey() | kShaderVariantVertexColors);
         // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
         result.material->setVertexColorGamma(true);
 

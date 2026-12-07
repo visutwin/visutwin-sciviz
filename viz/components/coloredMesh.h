@@ -13,6 +13,8 @@
 namespace visutwin::canvas
 {
     class Entity;
+    class Material;
+    class RenderComponent;
     class StandardMaterial;
 }
 
@@ -24,6 +26,9 @@ namespace vis::detail_components
 
     /// Opacity below 1 blends (and stops depth writes); the mode is switched only when it changes.
     void setOpacity(visutwin::canvas::StandardMaterial& material, float opacity);
+
+    /// Removes the instances drawn with `material`; others on the entity stay.
+    void removeDrawn(visutwin::canvas::RenderComponent& render, const visutwin::canvas::Material* material);
 
     /// Draws `mesh` with `material` via the entity's render component, adding one if absent (sets
     /// `ownsRender`). Empty mesh or no graphics device draws nothing; `who` names the component in warnings.

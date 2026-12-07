@@ -79,7 +79,8 @@ namespace vis
 
             t = std::clamp(t, 0.0f, 1.0f);
 
-            if (t <= _stops.front().position) {
+            // Negated so NaN takes the first stop.
+            if (!(t > _stops.front().position)) {
                 return _stops.front().color;
             }
             if (t >= _stops.back().position) {

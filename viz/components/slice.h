@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -24,6 +25,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class StandardMaterial;
 }
 
@@ -58,9 +60,9 @@ namespace vis
         [[nodiscard]] bool autoWindow() const { return _autoWindow; }
         void setAutoWindow(bool value) { _autoWindow = value; }
         [[nodiscard]] float windowMin() const { return _windowMin; }
-        void setWindowMin(float value) { _windowMin = value; _autoWindow = false; }
+        void setWindowMin(float value) { if (!std::isfinite(value)) return; _windowMin = value; _autoWindow = false; }
         [[nodiscard]] float windowMax() const { return _windowMax; }
-        void setWindowMax(float value) { _windowMax = value; _autoWindow = false; }
+        void setWindowMax(float value) { if (!std::isfinite(value)) return; _windowMax = value; _autoWindow = false; }
 
         /// Contour lines evenly spaced inside the window (ends excluded); 0 for none.
         [[nodiscard]] int contours() const { return _contours; }
@@ -69,7 +71,7 @@ namespace vis
         void setContourColor(const visutwin::canvas::Color& value) { _contourColor = value; }
         /// Half-width, as a fraction of the box's longest side.
         [[nodiscard]] float contourWidth() const { return _contourWidth; }
-        void setContourWidth(float value) { _contourWidth = std::clamp(value, 1.0e-5f, 0.1f); }
+        void setContourWidth(float value) { if (!std::isfinite(value)) return; _contourWidth = std::clamp(value, 1.0e-5f, 0.1f); }
 
         [[nodiscard]] float opacity() const;
         void setOpacity(float value);
@@ -86,6 +88,8 @@ namespace vis
         [[nodiscard]] int contourLineCount() const { return _contourLineCount; }
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         void refresh();
         void initialize() override;

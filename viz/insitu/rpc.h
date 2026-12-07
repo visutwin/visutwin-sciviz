@@ -78,6 +78,23 @@ namespace vis::rpc
         return value;
     }
 
+    /// m[key] when m is an object holding a string there, else the fallback. Never throws
+    /// (json::value() does on a value of another type, and a peer chooses the type).
+    [[nodiscard]] inline std::string stringOr(const json& m, const char* key, std::string fallback = {})
+    {
+        if (!m.is_object()) return fallback;
+        const auto it = m.find(key);
+        return it != m.end() && it->is_string() ? it->get<std::string>() : fallback;
+    }
+
+    /// As stringOr, for an integer.
+    [[nodiscard]] inline int64_t intOr(const json& m, const char* key, const int64_t fallback = 0)
+    {
+        if (!m.is_object()) return fallback;
+        const auto it = m.find(key);
+        return it != m.end() && it->is_number_integer() ? it->get<int64_t>() : fallback;
+    }
+
     /// A response (it has an id and a result or an error, and no method).
     [[nodiscard]] inline bool isResponse(const json& m)
     {
@@ -127,7 +144,7 @@ namespace vis::rpc
     private:
         [[nodiscard]] std::optional<json> handleOne(const json& m) const
         {
-            if (!m.is_object() || m.value("jsonrpc", "") != "2.0" || !m.contains("method") || !m["method"].is_string()) {
+            if (!m.is_object() || stringOr(m, "jsonrpc") != "2.0" || !m.contains("method") || !m["method"].is_string()) {
                 const json id = m.is_object() && m.contains("id") ? m["id"] : json(nullptr);
                 return error(id, InvalidRequest, "not a JSON-RPC 2.0 request");
             }

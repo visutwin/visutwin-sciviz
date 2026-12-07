@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <span>
 #include <string>
 #include <vector>
@@ -356,7 +357,8 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             std::vector<VolumeShaderSegment> out;
             std::string gradients, setup, values, surfaces, keep;
             std::string mix = "        {\n";
-            if (_shaded) {
+            // No channels: no vizChannelIso1 to read the lit flag from.
+            if (_shaded && !channels.empty()) {
                 mix += "            if (volumeData.vizChannelIso1.z > 0.5 && sampleOpacity > 0.0) {\n"
                        "                sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);\n"
                        "            }\n";
@@ -369,7 +371,8 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
                 const std::string dims = "volumeData.vizChannelDims" + n;
                 const std::string iso = "volumeData.vizChannelIso" + n;
                 const std::string isoColor = "volumeData.vizChannelIsoColor" + n;
-                const std::string row = std::to_string((static_cast<double>(i) + 0.5) / static_cast<double>(channels.size()));
+                // std::format ignores the locale; std::to_string would write a decimal comma.
+                const std::string row = std::format("{:.6f}", (static_cast<double>(i) + 0.5) / static_cast<double>(channels.size()));
                 values += "        const float channelValue" + n + " = VIZ_TEXTURE_CHANNEL" + n + "((f * (" + dims +
                           ".xyz - 1.0) + 0.5) / " + dims + ".xyz);\n";
                 if (_shaded) {

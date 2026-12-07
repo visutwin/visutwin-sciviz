@@ -73,6 +73,16 @@ visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-se
 visutwin_viz_add_unit_test(visutwin-viz-insitu-transport-tests insitu-transport
     insituTransportTests.cpp LABELS insitu)
 target_link_libraries(visutwin-viz-insitu-transport-tests PRIVATE visutwin::viz-insitu)
+# Regressions: numerics, core types, hostile input, in-situ/temporal concurrency.
+visutwin_viz_add_unit_test(visutwin-viz-numerical-regression-tests numerical-regression
+    numericalRegressionTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-core-types-regression-tests core-types-regression
+    coreTypesRegressionTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-untrusted-input-tests untrusted-input untrustedInputTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-temporal-tests temporal temporalTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-insitu-concurrency-tests insitu-concurrency
+    insituConcurrencyTests.cpp LABELS insitu)
+target_link_libraries(visutwin-viz-insitu-concurrency-tests PRIVATE visutwin::viz-insitu)
 # viz's components on an engine (its null graphics device): when there is one.
 if(TARGET visutwin-viz)
     visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component

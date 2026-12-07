@@ -75,10 +75,10 @@ namespace vis
 
     private:
         // Closed-form trigonometric solution on the upper triangle (Smith, CACM 1961; Kopp, IJMPC 2008).
-        [[nodiscard]] static float maxEigenvalue3x3Symmetric(
-            float a, float b, float c,
-                     float d, float e,
-                              float f);
+        [[nodiscard]] static double maxEigenvalue3x3Symmetric(
+            double a, double b, double c,
+                      double d, double e,
+                                double f);
 
         [[nodiscard]] static float vecLength(const Vec3f& v);
     };

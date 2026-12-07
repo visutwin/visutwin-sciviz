@@ -338,6 +338,33 @@ int main(void)
             "its box is the origin plus spacing times (dims - 1)");
         check(vinfo.value_min == 0.0f && vinfo.value_max == 22.0f && vinfo.missing_count == 1,
             "the NaN is missing and left out of the range");
+        {
+            /* From an array, as from a file: non-finite samples are missing. */
+            vtv_volume made = 0;
+            vtv_volume_desc mdesc;
+            vtv_volume_info minfo;
+            memset(&mdesc, 0, sizeof(mdesc));
+            mdesc.size = sizeof(mdesc);
+            mdesc.dims[0] = 4;
+            mdesc.dims[1] = 3;
+            mdesc.dims[2] = 2;
+            mdesc.data = samples;
+            mdesc.count = 24;
+            memset(&minfo, 0, sizeof(minfo));
+            minfo.size = sizeof(minfo);
+            check(vtv_volume_create(engine, &mdesc, &made) == VT_OK && vtv_volume_get_info(engine, made, &minfo) == VT_OK &&
+                minfo.missing_count == 1 && minfo.value_min == 0.0f && minfo.value_max == 22.0f,
+                "vtv_volume_create marks a NaN sample missing too");
+            samples[22] = INFINITY;
+            check(vtv_volume_update(engine, made, &mdesc) == VT_OK && vtv_volume_get_info(engine, made, &minfo) == VT_OK &&
+                minfo.missing_count == 2 && minfo.value_max == 21.0f, "and vtv_volume_update an infinite one");
+            samples[22] = 22.0f;
+            samples[23] = 23.0f;
+            check(vtv_volume_update(engine, made, &mdesc) == VT_OK && vtv_volume_get_info(engine, made, &minfo) == VT_OK &&
+                minfo.missing_count == 0 && minfo.value_max == 23.0f, "finite again, none is missing");
+            samples[23] = NAN;
+            vtv_volume_release(engine, made);
+        }
         check(vtv_data_get_quantity(engine, loaded, text, sizeof(text), &length) == VT_OK &&
             strcmp(text, "air temperature") == 0 && vtv_data_get_unit(engine, loaded, text, sizeof(text), &length) == VT_OK &&
             strcmp(text, "K") == 0, "its quantity and unit are the file's content and sample units");

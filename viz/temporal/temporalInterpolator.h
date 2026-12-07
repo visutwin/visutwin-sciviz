@@ -86,6 +86,8 @@ namespace vis
 
             if (!dataA) return dataB;
             if (!dataB) return dataA;
+            // Grids that differ cannot be blended: the nearer one.
+            if (!sameGrid(*dataA, *dataB)) return alpha < 0.5f ? dataA : dataB;
 
             return blendLinear(*dataA, *dataB, alpha);
         }
@@ -110,9 +112,19 @@ namespace vis
             if (!d0 || !d1 || !d2 || !d3) {
                 return interpolateLinear(t);
             }
+            if (!sameGrid(*d1, *d0) || !sameGrid(*d1, *d2) || !sameGrid(*d1, *d3)) {
+                return interpolateLinear(t);
+            }
 
             const float a = static_cast<float>(t - std::floor(t));
             return blendCatmullRom(*d0, *d1, *d2, *d3, a);
+        }
+
+        /// Both valid and of the same dimensions, so one's sample count holds for the other.
+        [[nodiscard]] static bool sameGrid(const T& a, const T& b)
+        {
+            return a.valid() && b.valid() &&
+                   a.dims[0] == b.dims[0] && a.dims[1] == b.dims[1] && a.dims[2] == b.dims[2];
         }
 
         static std::shared_ptr<Volume3D> blendLinear(

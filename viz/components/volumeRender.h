@@ -13,6 +13,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -32,6 +33,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class Mesh;
     class Texture;
 }
@@ -138,7 +140,7 @@ namespace vis
         [[nodiscard]] bool isosurface() const { return _isosurface; }
         void setIsosurface(bool value) { _isosurface = value; }
         [[nodiscard]] float isovalue() const { return _isovalue; }
-        void setIsovalue(float value) { _isovalue = value; }
+        void setIsovalue(float value) { if (!std::isfinite(value)) return; _isovalue = value; }
         [[nodiscard]] visutwin::canvas::Color isoColor() const;
         void setIsoColor(const visutwin::canvas::Color& value);
 
@@ -187,10 +189,10 @@ namespace vis
         [[nodiscard]] const std::shared_ptr<const Volume3D>& detailVolume() const { return _detailVolume; }
         /// 0 = none, 1 = black at the detail's lowest value to twice as bright at its highest.
         [[nodiscard]] float detailStrength() const { return _detailStrength; }
-        void setDetailStrength(float value) { _detailStrength = std::clamp(value, 0.0f, 1.0f); }
+        void setDetailStrength(float value) { if (!std::isfinite(value)) return; _detailStrength = std::clamp(value, 0.0f, 1.0f); }
         /// 0 = none, 1 = opacity thinned to nothing at the detail's lowest value.
         [[nodiscard]] float detailOpacity() const { return _detailOpacity; }
-        void setDetailOpacity(float value) { _detailOpacity = std::clamp(value, 0.0f, 1.0f); }
+        void setDetailOpacity(float value) { if (!std::isfinite(value)) return; _detailOpacity = std::clamp(value, 0.0f, 1.0f); }
         /// There is a detail volume and the mode is composite.
         [[nodiscard]] bool hasDetail() const;
 
@@ -199,14 +201,14 @@ namespace vis
 
         /// Opacity per unit distance at the top of the value window.
         [[nodiscard]] float density() const { return _density; }
-        void setDensity(float value) { _density = std::max(value, 0.0f); }
+        void setDensity(float value) { if (!std::isfinite(value)) return; _density = std::max(value, 0.0f); }
 
         /// Normalised values below this are transparent (opacityFrom Ramp).
         [[nodiscard]] float threshold() const { return _threshold; }
-        void setThreshold(float value) { _threshold = std::clamp(value, 0.0f, 0.999f); }
+        void setThreshold(float value) { if (!std::isfinite(value)) return; _threshold = std::clamp(value, 0.0f, 0.999f); }
 
         [[nodiscard]] float brightness() const { return _brightness; }
-        void setBrightness(float value) { _brightness = std::max(value, 0.0f); }
+        void setBrightness(float value) { if (!std::isfinite(value)) return; _brightness = std::max(value, 0.0f); }
 
         [[nodiscard]] int steps() const { return _steps; }
         void setSteps(int value) { _steps = std::clamp(value, 8, 2048); }
@@ -219,16 +221,16 @@ namespace vis
 
         /// Fraction of `steps` used while the camera or entity moves; all steps once still.
         [[nodiscard]] float interactiveQuality() const { return _interactiveQuality; }
-        void setInteractiveQuality(float value) { _interactiveQuality = std::clamp(value, 0.1f, 1.0f); }
+        void setInteractiveQuality(float value) { if (!std::isfinite(value)) return; _interactiveQuality = std::clamp(value, 0.1f, 1.0f); }
         [[nodiscard]] int stepsInUse() const { return _stepsInUse; }
 
         /// Follow the volume's range; when off, windowMin / windowMax hold.
         [[nodiscard]] bool autoWindow() const { return _autoWindow; }
         void setAutoWindow(bool value);
         [[nodiscard]] float windowMin() const { return _windowMin; }
-        void setWindowMin(float value) { _windowMin = value; _autoWindow = false; }
+        void setWindowMin(float value) { if (!std::isfinite(value)) return; _windowMin = value; _autoWindow = false; }
         [[nodiscard]] float windowMax() const { return _windowMax; }
-        void setWindowMax(float value) { _windowMax = value; _autoWindow = false; }
+        void setWindowMax(float value) { if (!std::isfinite(value)) return; _windowMax = value; _autoWindow = false; }
         /// The stops' span for stops at data values, else the volume's range (autoWindow) or
         /// windowMin / windowMax.
         [[nodiscard]] float effectiveWindowMin() const;
@@ -249,6 +251,8 @@ namespace vis
         void setCamera(visutwin::canvas::EntityId id) { _cameraChoice = id; }
 
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         void initialize() override;
         void postUpdate(float dt) override;

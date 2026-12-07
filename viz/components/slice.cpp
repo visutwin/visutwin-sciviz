@@ -4,6 +4,7 @@
 // Created by Arnis Lektauers on 16.11.2026
 //
 #include "slice.h"
+#include "finite.h"
 
 #include <cmath>
 #include <limits>
@@ -37,11 +38,13 @@ namespace vis
 
     void Slice::setPosition(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         _position = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f), std::clamp(value.getZ(), 0.0f, 1.0f)};
     }
 
     void Slice::setNormal(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         const Vec3f n{value.getX(), value.getY(), value.getZ()};
         // A zero or non-finite direction is ignored.
         if (const float length = vecmath::length(n); std::isfinite(length) && length > 1.0e-12f) {
@@ -55,9 +58,9 @@ namespace vis
     }
 
     float Slice::opacity() const { return _material->opacity(); }
-    void Slice::setOpacity(const float value) { detail_components::setOpacity(*_material, value); }
+    void Slice::setOpacity(const float value) { if (!std::isfinite(value)) return; detail_components::setOpacity(*_material, value); }
     float Slice::gloss() const { return _material->gloss(); }
-    void Slice::setGloss(const float value) { _material->setGloss(value); }
+    void Slice::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     std::pair<float, float> Slice::window() const
     {
@@ -214,4 +217,6 @@ namespace vis
         }
         detail_components::show(entity(), mesh, _material, _ownsRenderComponent, "slice");
     }
+
+    const Material* Slice::drawnMaterial() const { return _material.get(); }
 }

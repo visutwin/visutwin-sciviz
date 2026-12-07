@@ -23,6 +23,7 @@ namespace vis
         inline constexpr uint32_t BLOCKSIZE  = 1u << 20;    // 1 MB allocation granularity
         inline constexpr uint32_t INTERLEAVE = 1u << 24;    // v3e block-interleave size
         inline constexpr uint32_t RL_BITS    = 7;           // run-length field width
+        inline constexpr size_t   MAX_BYTES  = size_t{1} << 31;   // largest chunk read or volume written
 
         inline constexpr char ID_V3D[] = "DDS v3d\n";       // version 1 magic (8 bytes)
         inline constexpr char ID_V3E[] = "DDS v3e\n";       // version 2 magic (8 bytes)
@@ -31,15 +32,15 @@ namespace vis
         struct BitReader
         {
             const uint8_t* data = nullptr;
-            uint32_t dataSize   = 0;     // padded size in bytes (multiple of 4)
-            uint32_t pos        = 0;     // byte read position
+            size_t   dataSize   = 0;     // padded size in bytes (multiple of 4)
+            size_t   pos        = 0;     // byte read position
             uint32_t buffer     = 0;     // current 32-bit window
             uint32_t bitsLeft   = 0;     // valid bits remaining in buffer
 
-            void init(const uint8_t* src, uint32_t srcSize)
+            void init(const uint8_t* src, size_t srcSize)
             {
                 data     = src;
-                dataSize = ((srcSize + 3u) / 4u) * 4u;  // round up to 4-byte boundary
+                dataSize = (srcSize + 3u) / 4u * 4u;    // round up to 4-byte boundary
                 pos      = 0;
                 buffer   = 0;
                 bitsLeft = 0;
@@ -72,7 +73,7 @@ namespace vis
             }
 
         private:
-            [[nodiscard]] uint32_t loadBE32(uint32_t off) const
+            [[nodiscard]] uint32_t loadBE32(size_t off) const
             {
                 uint32_t raw;
                 std::memcpy(&raw, data + off, 4);
@@ -167,12 +168,19 @@ namespace vis
         }
 
         /// Decodes a DDS chunk (after the magic); block is 0 for v3d, INTERLEAVE for v3e.
-        /// Empty on failure.
+        /// Empty on failure, which a chunk or an output over the byte limits is.
         [[nodiscard]] inline std::vector<uint8_t> decode(
-            const uint8_t* chunk, uint32_t chunkSize, uint32_t block = 0)
+            const uint8_t* chunk, size_t chunkSize, uint32_t block = 0, size_t maxOutput = MAX_BYTES)
         {
+            // Bounded so the padding below and interleave()'s 32-bit sizes cannot wrap.
+            maxOutput = std::min(maxOutput, MAX_BYTES);
+            if (chunkSize > MAX_BYTES) {
+                spdlog::error("[DDS] A {}-byte chunk is over the {}-byte limit", chunkSize, MAX_BYTES);
+                return {};
+            }
+
             // The bit reader needs 4-byte padding.
-            const uint32_t paddedSize = ((chunkSize + 3u) / 4u) * 4u;
+            const size_t paddedSize = (chunkSize + 3u) / 4u * 4u;
             std::vector<uint8_t> padded(paddedSize, 0);
             std::memcpy(padded.data(), chunk, chunkSize);
 
@@ -194,6 +202,11 @@ namespace vis
                 // Stored width v means v + 1 bits when v >= 1.
                 const uint32_t rawBits = reader.read(3);
                 const uint32_t bits = (rawBits >= 1) ? rawBits + 1 : rawBits;
+
+                if (runLen > maxOutput - output.size()) {
+                    spdlog::error("[DDS] The stream decodes to more than {} bytes", maxOutput);
+                    return {};
+                }
 
                 const uint32_t cnt = static_cast<uint32_t>(output.size());
 
@@ -246,7 +259,7 @@ namespace vis
             }
 
             const uint8_t* payload = fileData + 8;
-            const uint32_t payloadSize = static_cast<uint32_t>(fileSize - 8);
+            const size_t payloadSize = fileSize - 8;
 
             const uint32_t block = (version == 1) ? 0u : INTERLEAVE;
 

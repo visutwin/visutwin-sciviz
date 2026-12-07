@@ -80,9 +80,6 @@ namespace vis
 
         // Parameters for updates
         FloodVolumeParams volumeParams;
-
-        // Resource ownership (static storage for mesh/material lifetime)
-        std::vector<IsosurfaceBridgeResult> ownedWaterResults;
     };
 
 

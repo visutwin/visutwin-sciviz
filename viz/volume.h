@@ -39,6 +39,10 @@ namespace vis
         /// Call touch() after changing dims, domain or data (resize() does it).
         uint64_t version = 0;
 
+        // Exported even under hidden inline visibility: one counter per process, not per DSO.
+#if defined(__GNUC__)
+        [[gnu::visibility("default")]]
+#endif
         [[nodiscard]] static uint64_t nextVersion()
         {
             static std::atomic<uint64_t> counter{0};
@@ -129,7 +133,8 @@ namespace vis
         /// Trilinear interpolation at a world position.
         [[nodiscard]] float sampleTrilinear(const Vec3f& worldPos) const
         {
-            if (!valid()) {
+            // A NaN coordinate survives the clamp below, and casting it is UB.
+            if (!valid() || std::isnan(worldPos[0]) || std::isnan(worldPos[1]) || std::isnan(worldPos[2])) {
                 return 0.0f;
             }
 
@@ -198,7 +203,7 @@ namespace vis
     class StructuredGridSource final : public DataflowNode
     {
     public:
-        std::span<const PortDesc> inputPorts() const override { return {in_, 0}; }
+        std::span<const PortDesc> inputPorts() const override { return {}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
 
         AnyData evaluate(uint32_t outIdx, EvalContext&) override
@@ -232,7 +237,6 @@ namespace vis
         }
 
     private:
-        PortDesc in_[0]{};
         PortDesc out_[1]{{"field", type_id<Volume3D>()}};
         Vec3i dims_{128, 128, 128};
         Vec3f spacing_{1.0f, 1.0f, 1.0f};

@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -180,6 +181,7 @@ namespace vis
             void adopt(const int fd, const NetworkConfig& config)
             {
                 reset();
+                auto socket = std::make_shared<Socket>(fd);
                 noSigPipe(fd);
                 if (config.nodelay) {
                     int one = 1;
@@ -188,22 +190,29 @@ namespace vis
                 // Non-blocking: every wait is a poll with a timeout.
                 ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
                 legacy_.store(false);
-                fd_.store(fd);
+                const std::lock_guard lock(socketMutex_);
+                socket_ = std::move(socket);
             }
 
-            /// The descriptor is atomic: the receive thread may close while another interrupts.
+            /// Drops the socket. Threads still in send()/receive() are woken and it closes when the
+            /// last of them leaves, so the descriptor's number is not reused under them.
             void reset()
             {
-                if (const int fd = fd_.exchange(-1); fd >= 0) ::close(fd);
+                std::shared_ptr<Socket> old;
+                {
+                    const std::lock_guard lock(socketMutex_);
+                    old = std::move(socket_);
+                }
+                if (old) ::shutdown(old->fd, SHUT_RDWR);
             }
 
             /// Wakes a thread blocked on this connection (it then sees a disconnect).
             void shutdown() const
             {
-                if (const int fd = fd_.load(); fd >= 0) ::shutdown(fd, SHUT_RDWR);
+                if (const auto s = socket()) ::shutdown(s->fd, SHUT_RDWR);
             }
 
-            [[nodiscard]] bool connected() const { return fd_.load() >= 0; }
+            [[nodiscard]] bool connected() const { return socket() != nullptr; }
 
             /// Protocol 1 framing from now on (a legacy client).
             void setLegacy(const bool legacy) { legacy_.store(legacy); }
@@ -212,7 +221,8 @@ namespace vis
             /// The first `n` bytes waiting, left unread; false when fewer arrive within timeoutMs.
             bool peek(uint8_t* out, const size_t n, const int timeoutMs, const std::atomic<bool>* interrupted) const
             {
-                const int fd = fd_.load();
+                const auto held = socket();
+                const int fd = held ? held->fd : -1;
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
                 while (fd >= 0) {
                     const auto got = ::recv(fd, out, n, MSG_PEEK);
@@ -230,7 +240,8 @@ namespace vis
 
             TransportStatus send(const TransportMessage& m, const NetworkConfig& config, std::string& error)
             {
-                const int fd = fd_.load();
+                const auto held = socket();   // keeps the descriptor open across a reset()
+                const int fd = held ? held->fd : -1;
                 if (fd < 0) {
                     error = "not connected";
                     return TransportStatus::Error;
@@ -257,7 +268,8 @@ namespace vis
             TransportStatus receive(TransportMessage& out, const NetworkConfig& config, std::string& error,
                 const std::atomic<bool>* interrupted, const int waitMs = 0)
             {
-                const int fd = fd_.load();
+                const auto held = socket();
+                const int fd = held ? held->fd : -1;
                 if (fd < 0) {
                     error = "not connected";
                     return TransportStatus::Disconnected;
@@ -304,13 +316,29 @@ namespace vis
             }
 
         private:
+            /// Owns the descriptor: closed when the last user lets go.
+            struct Socket
+            {
+                explicit Socket(const int f) : fd(f) {}
+                Socket(const Socket&) = delete;
+                Socket& operator=(const Socket&) = delete;
+                ~Socket() { ::close(fd); }
+                const int fd;
+            };
+
+            [[nodiscard]] std::shared_ptr<Socket> socket() const
+            {
+                const std::lock_guard lock(socketMutex_);
+                return socket_;
+            }
+
             /// Protocol 1: binary only; the three control notifications become 8-byte vtsc messages.
             TransportStatus sendLegacy(const int fd, const TransportMessage& m, const NetworkConfig& config, std::string& error)
             {
                 std::vector<uint8_t> payload;
                 if (m.kind == MessageKind::Json) {
                     const auto message = rpc::parse(m.asText());
-                    const std::string method = message && message->is_object() ? message->value("method", "") : "";
+                    const std::string method = message ? rpc::stringOr(*message, "method") : "";
                     const uint8_t type = method == "requestSnapshot" ? 1 : method == "pause" ? 2 : method == "resume" ? 3 : 0;
                     if (type == 0) {
                         error = "a protocol-1 peer understands no JSON-RPC (only requestSnapshot, pause and resume)";
@@ -364,7 +392,8 @@ namespace vis
                 return TransportStatus::Ok;
             }
 
-            std::atomic<int> fd_{-1};
+            mutable std::mutex socketMutex_;
+            std::shared_ptr<Socket> socket_;
             std::atomic<bool> legacy_{false};
             std::mutex sendMutex_;
         };
@@ -415,8 +444,12 @@ namespace vis
         {
             if (listenFd_.load() >= 0) return true;
             interrupted_.store(false);
-            addrinfo* list = detail::resolve(config_.host, config_.port, true, error_);
-            if (!list) return false;
+            std::string why;
+            addrinfo* list = detail::resolve(config_.host, config_.port, true, why);
+            if (!list) {
+                setError(std::move(why));
+                return false;
+            }
             for (addrinfo* a = list; a; a = a->ai_next) {
                 const int fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
                 if (fd < 0) continue;
@@ -427,12 +460,14 @@ namespace vis
                     listenFd_.store(fd);
                     break;
                 }
-                error_ = std::string("cannot listen on ") + config_.host + ":" + std::to_string(config_.port) + ": " +
-                         std::strerror(errno);
+                why = std::string("cannot listen on ") + config_.host + ":" + std::to_string(config_.port) + ": " +
+                      std::strerror(errno);
                 ::close(fd);
             }
             ::freeaddrinfo(list);
-            return listenFd_.load() >= 0;
+            if (listenFd_.load() >= 0) return true;
+            setError(std::move(why));
+            return false;
         }
 
         /// The port listened on (useful with port 0), or 0 when not listening.
@@ -523,7 +558,11 @@ namespace vis
         }
         [[nodiscard]] const NetworkConfig& config() const { return config_; }
         /// The role the connected client gave in its hello.
-        [[nodiscard]] const std::string& peerRole() const { return peerRole_; }
+        [[nodiscard]] std::string peerRole() const
+        {
+            const std::lock_guard lock(errorMutex_);
+            return peerRole_;
+        }
         /// The connected client speaks protocol 1 (see NetworkConfig::acceptLegacyClients).
         [[nodiscard]] bool legacyPeer() const { return conn_.legacy(); }
 
@@ -534,46 +573,57 @@ namespace vis
             // A protocol-1 client sends no hello: its snapshot's own magic lands where protocol 2
             // has the length's low bytes.
             uint8_t first[12];
-            if (!conn_.peek(first, sizeof(first), config_.connectTimeoutMs, &interrupted_)) {
-                error_ = "client sent nothing";
+            // The receive thread runs this on a reconnect, so errors and the role go through the mutex.
+            auto fail = [&](std::string why) {
+                setError(std::move(why));
                 return false;
+            };
+            if (!conn_.peek(first, sizeof(first), config_.connectTimeoutMs, &interrupted_)) {
+                return fail("client sent nothing");
             }
             if (detail::getLE(first, 4) == kVtsnMagic && detail::getLE(first + 8, 4) == kVtssMagicWire) {
                 if (!config_.acceptLegacyClients || !config_.token.empty()) {
-                    error_ = config_.token.empty() ? "protocol-1 clients are not accepted"
-                                                   : "protocol-1 clients cannot present the token";
-                    return false;
+                    return fail(config_.token.empty() ? "protocol-1 clients are not accepted"
+                                                      : "protocol-1 clients cannot present the token");
                 }
                 conn_.setLegacy(true);
-                peerRole_ = "simulation (protocol 1)";
+                setPeerRole("simulation (protocol 1)");
                 return true;
             }
             TransportMessage m;
-            if (conn_.receive(m, config_, error_, &interrupted_, config_.connectTimeoutMs) != TransportStatus::Ok ||
+            std::string why;
+            if (conn_.receive(m, config_, why, &interrupted_, config_.connectTimeoutMs) != TransportStatus::Ok ||
                 m.kind != MessageKind::Json) {
-                if (error_.empty()) error_ = "client sent no handshake";
-                return false;
+                return fail(why.empty() ? "client sent no handshake" : why);
             }
             const auto hello = rpc::parse(m.asText());
             const rpc::json id = hello && hello->is_object() && hello->contains("id") ? (*hello)["id"] : rpc::json(nullptr);
-            auto refuse = [&](const int code, const std::string& why) {
-                error_ = "client refused: " + why;
-                conn_.send(TransportMessage::text(rpc::error(id, code, why).dump()), config_, error_);
-                return false;
+            auto refuse = [&](const int code, const std::string& reason) {
+                std::string ignored;
+                conn_.send(TransportMessage::text(rpc::error(id, code, reason).dump()), config_, ignored);
+                return fail("client refused: " + reason);
             };
-            if (!hello || !hello->is_object() || hello->value("method", "") != "vtsn.hello" || !hello->contains("params")) {
+            // A hello is the peer's to shape: read it with the non-throwing accessors only.
+            if (!hello || rpc::stringOr(*hello, "method") != "vtsn.hello" || !hello->contains("params")) {
                 return refuse(rpc::InvalidRequest, "the first message must be a vtsn.hello request");
             }
             const auto& params = (*hello)["params"];
-            if (!params.is_object() || params.value("protocol", 0) != kVtsnProtocol) {
+            if (!params.is_object() || rpc::intOr(params, "protocol") != kVtsnProtocol) {
                 return refuse(rpc::InvalidParams, "this server speaks vtsn protocol " + std::to_string(kVtsnProtocol));
             }
-            if (!config_.token.empty() && !detail::sameToken(params.value("token", ""), config_.token)) {
+            if (!config_.token.empty() && !detail::sameToken(rpc::stringOr(params, "token"), config_.token)) {
                 return refuse(-32001, "wrong or missing token");
             }
-            peerRole_ = params.value("role", "");
+            setPeerRole(rpc::stringOr(params, "role"));
             const auto answer = rpc::result(id, {{"protocol", kVtsnProtocol}, {"role", config_.role}});
-            return conn_.send(TransportMessage::text(answer.dump()), config_, error_) == TransportStatus::Ok;
+            if (conn_.send(TransportMessage::text(answer.dump()), config_, why) != TransportStatus::Ok) return fail(why);
+            return true;
+        }
+
+        void setPeerRole(std::string role)
+        {
+            const std::lock_guard lock(errorMutex_);
+            peerRole_ = std::move(role);
         }
 
         NetworkConfig config_;
@@ -588,7 +638,7 @@ namespace vis
         }
 
         mutable std::mutex errorMutex_;
-        std::string error_;   // written by open() (one thread) and through setError()
+        std::string error_;      // both under errorMutex_
         std::string peerRole_;
     };
 
@@ -608,8 +658,12 @@ namespace vis
         {
             if (open_.load()) return true;
             interrupted_.store(false);
-            addrinfo* list = detail::resolve(config_.host, config_.port, false, error_);
-            if (!list) return false;
+            std::string why;
+            addrinfo* list = detail::resolve(config_.host, config_.port, false, why);
+            if (!list) {
+                setError(std::move(why));
+                return false;
+            }
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.connectTimeoutMs);
             bool connected = false;
             for (addrinfo* a = list; a && !connected; a = a->ai_next) {
@@ -629,13 +683,16 @@ namespace vis
                     conn_.adopt(fd, config_);
                     connected = true;
                 } else {
-                    error_ = "cannot connect to " + config_.host + ":" + std::to_string(config_.port) + ": " +
-                             (errno ? std::strerror(errno) : "timed out");
+                    why = "cannot connect to " + config_.host + ":" + std::to_string(config_.port) + ": " +
+                          (errno ? std::strerror(errno) : "timed out");
                     ::close(fd);
                 }
             }
             ::freeaddrinfo(list);
-            if (!connected) return false;
+            if (!connected) {
+                setError(std::move(why));
+                return false;
+            }
             if (!handshake(detail::msLeft(deadline))) {
                 conn_.reset();
                 return false;
@@ -685,38 +742,45 @@ namespace vis
             return error_;
         }
         [[nodiscard]] const NetworkConfig& config() const { return config_; }
-        [[nodiscard]] const std::string& peerRole() const { return peerRole_; }
+        [[nodiscard]] std::string peerRole() const
+        {
+            const std::lock_guard lock(errorMutex_);
+            return peerRole_;
+        }
 
     private:
         bool handshake(const int timeoutMs)
         {
+            auto fail = [&](std::string why) {
+                setError(std::move(why));
+                return false;
+            };
             rpc::json params = {{"protocol", kVtsnProtocol}, {"role", config_.role}};
             if (!config_.token.empty()) params["token"] = config_.token;
-            if (conn_.send(TransportMessage::text(rpc::request("vtsn.hello", params, 0).dump()), config_, error_) !=
+            std::string why;
+            if (conn_.send(TransportMessage::text(rpc::request("vtsn.hello", params, 0).dump()), config_, why) !=
                 TransportStatus::Ok) {
-                return false;
+                return fail(why);
             }
             TransportMessage m;
-            if (conn_.receive(m, config_, error_, &interrupted_, std::max(timeoutMs, 1)) != TransportStatus::Ok ||
+            if (conn_.receive(m, config_, why, &interrupted_, std::max(timeoutMs, 1)) != TransportStatus::Ok ||
                 m.kind != MessageKind::Json) {
-                if (error_.empty()) error_ = "server did not answer the handshake";
-                return false;
+                return fail(why.empty() ? "server did not answer the handshake" : why);
             }
             const auto answer = rpc::parse(m.asText());
             if (!answer || !answer->is_object()) {
-                error_ = "server answered the handshake with something that is not JSON-RPC";
-                return false;
+                return fail("server answered the handshake with something that is not JSON-RPC");
             }
+            // The answer is the peer's to shape: read it with the non-throwing accessors only.
             if (answer->contains("error")) {
-                error_ = "server refused: " + (*answer)["error"].value("message", std::string("no reason given"));
-                return false;
+                return fail("server refused: " + rpc::stringOr((*answer)["error"], "message", "no reason given"));
             }
-            const auto& result = (*answer)["result"];
-            if (!result.is_object() || result.value("protocol", 0) != kVtsnProtocol) {
-                error_ = "server speaks another vtsn protocol";
-                return false;
+            const auto result = answer->find("result");
+            if (result == answer->end() || rpc::intOr(*result, "protocol") != kVtsnProtocol) {
+                return fail("server speaks another vtsn protocol");
             }
-            peerRole_ = result.value("role", "");
+            const std::lock_guard lock(errorMutex_);
+            peerRole_ = rpc::stringOr(*result, "role");
             return true;
         }
 
@@ -731,7 +795,7 @@ namespace vis
         }
 
         mutable std::mutex errorMutex_;
-        std::string error_;   // written by open() (one thread) and through setError()
+        std::string error_;      // both under errorMutex_
         std::string peerRole_;
     };
 

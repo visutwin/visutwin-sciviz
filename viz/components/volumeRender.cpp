@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 10.11.2026
 //
 #include "volumeRender.h"
+#include "coloredMesh.h"
+#include "finite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -223,10 +225,18 @@ namespace vis
         Channel& c = _channels[static_cast<size_t>(channel - 1)];
         const int presetCount = static_cast<int>(presets::names().size());
         ChannelLook next = look;
+        // A non-finite field keeps its old value.
+        const auto keep = [](float& value, const float old) { if (!std::isfinite(value)) value = old; };
+        keep(next.density, c.look.density);
+        keep(next.threshold, c.look.threshold);
+        keep(next.windowMin, c.look.windowMin);
+        keep(next.windowMax, c.look.windowMax);
+        keep(next.isovalue, c.look.isovalue);
+        for (size_t k = 0; k < 4; ++k) keep(next.isoColor[k], c.look.isoColor[k]);
         next.transferFunction = std::clamp(look.transferFunction, 0, presetCount - 1);
-        next.density = std::max(look.density, 0.0f);
-        next.threshold = std::clamp(look.threshold, 0.0f, 0.999f);
-        next.isoColor[3] = std::clamp(look.isoColor[3], 0.0f, 1.0f);
+        next.density = std::max(next.density, 0.0f);
+        next.threshold = std::clamp(next.threshold, 0.0f, 0.999f);
+        next.isoColor[3] = std::clamp(next.isoColor[3], 0.0f, 1.0f);
         if (next.transferFunction != c.look.transferFunction) {
             c.stops.clear();
             ++_channelsTransferVersion;
@@ -311,9 +321,9 @@ namespace vis
 
     VolumeRender::Mode VolumeRender::mode() const { return _mode; }
     void VolumeRender::setMode(const Mode value) { _mode = value; }
-    void VolumeRender::setAmbient(const float value) { _ambient = std::clamp(value, 0.0f, 1.0f); }
-    void VolumeRender::setSpecular(const float value) { _specular = std::clamp(value, 0.0f, 4.0f); }
-    void VolumeRender::setShininess(const float value) { _shininess = std::clamp(value, 1.0f, 1024.0f); }
+    void VolumeRender::setAmbient(const float value) { if (!std::isfinite(value)) return; _ambient = std::clamp(value, 0.0f, 1.0f); }
+    void VolumeRender::setSpecular(const float value) { if (!std::isfinite(value)) return; _specular = std::clamp(value, 0.0f, 4.0f); }
+    void VolumeRender::setShininess(const float value) { if (!std::isfinite(value)) return; _shininess = std::clamp(value, 1.0f, 1024.0f); }
     Color VolumeRender::isoColor() const { return Color(_isoColor[0], _isoColor[1], _isoColor[2], _isoColor[3]); }
     void VolumeRender::setIsoColor(const Color& value)
     {
@@ -427,12 +437,14 @@ namespace vis
 
     void VolumeRender::setGradientLow(const float value)
     {
+        if (!std::isfinite(value)) return;
         _gradientLow = std::clamp(value, 0.0f, 1.0f);
         ++_gradientVersion;
     }
 
     void VolumeRender::setGradientHigh(const float value)
     {
+        if (!std::isfinite(value)) return;
         _gradientHigh = std::clamp(value, 0.0f, 1.0f);
         ++_gradientVersion;
     }
@@ -478,6 +490,7 @@ namespace vis
 
     void VolumeRender::setClipMin(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         _clipMin[0] = std::clamp(value.getX(), 0.0f, 1.0f);
         _clipMin[1] = std::clamp(value.getY(), 0.0f, 1.0f);
         _clipMin[2] = std::clamp(value.getZ(), 0.0f, 1.0f);
@@ -485,6 +498,7 @@ namespace vis
 
     void VolumeRender::setClipMax(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         _clipMax[0] = std::clamp(value.getX(), 0.0f, 1.0f);
         _clipMax[1] = std::clamp(value.getY(), 0.0f, 1.0f);
         _clipMax[2] = std::clamp(value.getZ(), 0.0f, 1.0f);
@@ -508,10 +522,10 @@ namespace vis
             return;
         }
         _shaderKey = wanted;
-        _material.reset();
-        if (auto* existing = e->findComponent<RenderComponent>(); existing && _drawn) {
-            existing->clearMeshInstances();
+        if (auto* existing = e->findComponent<RenderComponent>(); existing && _material) {
+            detail_components::removeDrawn(*existing, _material.get());
         }
+        _material.reset();
 
         std::vector<std::shared_ptr<VolumeShaderComponent>> components;
         _channelsComponent.reset();
@@ -589,7 +603,6 @@ namespace vis
             _ownsRenderComponent = true;
         }
         render->setType("asset");
-        render->clearMeshInstances();
         auto instance = std::make_unique<MeshInstance>(_quad, _material, e);
         instance->setCull(false);   // full-screen quad; the shader finds the box
         instance->setCastShadows(false);
@@ -606,6 +619,12 @@ namespace vis
             return;
         }
         GraphicsDevice* device = engine->graphicsDevice().get();
+        if (_volumeTexture && !(_volume && _volume->valid())) {
+            // Unbind before freeing: the material keeps a raw pointer.
+            _material->setBaseColorTexture(nullptr);
+            _volumeTexture.reset();
+            _uploadedVolume = nullptr;
+        }
         if (_volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
             _volumeTexture = VolumeTexture3D::createFrom(*_volume, device, kMissingValue);
             if (_volumeTexture && _volumeTexture->texture) {
@@ -875,6 +894,16 @@ namespace vis
         }
         syncTextures();
 
+        // No volume draws nothing: the isosurface and channel paths ignore density.
+        if (auto* render = entity()->findComponent<RenderComponent>()) {
+            const bool hasVolume = _volume && _volume->valid();
+            for (MeshInstance* instance : render->meshInstances()) {
+                if (instance && instance->material() == _material.get()) {
+                    instance->setVisible(hasVolume);
+                }
+            }
+        }
+
         Entity* cameraEntity = findCamera();
         auto* cameraComponent = cameraEntity ? cameraEntity->findComponent<CameraComponent>() : nullptr;
         if (!cameraComponent || !cameraComponent->camera()) {
@@ -991,4 +1020,6 @@ namespace vis
         d.cameraParams[2] = lo;
         d.cameraParams[3] = 1.0f / std::max(hi - lo, 1e-20f);
     }
+
+    const Material* VolumeRender::drawnMaterial() const { return _material.get(); }
 }

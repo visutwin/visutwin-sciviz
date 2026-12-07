@@ -91,7 +91,7 @@ namespace vis
         vol.spacing = {dx, dy, dz};
         vol.data.assign(totalParticles, 0.0f);
 
-        const float invT = (absT > 1.0e-10f) ? 1.0f / (2.0f * absT) : 0.0f;
+        const double invT = (absT > 1.0e-10f) ? 1.0 / static_cast<double>(absT) : 0.0;
 
         // Each z-slice on its own thread; every voxel writes only its own entry.
         parallelFor(static_cast<size_t>(nz), [&](const size_t slice) {
@@ -142,24 +142,26 @@ namespace vis
                     const float J21 = (phiYp[2] - phiYm[2]) / hy;
                     const float J22 = (phiZp[2] - phiZm[2]) / hz;
 
-                    // Cauchy-Green strain tensor: C = Jᵀ J (symmetric 3×3)
-                    const float C00 = J00*J00 + J10*J10 + J20*J20;
-                    const float C01 = J00*J01 + J10*J11 + J20*J21;
-                    const float C02 = J00*J02 + J10*J12 + J20*J22;
-                    const float C11 = J01*J01 + J11*J11 + J21*J21;
-                    const float C12 = J01*J02 + J11*J12 + J21*J22;
-                    const float C22 = J02*J02 + J12*J12 + J22*J22;
+                    // Cauchy-Green strain tensor: C = Jᵀ J (symmetric 3×3); double, as J² overflows float.
+                    const double j00 = J00, j01 = J01, j02 = J02, j10 = J10, j11 = J11, j12 = J12,
+                                 j20 = J20, j21 = J21, j22 = J22;
+                    const double C00 = j00*j00 + j10*j10 + j20*j20;
+                    const double C01 = j00*j01 + j10*j11 + j20*j21;
+                    const double C02 = j00*j02 + j10*j12 + j20*j22;
+                    const double C11 = j01*j01 + j11*j11 + j21*j21;
+                    const double C12 = j01*j02 + j11*j12 + j21*j22;
+                    const double C22 = j02*j02 + j12*j12 + j22*j22;
 
                     // Trigonometric (Cardano) method for symmetric 3x3.
-                    const float lambdaMax = maxEigenvalue3x3Symmetric(
+                    const double lambdaMax = maxEigenvalue3x3Symmetric(
                         C00, C01, C02,
                              C11, C12,
                                   C22);
 
-                    // FTLE = (1 / |2T|) * ln(√λ_max) = (1 / |4T|) * ln(λ_max)
+                    // FTLE = (1 / |T|) * ln(√λ_max) = (1 / |2T|) * ln(λ_max)
                     float ftle = 0.0f;
-                    if (lambdaMax > 1.0f) {
-                        ftle = invT * std::log(std::sqrt(lambdaMax));
+                    if (lambdaMax > 1.0) {
+                        ftle = static_cast<float>(invT * 0.5 * std::log(lambdaMax));
                     }
 
                     if (params.maxFTLE > 0.0f) {
@@ -205,7 +207,8 @@ namespace vis
         const FTLEParams& params)
     {
         if (!field.valid()) return {};
-        auto sampler = makeTimeVaryingSampler(field, params.normalizeSamples);
+        // Raw: compute() normalizes itself and needs true speeds for minVelocity.
+        auto sampler = makeTimeVaryingSampler(field, false);
         return compute(sampler, field.domain, params);
     }
 
@@ -220,44 +223,43 @@ namespace vis
         return compute(TimeVaryingSampler3D(sampler), field.domain, params);
     }
 
-    float FTLEComputer3D::maxEigenvalue3x3Symmetric(
-        float a, float b, float c,
-                 float d, float e,
-                          float f)
+    double FTLEComputer3D::maxEigenvalue3x3Symmetric(
+        double a, double b, double c,
+                  double d, double e,
+                            double f)
     {
+        // Unit scale, so q³ and the determinant cannot overflow.
+        const double scale = std::max({std::abs(a), std::abs(b), std::abs(c),
+                                       std::abs(d), std::abs(e), std::abs(f)});
+        if (!(scale > 0.0) || !std::isfinite(scale)) {
+            return scale;
+        }
+        a /= scale; b /= scale; c /= scale; d /= scale; e /= scale; f /= scale;
+
         // Shift so trace = 0 for numerical stability.
-        const float trace = a + d + f;
-        const float shift = trace / 3.0f;
-        const float a0 = a - shift;
-        const float d0 = d - shift;
-        const float f0 = f - shift;
+        const double shift = (a + d + f) / 3.0;
+        const double a0 = a - shift;
+        const double d0 = d - shift;
+        const double f0 = f - shift;
 
         // q = (1/6) * ||A - (trace/3)*I||²_F
-        const float q = (a0*a0 + d0*d0 + f0*f0 + 2.0f*(b*b + c*c + e*e)) / 6.0f;
+        const double q = (a0*a0 + d0*d0 + f0*f0 + 2.0*(b*b + c*c + e*e)) / 6.0;
 
-        if (q < 1.0e-20f) {
+        if (q < 1.0e-30) {
             // Near-scalar multiple of identity: all eigenvalues ≈ shift.
-            return shift;
+            return shift * scale;
         }
 
-        const float det = a0 * (d0*f0 - e*e)
-                        - b * (b*f0 - e*c)
-                        + c * (b*e - d0*c);
-
-        const float qCubed = q * q * q;
-        const float r = det * 0.5f;
+        const double det = a0 * (d0*f0 - e*e)
+                         - b * (b*f0 - e*c)
+                         + c * (b*e - d0*c);
 
         // Clamp to [-1, 1] for acos stability.
-        const float sqrtQ3 = std::sqrt(qCubed);
-        float cosTheta = (sqrtQ3 > 1.0e-20f) ? std::clamp(r / sqrtQ3, -1.0f, 1.0f) : 0.0f;
-        const float theta = std::acos(cosTheta) / 3.0f;
+        const double cosTheta = std::clamp(0.5 * det / std::sqrt(q * q * q), -1.0, 1.0);
+        const double theta = std::acos(cosTheta) / 3.0;
 
-        const float sqrtQ = std::sqrt(q);
-        const float lam1 = shift + 2.0f * sqrtQ * std::cos(theta);
-        const float lam2 = shift + 2.0f * sqrtQ * std::cos(theta - 2.09439510239f);  // 2π/3
-        const float lam3 = shift + 2.0f * sqrtQ * std::cos(theta + 2.09439510239f);
-
-        return std::max({lam1, lam2, lam3});
+        // theta is in [0, π/3], where this root is the largest.
+        return (shift + 2.0 * std::sqrt(q) * std::cos(theta)) * scale;
     }
 
     float FTLEComputer3D::vecLength(const Vec3f& v)

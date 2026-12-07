@@ -135,8 +135,9 @@ namespace vis
                        [[maybe_unused]] std::memory_order order = std::memory_order_seq_cst)
             {
                 lock();
-                ptr_ = std::move(desired);
+                ptr_.swap(desired);
                 unlock();
+                // The old value dies with `desired`, outside the spinlock.
             }
 
             std::shared_ptr<T> exchange(std::shared_ptr<T> desired,
@@ -229,8 +230,8 @@ namespace vis
             bumpChannelVersion(name);
         }
 
-        /// Makes the staged timestep available to the render thread. Blocks under Throttled;
-        /// under Buffered a full ring drops the oldest frame.
+        /// Makes the staged timestep available to the render thread. Blocks under Throttled
+        /// (until releaseFrame() or shutdown()); under Buffered a full ring drops the oldest frame.
         void endTimestep()
         {
             auto snap = std::make_shared<Snapshot>(std::move(staging_));
@@ -246,8 +247,13 @@ namespace vis
                 }
                 case FramePacingPolicy::Buffered: {
                     if (!ring_.push(snap)) {
-                        (void)ring_.pop();
-                        droppedFrames_.fetch_add(1, std::memory_order_relaxed);
+                        std::shared_ptr<Snapshot> oldest;
+                        {
+                            // The ring has one consumer: take its place to drop the oldest.
+                            std::lock_guard lock(popMutex_);
+                            oldest = ring_.pop();
+                        }
+                        if (oldest) droppedFrames_.fetch_add(1, std::memory_order_relaxed);
                         ring_.push(snap);
                     }
                     break;
@@ -260,7 +266,8 @@ namespace vis
                     latest_.store(snap, std::memory_order_release);
                     std::unique_lock lock(throttleMutex_);
                     throttleCv_.wait(lock, [this] {
-                        return frameConsumed_.load(std::memory_order_acquire);
+                        return frameConsumed_.load(std::memory_order_acquire)
+                            || shutdown_.load(std::memory_order_acquire);
                     });
                     break;
                 }
@@ -282,9 +289,11 @@ namespace vis
                 case FramePacingPolicy::Throttled:
                     snap = latest_.exchange(nullptr, std::memory_order_acq_rel);
                     break;
-                case FramePacingPolicy::Buffered:
+                case FramePacingPolicy::Buffered: {
+                    std::lock_guard lock(popMutex_);
                     snap = ring_.pop();
                     break;
+                }
             }
 
             if (snap) {
@@ -298,10 +307,27 @@ namespace vis
         void releaseFrame()
         {
             if (policy_ == FramePacingPolicy::Throttled) {
-                frameConsumed_.store(true, std::memory_order_release);
+                {
+                    // Under the mutex, or the waiter can miss it between its check and its wait.
+                    std::lock_guard lock(throttleMutex_);
+                    frameConsumed_.store(true, std::memory_order_release);
+                }
                 throttleCv_.notify_one();
             }
         }
+
+        /// Wakes a simulation blocked in endTimestep() under Throttled, and keeps later ones from
+        /// blocking: call it before stopping the render thread. Any thread.
+        void shutdown()
+        {
+            {
+                std::lock_guard lock(throttleMutex_);
+                shutdown_.store(true, std::memory_order_release);
+            }
+            throttleCv_.notify_all();
+        }
+
+        [[nodiscard]] bool isShutdown() const { return shutdown_.load(std::memory_order_acquire); }
 
         /// Incremented each time the channel is published; 0 if never published.
         [[nodiscard]] uint64_t channelVersion(const std::string& name) const
@@ -447,6 +473,9 @@ namespace vis
         std::mutex throttleMutex_;
         std::condition_variable throttleCv_;
         std::atomic<bool> frameConsumed_{true};
+        std::atomic<bool> shutdown_{false};
+
+        std::mutex popMutex_;   ///< Serializes the ring's pops: the consumer's and an overflow's.
 
         std::unordered_map<std::string, uint64_t> channelVersions_;
         mutable std::mutex versionMutex_;

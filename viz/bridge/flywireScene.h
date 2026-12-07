@@ -197,8 +197,8 @@ namespace vis
         auto* renderComponentRaw = renderComponent.get();
 
         auto meshInstance = std::make_unique<MeshInstance>(
-            bridgeResult.mesh.get(),
-            bridgeResult.material.get(),
+            bridgeResult.mesh,
+            bridgeResult.material,
             entity);
         meshInstance->setCastShadows(true);
         renderComponentRaw->addMeshInstance(std::move(meshInstance));
@@ -209,10 +209,6 @@ namespace vis
         entity->setLocalScale(params.scale, params.scale, params.scale);
 
         spdlog::info("[FlyWireScene] Entity created (scale={})", params.scale);
-
-        // Keep the Mesh/Material alive: the RenderComponent holds raw pointers.
-        static std::vector<TubeMeshBridgeResult> s_ownedResources;
-        s_ownedResources.push_back(std::move(bridgeResult));
 
         // Optional density envelope. Never use the vector magnitude here: it is coherence with the
         // synapse count divided out, and can be anti-correlated with density.
@@ -277,8 +273,8 @@ namespace vis
                         nullptr, envEntity);
                     auto* envRenderRaw = envRender.get();
                     auto envInstance = std::make_unique<MeshInstance>(
-                        envBridge.mesh.get(),
-                        envBridge.material.get(),
+                        envBridge.mesh,
+                        envBridge.material,
                         envEntity);
                     // Translucent surfaces would cast dark patches on the tubes.
                     envInstance->setCastShadows(false);
@@ -288,9 +284,6 @@ namespace vis
                         componentTypeID<RenderComponent>());
 
                     entity->addChild(envEntity);
-
-                    static std::vector<IsosurfaceBridgeResult> s_envOwned;
-                    s_envOwned.push_back(std::move(envBridge));
 
                     spdlog::info("[FlyWireScene] Envelope attached "
                                  "(opacity={:.2f})",

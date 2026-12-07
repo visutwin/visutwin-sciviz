@@ -79,7 +79,11 @@ namespace vis
                 return {};
             }
 
-            const auto fileSize = static_cast<size_t>(file.tellg());
+            const std::streamoff end = file.tellg();
+            if (end < 0) {   // not a seekable file
+                return {};
+            }
+            const auto fileSize = static_cast<size_t>(end);
             file.seekg(0, std::ios::beg);
 
             const size_t expectedSize = expectedCount * sizeof(float);
@@ -126,9 +130,11 @@ namespace vis
             return result;
         }
 
-        const int srcW = IsabelConfig::fullWidth  / std::max(1, subsample);  // longitude
-        const int srcH = IsabelConfig::fullHeight / std::max(1, subsample);  // latitude
-        const int srcD = IsabelConfig::fullDepth  / std::max(1, subsample);  // altitude
+        // Clamped: 0 or less would walk off the grid, more than the depth would leave no samples.
+        const int step = std::clamp(subsample, 1, IsabelConfig::fullDepth);
+        const int srcW = IsabelConfig::fullWidth  / step;  // longitude
+        const int srcH = IsabelConfig::fullHeight / step;  // latitude
+        const int srcD = IsabelConfig::fullDepth  / step;  // altitude
 
         // Engine is Y-up: grid (lon, lat, alt) maps to volume (x, z, y).
         const int outW = srcW;   // longitude  → engine X
@@ -142,14 +148,16 @@ namespace vis
         constexpr float spacingLon = 4.0f;   // per grid-X voxel
         constexpr float spacingLat = 4.0f;   // per grid-Y voxel
         constexpr float spacingAlt = 3.0f;   // per grid-Z voxel
-        const float extX = static_cast<float>(outW) * spacingLon;   // engine X
-        const float extY = static_cast<float>(outH) * spacingAlt;   // engine Y (altitude)
-        const float extZ = static_cast<float>(outD) * spacingLat;   // engine Z (latitude)
+        // The full grid's extent: subsampling thins the samples, not the domain.
+        const float extX = static_cast<float>(IsabelConfig::fullWidth)  * spacingLon;   // engine X
+        const float extY = static_cast<float>(IsabelConfig::fullDepth)  * spacingAlt;   // engine Y (altitude)
+        const float extZ = static_cast<float>(IsabelConfig::fullHeight) * spacingLat;   // engine Z (latitude)
         vol->domain = {
             {-extX * 0.5f, -extY * 0.5f, -extZ * 0.5f},
             { extX * 0.5f,  extY * 0.5f,  extZ * 0.5f}
         };
-        vol->spacing = {spacingLon, spacingAlt, spacingLat};
+        const auto stride = static_cast<float>(step);
+        vol->spacing = {spacingLon * stride, spacingAlt * stride, spacingLat * stride};
 
         const size_t outCount = static_cast<size_t>(outW) * static_cast<size_t>(outH) * static_cast<size_t>(outD);
         vol->data.resize(outCount);
@@ -160,11 +168,11 @@ namespace vis
         size_t missing = 0;
 
         for (int sz = 0; sz < srcD; ++sz) {            // source altitude
-            const int fullZ = sz * subsample;
+            const int fullZ = sz * step;
             for (int sy = 0; sy < srcH; ++sy) {        // source latitude
-                const int fullY = sy * subsample;
+                const int fullY = sy * step;
                 for (int sx = 0; sx < srcW; ++sx) {    // source longitude
-                    const int fullX = sx * subsample;
+                    const int fullX = sx * step;
 
                     const size_t srcIdx = static_cast<size_t>(fullX) +
                         static_cast<size_t>(IsabelConfig::fullWidth) * (
@@ -207,7 +215,7 @@ namespace vis
         result.missingCount = missing;
 
         spdlog::info("[Isabel] Loaded {}x{}x{} (subsample={}), range=[{:.4f},{:.4f}], missing={}",
-            outW, outH, outD, subsample, minVal, maxVal, missing);
+            outW, outH, outD, step, minVal, maxVal, missing);
 
         return result;
     }
@@ -239,9 +247,11 @@ namespace vis
             return result;
         }
 
-        const int srcW = IsabelConfig::fullWidth  / std::max(1, subsample);  // longitude
-        const int srcH = IsabelConfig::fullHeight / std::max(1, subsample);  // latitude
-        const int srcD = IsabelConfig::fullDepth  / std::max(1, subsample);  // altitude
+        // Clamped: 0 or less would walk off the grid, more than the depth would leave no samples.
+        const int step = std::clamp(subsample, 1, IsabelConfig::fullDepth);
+        const int srcW = IsabelConfig::fullWidth  / step;  // longitude
+        const int srcH = IsabelConfig::fullHeight / step;  // latitude
+        const int srcD = IsabelConfig::fullDepth  / step;  // altitude
 
         // Remap axes for engine Y-up: grid-Z (altitude) → dim 1 (engine Y).
         const int outW = srcW;   // longitude  → engine X
@@ -254,9 +264,10 @@ namespace vis
         constexpr float spacingLon = 4.0f;
         constexpr float spacingLat = 4.0f;
         constexpr float spacingAlt = 3.0f;
-        const float fExtX = static_cast<float>(outW) * spacingLon;
-        const float fExtY = static_cast<float>(outH) * spacingAlt;
-        const float fExtZ = static_cast<float>(outD) * spacingLat;
+        // The full grid's extent: subsampling thins the samples, not the domain.
+        const float fExtX = static_cast<float>(IsabelConfig::fullWidth)  * spacingLon;
+        const float fExtY = static_cast<float>(IsabelConfig::fullDepth)  * spacingAlt;
+        const float fExtZ = static_cast<float>(IsabelConfig::fullHeight) * spacingLat;
         field->domain = {
             {-fExtX * 0.5f, -fExtY * 0.5f, -fExtZ * 0.5f},
             { fExtX * 0.5f,  fExtY * 0.5f,  fExtZ * 0.5f}
@@ -268,11 +279,11 @@ namespace vis
 
         // Wind components remap too: U→X, W→Y (up), V→Z (depth).
         for (int sz = 0; sz < srcD; ++sz) {            // source altitude
-            const int fullZ = sz * subsample;
+            const int fullZ = sz * step;
             for (int sy = 0; sy < srcH; ++sy) {        // source latitude
-                const int fullY = sy * subsample;
+                const int fullY = sy * step;
                 for (int sx = 0; sx < srcW; ++sx) {    // source longitude
-                    const int fullX = sx * subsample;
+                    const int fullX = sx * step;
 
                     const size_t srcIdx = static_cast<size_t>(fullX) +
                         static_cast<size_t>(IsabelConfig::fullWidth) * (

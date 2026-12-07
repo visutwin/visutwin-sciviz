@@ -8,6 +8,7 @@
 #include <string>
 
 #include "../algorithms/integralLineTracer3d.h"
+#include "../bridge/engineShaderBits.h"
 #include "../dataFlow.h"
 #include "../generators/tubeMeshGenerator.h"
 #include "../generators/vectorFieldGenerators3d.h"
@@ -34,7 +35,7 @@ namespace vis
             Wave
         };
 
-        std::span<const PortDesc> inputPorts() const override { return {in_, 0}; }
+        std::span<const PortDesc> inputPorts() const override { return {}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
 
         AnyData evaluate(uint32_t outIdx, EvalContext&) override
@@ -85,7 +86,6 @@ namespace vis
         Domain2D domain_{{-2.0f, -2.0f}, {2.0f, 2.0f}};
         Preset preset_ = Preset::Wave;
 
-        PortDesc in_[0]{};
         PortDesc out_[1]{{"vectorField", type_id<VectorField2D>()}};
     };
 
@@ -202,9 +202,8 @@ namespace vis
                 std::cout << "[VisualizationDemo] Interleaved vertex: " << floatsPerVertex
                           << " floats, " << bytesPerVertex << " bytes/vertex\n";
 
-                constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
                 std::cout << "[VisualizationDemo] Vertex color variant bit: 0x"
-                          << std::hex << VERTEX_COLORS_BIT << std::dec << "\n";
+                          << std::hex << kShaderVariantVertexColors << std::dec << "\n";
 
                 const auto& v0 = tubeMesh.vertices[0];
                 std::cout << "[VisualizationDemo] Packing v0: pos("

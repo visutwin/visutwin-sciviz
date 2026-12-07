@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <variant>
@@ -23,15 +24,20 @@
 #include "framework/entity.h"
 #include "framework/properties/propertyTable.h"
 #include "platform/graphics/null/nullGraphicsDevice.h"
+#include "scene/materials/standardMaterial.h"
 #include "scene/mesh.h"
 #include "scene/meshInstance.h"
 
 #include "support/check.h"
 #include "support/mixedGrid.h"
+#include "viz/bridge/dataHandle.h"
+#include "viz/bridge/volumeTexture3d.h"
 #include "viz/components/glyphs.h"
+#include "viz/components/isosurface.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
 #include "viz/components/vizTypes.h"
+#include "viz/components/volumeRender.h"
 
 using namespace visutwin::canvas;
 using namespace vis;
@@ -313,6 +319,131 @@ int main()
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && grid->cellCount() == 0, "no field, nothing drawn");
         check(type->removeFrom(*e), "the table's removeFrom removes it");
+    }
+
+    std::cout << "\nnon-finite settings\n";
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        Entity* e = addEntity(*engine, "Finite");
+        auto* iso = added<Isosurface>(*e, "isosurface");
+        iso->setVolume(ramp());
+        iso->setIsovalue(0.25f);
+        engine->update(frame);
+        const uint64_t extractions = iso->extractionCount();
+        iso->setIsovalue(nan);
+        iso->setReduction(nan);
+        iso->setClipMin(Vector3(nan, 0.0f, 0.0f));
+        iso->setClipMax(Vector3(1.0f, inf, 1.0f));
+        write(*e, "isosurface.isovalue", nan);
+        engine->update(frame);
+        engine->update(frame);
+        check(iso->isovalue() == 0.25f && iso->reduction() == 0.0f && iso->clipMax().getY() == 1.0f,
+            "an isosurface ignores non-finite values");
+        check(iso->extractionCount() == extractions && drawnMesh(*e) != nullptr, "and does not extract again every frame");
+
+        Entity* s = addEntity(*engine, "FiniteSlice");
+        auto* slice = added<Slice>(*s, "slice");
+        slice->setVolume(ramp());
+        engine->update(frame);
+        const uint64_t computes = slice->computeCount();
+        slice->setWindowMin(nan);
+        slice->setWindowMax(-inf);
+        slice->setPosition(Vector3(nan, nan, nan));
+        slice->setContourWidth(nan);
+        engine->update(frame);
+        engine->update(frame);
+        check(slice->autoWindow() && slice->computeCount() == computes, "a slice ignores them too, its window still automatic");
+
+        Entity* v = addEntity(*engine, "FiniteVolume");
+        auto* cloud = added<VolumeRender>(*v, "volumeRender");
+        cloud->setIsovalue(1.5f);
+        cloud->setIsovalue(nan);
+        cloud->setDensity(nan);
+        cloud->setWindowMin(nan);
+        VolumeRender::ChannelLook look = cloud->channelLook(1);
+        look.isovalue = nan;
+        look.density = inf;
+        check(cloud->isovalue() == 1.5f && std::isfinite(cloud->density()) && cloud->autoWindow() && cloud->setChannelLook(1, look) &&
+                  cloud->channelLook(1).isovalue == 0.0f && cloud->channelLook(1).density == 4.0f,
+            "and a volume render, in its own settings and a channel's look");
+    }
+
+    std::cout << "\na volume render without a volume\n";
+    {
+        Entity* e = addEntity(*engine, "Cloud");
+        auto* cloud = added<VolumeRender>(*e, "volumeRender");
+        cloud->setIsosurface(true);
+        cloud->setVolume(ramp());
+        engine->update(frame);
+        auto* render = e->findComponent<RenderComponent>();
+        check(render && render->meshInstances().size() == 1 && render->meshInstances()[0]->visible(), "with a volume it draws");
+        cloud->setVolume(nullptr);
+        engine->update(frame);
+        check(render->meshInstances().size() == 1 && !render->meshInstances()[0]->visible(),
+            "the volume taken away, nothing is drawn: not the old isosurface either");
+        cloud->setVolume(ramp());
+        engine->update(frame);
+        check(render->meshInstances()[0]->visible(), "given one again, it draws again");
+    }
+
+    std::cout << "\nGPU representations of data that cannot have one\n";
+    {
+        GraphicsDevice* device = engine->graphicsDevice().get();
+        const DataHandle<Volume3D> none;
+        const DataHandle<Volume3D> empty(std::make_shared<Volume3D>());
+        const DataHandle<Volume3D> full(ramp());
+        check(none.gpu<VolumeTexture3D>(device) == nullptr && empty.gpu<VolumeTexture3D>(device) == nullptr &&
+                  !none.valid() && full.gpu<VolumeTexture3D>(nullptr) == nullptr,
+            "no data, an invalid volume or no device: a null representation, not a crash");
+        const VolumeTexture3D* texture = full.gpu<VolumeTexture3D>(device);
+        check(texture && texture->texture && full.gpu<VolumeTexture3D>(device) == texture && full.hasUpToDate<VolumeTexture3D>(),
+            "a valid volume has one, made once");
+    }
+
+    std::cout << "\ncomponents sharing an entity\n";
+    {
+        const TypeDesc* sliceType = PropertyRegistry::instance().type("slice");
+        const TypeDesc* isoType = PropertyRegistry::instance().type("isosurface");
+        Entity* e = addEntity(*engine, "Shared");
+        auto* slice = added<Slice>(*e, "slice");
+        auto* iso = added<Isosurface>(*e, "isosurface");
+        slice->setVolume(ramp());
+        iso->setVolume(ramp());
+        iso->setIsovalue(0.25f);
+        engine->update(frame);
+        auto* render = e->findComponent<RenderComponent>();
+        check(render && render->meshInstances().size() == 2, "a slice and an isosurface each draw their own mesh");
+        // An instance neither of them made.
+        render->addMeshInstance(std::make_unique<MeshInstance>(render->meshInstances()[0]->meshShared(),
+            std::make_shared<StandardMaterial>(), e));
+        iso->setIsovalue(0.5f);
+        slice->setPosition(Vector3(0.25f, 0.25f, 0.25f));
+        engine->update(frame);
+        check(render->meshInstances().size() == 3, "drawing again, each replaces only its own");
+
+        const auto visible = [render] {
+            int count = 0;
+            for (const MeshInstance* instance : render->meshInstances()) count += instance->visible() ? 1 : 0;
+            return count;
+        };
+        check(isoType->removeFrom(*e) && e->script() && e->script()->get("slice") == slice && visible() == 2,
+            "removing the isosurface leaves the slice's script and the other meshes");
+        engine->update(frame);
+        check(visible() == 2 && sliceType->resolve(*e) == slice, "and they stay through the next frame");
+        check(isoType->addTo(*e) && visible() == 3, "added again, the isosurface is back");
+
+        Entity* f = addEntity(*engine, "Alone");
+        auto* own = static_cast<RenderComponent*>(f->addComponent<RenderComponent>());
+        auto* only = added<Isosurface>(*f, "isosurface");
+        only->setVolume(ramp());
+        only->setIsovalue(0.25f);
+        engine->update(frame);
+        own->addMeshInstance(std::make_unique<MeshInstance>(own->meshInstances()[0]->meshShared(),
+            std::make_shared<StandardMaterial>(), f));
+        check(isoType->removeFrom(*f) && !f->script() && f->findComponent<RenderComponent>() == own &&
+                  own->meshInstances().size() == 1,
+            "the only script goes with its script component, taking just its own mesh");
     }
 
     engine->destroy();

@@ -118,8 +118,8 @@ namespace vis
         auto* renderComponentRaw = renderComponent.get();
 
         auto meshInstance = std::make_unique<MeshInstance>(
-            bridgeResult.mesh.get(),
-            bridgeResult.material.get(),
+            bridgeResult.mesh,
+            bridgeResult.material,
             entity
         );
         meshInstance->setCastShadows(true);

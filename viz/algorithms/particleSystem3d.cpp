@@ -17,6 +17,16 @@ ParticleSystem3D::ParticleSystem3D(const ParticleSystemParams& params)
     emitAccumulator_ = 0.0f;
 }
 
+void ParticleSystem3D::syncCapacity()
+{
+    if (particles_.size() == params_.maxParticles) return;
+    particles_.resize(params_.maxParticles);   // new slots are dead (flags 0)
+    uint32_t alive = 0;
+    for (const auto& p : particles_) alive += p.flags & 1u;
+    aliveCount_ = alive;
+    stats_.aliveCount = alive;
+}
+
 void ParticleSystem3D::setSurfaceSeed(const SurfaceSeedConfig& config)
 {
     surfaceSeed_ = config;
@@ -25,9 +35,11 @@ void ParticleSystem3D::setSurfaceSeed(const SurfaceSeedConfig& config)
 
 void ParticleSystem3D::seedInitial(uint32_t count)
 {
+    syncCapacity();
     count = std::min(count, params_.maxParticles);
     for (uint32_t i = 0; i < count; ++i) {
         auto& p = particles_[i];
+        if ((p.flags & 1u) == 0) ++aliveCount_;
         Vec3f seed = generateSeedPosition();
         p.position[0] = seed[0];
         p.position[1] = seed[1];
@@ -40,12 +52,13 @@ void ParticleSystem3D::seedInitial(uint32_t count)
         p.lifetime = randomFloat(params_.minLifetime, params_.maxLifetime);
         p.flags = 1u; // alive
     }
-    aliveCount_ = count;
+    stats_.aliveCount = aliveCount_;
     stats_.totalEmitted += count;
 }
 
 void ParticleSystem3D::emit(float dt)
 {
+    syncCapacity();
     emitAccumulator_ += params_.emitRate * dt;
     const auto toEmit = static_cast<uint32_t>(emitAccumulator_);
     emitAccumulator_ -= static_cast<float>(toEmit);
@@ -68,6 +81,8 @@ void ParticleSystem3D::emit(float dt)
             ++emitted;
         }
     }
+    aliveCount_ += emitted;
+    stats_.aliveCount = aliveCount_;
     stats_.totalEmitted += emitted;
 }
 
@@ -77,6 +92,7 @@ void ParticleSystem3D::advect(const std::function<Vec3f(const Vec3f&)>& velocity
     namespace chrono = std::chrono;
     const auto t0 = chrono::steady_clock::now();
 
+    syncCapacity();
     uint32_t alive = 0;
     float sumAge = 0.0f, sumSpeed = 0.0f, maxSpeed = 0.0f;
 
@@ -132,6 +148,7 @@ const std::vector<RenderParticle>& ParticleSystem3D::generateRenderData()
     namespace chrono = std::chrono;
     const auto t0 = chrono::steady_clock::now();
 
+    syncCapacity();
     renderParticles_.clear();
     renderParticles_.reserve(aliveCount_);
 
@@ -182,6 +199,7 @@ const std::vector<RenderParticle>& ParticleSystem3D::generateRenderData()
 
 const std::vector<uint32_t>& ParticleSystem3D::aliveIndices()
 {
+    syncCapacity();
     aliveIndices_.clear();
     for (uint32_t i = 0; i < params_.maxParticles; ++i) {
         if (particles_[i].flags & 1u) {
@@ -370,12 +388,14 @@ void ParticleSystem3D::handleBoundary(GPUParticle& p, Vec3f& newPos, const Domai
             p.position[2] = newPos[2];
             break;
         case BoundaryBehavior::Reflect: {
-            // Simple reflect: flip velocity component that exits
+            // Mirror the overshoot back inside; velocity is resampled by the caller.
             for (int d = 0; d < 3; ++d) {
-                if (newPos[d] < domain.min[d] || newPos[d] > domain.max[d]) {
-                    p.velocity[d] = -p.velocity[d];
-                    newPos[d] = std::clamp(newPos[d], domain.min[d], domain.max[d]);
+                if (newPos[d] < domain.min[d]) {
+                    newPos[d] = 2.0f * domain.min[d] - newPos[d];
+                } else if (newPos[d] > domain.max[d]) {
+                    newPos[d] = 2.0f * domain.max[d] - newPos[d];
                 }
+                newPos[d] = std::clamp(newPos[d], domain.min[d], domain.max[d]);
             }
             p.position[0] = newPos[0];
             p.position[1] = newPos[1];

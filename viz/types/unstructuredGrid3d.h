@@ -167,13 +167,19 @@ namespace vis
         }
 
         /// Parametric (r, s, t) of a point in a hexahedron by Newton iteration; in [-1, 1]^3 when inside.
-        inline void hexParametric(const Vec3f verts[8], const Vec3f& worldPos, float& r, float& s, float& t)
+        /// False if it does not converge (a degenerate cell: singular Jacobian).
+        inline bool hexParametric(const Vec3f verts[8], const Vec3f& worldPos, float& r, float& s, float& t)
         {
             using namespace vecmath;
             r = s = t = 0.0f;
             constexpr int maxIter = 10;
             constexpr float tol = 1.0e-6f;
-            for (int iter = 0; iter < maxIter; ++iter) {
+            float size = 0.0f;
+            for (int i = 1; i < 8; ++i) {
+                size = std::max(size, length(sub(verts[i], verts[0])));
+            }
+            float residualLength = 0.0f;
+            for (int iter = 0; iter <= maxIter; ++iter) {
                 float w[8];
                 hexWeights(r, s, t, w);
                 Vec3f mapped{0.0f, 0.0f, 0.0f};
@@ -181,7 +187,9 @@ namespace vis
                     addWeighted(mapped, w[i], verts[i]);
                 }
                 const Vec3f residual = sub(mapped, worldPos);
-                if (length(residual) < tol) {
+                residualLength = length(residual);
+                // The last pass only measures the residual.
+                if (residualLength < tol || iter == maxIter) {
                     break;
                 }
                 const Vec3f delta = solve3x3(hexJacobian(verts, r, s, t), residual);
@@ -189,6 +197,7 @@ namespace vis
                 s -= delta[1];
                 t -= delta[2];
             }
+            return residualLength <= std::max(tol, 1.0e-4f * size);
         }
 
         /// Wedge or pyramid shape functions and their derivatives. Wedge: (r, s) on the unit triangle, t
@@ -400,7 +409,9 @@ namespace vis
                 }
                 float r, s, t;
                 if (cell.type == CellType::Hexahedron) {
-                    hexParametric(verts, worldPos, r, s, t);
+                    if (!hexParametric(verts, worldPos, r, s, t)) {
+                        return false;
+                    }
                     constexpr float margin = 1.0f + 1.0e-4f;
                     return r >= -margin && r <= margin && s >= -margin && s <= margin && t >= -margin && t <= margin;
                 }
@@ -435,7 +446,7 @@ namespace vis
                         verts[i] = positions[connectivity[cell.offset + i]];
                     }
                     float r, s, t;
-                    hexParametric(verts, worldPos, r, s, t);
+                    (void)hexParametric(verts, worldPos, r, s, t);
                     float w[8];
                     hexWeights(std::clamp(r, -1.0f, 1.0f), std::clamp(s, -1.0f, 1.0f), std::clamp(t, -1.0f, 1.0f), w);
                     for (int i = 0; i < 8; ++i) {

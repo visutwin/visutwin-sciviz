@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <optional>
@@ -15,6 +17,7 @@
 
 #include "dataPaths.h"
 #include "ddsDecompressor.h"
+#include "../io/ioCommon.h"
 
 namespace vis
 {
@@ -76,18 +79,39 @@ namespace vis
             }
         };
 
+        // The largest volume read: 2^31 voxels (8 GiB of float), as viz/io's readers.
+        constexpr size_t kMaxVoxels = size_t{1} << 31;
+
+        /// The whole token as a number; false for anything else (std::stoi would throw).
+        [[nodiscard]] inline bool parseNumber(const std::string& token, int& out)
+        {
+            const char* const end = token.data() + token.size();
+            const auto [stop, ec] = std::from_chars(token.data(), end, out);
+            return ec == std::errc{} && stop == end;
+        }
+
+        [[nodiscard]] inline bool parseNumber(const std::string& token, float& out)
+        {
+            char* stop = nullptr;
+            out = std::strtof(token.c_str(), &stop);
+            return !token.empty() && stop == token.c_str() + token.size() && std::isfinite(out);
+        }
+
         [[nodiscard]] inline std::vector<uint8_t> readEntireFile(const std::string& path)
         {
             std::ifstream file(path, std::ios::binary | std::ios::ate);
             if (!file.is_open()) return {};
 
-            const auto fileSize = static_cast<size_t>(file.tellg());
-            if (fileSize == 0) return {};
+            const std::streamoff end = file.tellg();
+            if (end <= 0) return {};   // -1: not a seekable file
+            const auto fileSize = static_cast<size_t>(end);
 
             file.seekg(0, std::ios::beg);
             std::vector<uint8_t> buffer(fileSize);
-            file.read(reinterpret_cast<char*>(buffer.data()),
-                      static_cast<std::streamsize>(fileSize));
+            if (!file.read(reinterpret_cast<char*>(buffer.data()),
+                           static_cast<std::streamsize>(fileSize))) {
+                return {};
+            }
             return buffer;
         }
 
@@ -150,22 +174,23 @@ namespace vis
             }
 
             std::string tok;
-            if (!cur.readToken(tok)) { result.error = "Missing width";  spdlog::error("[PVM] {}", result.error); return result; }
-            result.header.width = std::stoi(tok);
-            if (!cur.readToken(tok)) { result.error = "Missing height"; spdlog::error("[PVM] {}", result.error); return result; }
-            result.header.height = std::stoi(tok);
-            if (!cur.readToken(tok)) { result.error = "Missing depth";  spdlog::error("[PVM] {}", result.error); return result; }
-            result.header.depth = std::stoi(tok);
+            auto fail = [&](const std::string& why) {
+                result.error = why;
+                spdlog::error("[PVM] {}", result.error);
+                return result;
+            };
+            if (!cur.readToken(tok) || !parseNumber(tok, result.header.width)) return fail("Missing or unreadable width");
+            if (!cur.readToken(tok) || !parseNumber(tok, result.header.height)) return fail("Missing or unreadable height");
+            if (!cur.readToken(tok) || !parseNumber(tok, result.header.depth)) return fail("Missing or unreadable depth");
 
             // PVM2/PVM3: read scale line "{scaleX} {scaleY} {scaleZ}\n" BEFORE components
             if (result.header.headerVersion >= 2) {
-                if (cur.readToken(tok)) result.header.scaleX = std::stof(tok);
-                if (cur.readToken(tok)) result.header.scaleY = std::stof(tok);
-                if (cur.readToken(tok)) result.header.scaleZ = std::stof(tok);
+                for (float* scale : {&result.header.scaleX, &result.header.scaleY, &result.header.scaleZ}) {
+                    if (cur.readToken(tok) && !parseNumber(tok, *scale)) return fail("Unreadable scale: '" + tok + "'");
+                }
             }
 
-            if (!cur.readToken(tok)) { result.error = "Missing components"; spdlog::error("[PVM] {}", result.error); return result; }
-            result.header.components = std::stoi(tok);
+            if (!cur.readToken(tok) || !parseNumber(tok, result.header.components)) return fail("Missing or unreadable components");
 
             const int w    = result.header.width;
             const int h    = result.header.height;
@@ -189,8 +214,14 @@ namespace vis
                 spdlog::warn("[PVM] {} components per voxel — only first scalar channel will be used", comp);
             }
 
-            const size_t voxelCount = static_cast<size_t>(w) * static_cast<size_t>(h) * static_cast<size_t>(d);
-            const size_t dataBytes  = voxelCount * static_cast<size_t>(comp);
+            const auto voxels = io::product(w, h, d, kMaxVoxels);
+            if (!voxels) {
+                result.error = "Too many voxels: " + std::to_string(w) + "x" +
+                               std::to_string(h) + "x" + std::to_string(d);
+                spdlog::error("[PVM] {}", result.error);
+                return result;
+            }
+            const size_t voxelCount = *voxels;
 
             const uint8_t* voxelPtr = cur.current();
             const size_t available = cur.remaining();
@@ -200,6 +231,15 @@ namespace vis
                 spdlog::error("[PVM] {}", result.error);
                 return result;
             }
+
+            // Checked before allocating; the division also keeps voxelCount * comp from overflowing.
+            if (available / static_cast<size_t>(comp) < voxelCount) {
+                result.error = "Voxel data truncated: " + std::to_string(available) + " bytes for " +
+                               std::to_string(voxelCount) + " voxels of " + std::to_string(comp) + " byte(s)";
+                spdlog::error("[PVM] {}", result.error);
+                return result;
+            }
+            const size_t dataBytes = voxelCount * static_cast<size_t>(comp);
 
             if (result.header.headerVersion >= 3 && available > dataBytes) {
                 const uint8_t* metaStart = voxelPtr + dataBytes;
@@ -228,11 +268,6 @@ namespace vis
 
             if (!result.header.description.empty()) {
                 spdlog::info("[PVM] Description: {}", result.header.description);
-            }
-
-            if (available < dataBytes) {
-                spdlog::warn("[PVM] Expected {} voxel bytes but only {} available — padding with zeros",
-                    dataBytes, available);
             }
 
             auto vol = std::make_shared<Volume3D>();

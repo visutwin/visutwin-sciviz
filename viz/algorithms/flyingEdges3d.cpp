@@ -93,6 +93,24 @@ namespace vis
                               result, params, missingCur, missingNext);
         }
 
+        // Edges are emitted before their cells are known to be skipped: drop the orphans.
+        if (volume.hasMissing()) {
+            std::vector<uint32_t> remap(result.vertices.size(), kInvalid);
+            for (const uint32_t i : result.indices) {
+                remap[i] = 0;
+            }
+            uint32_t kept = 0;
+            for (size_t i = 0; i < remap.size(); ++i) {
+                if (remap[i] == kInvalid) continue;
+                result.vertices[kept] = result.vertices[i];
+                remap[i] = kept++;
+            }
+            result.vertices.resize(kept);
+            for (uint32_t& i : result.indices) {
+                i = remap[i];
+            }
+        }
+
         return result;
     }
 

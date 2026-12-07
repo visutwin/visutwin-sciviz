@@ -69,7 +69,8 @@ namespace vis
                 return {0.0f, 0.0f, 0.0f, 0.0f};
             }
 
-            if (time <= samples.front().timestamp) {
+            // Negated so NaN takes the first sample.
+            if (!(time > samples.front().timestamp)) {
                 return samples.front().value;
             }
 
@@ -165,7 +166,7 @@ namespace vis
     public:
         std::span<const PortDesc> inputPorts() const override
         {
-            return {in_, 0};
+            return {};
         }
 
         std::span<const PortDesc> outputPorts() const override
@@ -195,7 +196,6 @@ namespace vis
         const SensorDataSet& data() const { return *_data; }
 
     private:
-        PortDesc in_[0]{};
         PortDesc out_[1]{{"sensors", type_id<SensorDataSet>()}};
         std::shared_ptr<SensorDataSet> _data = std::make_shared<SensorDataSet>();
     };

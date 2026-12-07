@@ -149,8 +149,9 @@ class ParticleSystem3D
 public:
     explicit ParticleSystem3D(const ParticleSystemParams& params = {});
 
-    void setParams(const ParticleSystemParams& p) { params_ = p; }
+    void setParams(const ParticleSystemParams& p) { params_ = p; syncCapacity(); }
     const ParticleSystemParams& params() const { return params_; }
+    /// A changed maxParticles takes effect at the next seed, emit, advect or render call.
     ParticleSystemParams& params() { return params_; }
 
     void setVolumeSeed(const VolumeSeedConfig& config) { volumeSeed_ = config; }
@@ -190,6 +191,9 @@ public:
     void clear();
 
 private:
+    // Resizes particles_ to params_.maxParticles, which callers may change behind our back.
+    void syncCapacity();
+
     Vec3f generateSeedPosition();
 
     Vec3f seedVolume();

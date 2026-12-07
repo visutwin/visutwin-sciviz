@@ -4,6 +4,7 @@
 // Created by Arnis Lektauers on 16.11.2026
 //
 #include "unstructuredGrid.h"
+#include "finite.h"
 
 #include <cmath>
 #include <limits>
@@ -41,12 +42,14 @@ namespace vis
 
     void UnstructuredGrid::setClipPosition(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         _clipPosition = {std::clamp(value.getX(), 0.0f, 1.0f), std::clamp(value.getY(), 0.0f, 1.0f),
             std::clamp(value.getZ(), 0.0f, 1.0f)};
     }
 
     void UnstructuredGrid::setClipNormal(const Vector3& value)
     {
+        if (!detail_components::finite(value)) return;
         const Vec3f n{value.getX(), value.getY(), value.getZ()};
         if (const float length = vecmath::length(n); std::isfinite(length) && length > 1.0e-12f) {
             _clipNormal = n;
@@ -59,9 +62,9 @@ namespace vis
     }
 
     float UnstructuredGrid::opacity() const { return _material->opacity(); }
-    void UnstructuredGrid::setOpacity(const float value) { detail_components::setOpacity(*_material, value); }
+    void UnstructuredGrid::setOpacity(const float value) { if (!std::isfinite(value)) return; detail_components::setOpacity(*_material, value); }
     float UnstructuredGrid::gloss() const { return _material->gloss(); }
-    void UnstructuredGrid::setGloss(const float value) { _material->setGloss(value); }
+    void UnstructuredGrid::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
 
     std::pair<float, float> UnstructuredGrid::window() const
     {
@@ -175,4 +178,6 @@ namespace vis
         _triangleCount = static_cast<int>(mesh.triangleCount());
         detail_components::show(entity(), mesh, _material, _ownsRenderComponent, "unstructuredGrid");
     }
+
+    const Material* UnstructuredGrid::drawnMaterial() const { return _material.get(); }
 }

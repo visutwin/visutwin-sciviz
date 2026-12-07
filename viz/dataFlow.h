@@ -124,7 +124,7 @@ namespace vis
     class FieldDataNode final : public DataflowNode
     {
     public:
-        std::span<const PortDesc> inputPorts() const override { return {in_, 0}; }
+        std::span<const PortDesc> inputPorts() const override { return {}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
 
         AnyData evaluate(uint32_t outIdx, EvalContext&) override
@@ -139,7 +139,6 @@ namespace vis
         }
 
     private:
-        PortDesc in_[0]{};
         PortDesc out_[1]{{"field", type_id<Field>()}};
     };
 

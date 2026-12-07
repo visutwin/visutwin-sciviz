@@ -25,6 +25,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class Mesh;
     class StandardMaterial;
 }
@@ -155,6 +156,8 @@ namespace vis
         [[nodiscard]] uint64_t buildCount() const { return _buildCount; }
 
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         /// Retraces and rebuilds now when something changed; update() calls it every frame.
         void refresh();

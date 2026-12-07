@@ -144,8 +144,8 @@ namespace vis
             auto* rc = renderComp.get();
 
             auto mi = std::make_unique<MeshInstance>(
-                result.terrainBridge.mesh.get(),
-                result.terrainBridge.material.get(),
+                result.terrainBridge.mesh,
+                result.terrainBridge.material,
                 result.terrainEntity);
             mi->setCastShadows(true);
             rc->addMeshInstance(std::move(mi));
@@ -160,8 +160,8 @@ namespace vis
             auto* rc = renderComp.get();
 
             auto mi = std::make_unique<MeshInstance>(
-                result.waterBridge.mesh.get(),
-                result.waterBridge.material.get(),
+                result.waterBridge.mesh,
+                result.waterBridge.material,
                 result.waterEntity);
             mi->setCastShadows(false);
             rc->addMeshInstance(std::move(mi));
@@ -256,8 +256,8 @@ namespace vis
             auto* rc = renderComp.get();
 
             auto mi = std::make_unique<MeshInstance>(
-                newWaterBridge.mesh.get(),
-                newWaterBridge.material.get(),
+                newWaterBridge.mesh,
+                newWaterBridge.material,
                 scene.waterEntity);
             mi->setCastShadows(false);
             rc->addMeshInstance(std::move(mi));
@@ -266,7 +266,7 @@ namespace vis
         }
         scene.rootEntity->addChild(scene.waterEntity);
 
-        scene.ownedWaterResults.push_back(std::move(scene.waterBridge));
+        // The old entity is gone and its instance shared ownership, so the old bridge can go.
         scene.waterBridge = std::move(newWaterBridge);
     }
 }

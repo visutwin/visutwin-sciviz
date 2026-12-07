@@ -49,7 +49,7 @@ namespace vis
                 const Vec2f& vel = velocity.at(px, py);
                 const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1]);
 
-                if (speed < params.minVelocity) {
+                if (!(speed >= params.minVelocity)) {   // also NaN
                     result.at(px, py) = 0.5f;  // stagnation
                     continue;
                 }
@@ -69,13 +69,13 @@ namespace vis
                 for (int i = 0; i < L; ++i) {
                     const Vec2f v = velocity.sample(fx, fy);
                     const float s = std::sqrt(v[0]*v[0] + v[1]*v[1]);
-                    if (s < params.minVelocity) break;
+                    if (!(s >= params.minVelocity) || !std::isfinite(s)) break;
 
                     fx += (v[0] / s) * dt;
                     fy += (v[1] / s) * dt;
 
-                    if (fx < 0.0f || fx >= static_cast<float>(w) ||
-                        fy < 0.0f || fy >= static_cast<float>(h)) break;
+                    if (!(fx >= 0.0f && fx < static_cast<float>(w) &&
+                          fy >= 0.0f && fy < static_cast<float>(h))) break;
 
                     const float n = noiseImg.sampleWrapped(fx + phaseOffset, fy);
                     const float weight = 1.0f;  // box kernel
@@ -89,13 +89,13 @@ namespace vis
                 for (int i = 0; i < L; ++i) {
                     const Vec2f v = velocity.sample(fx, fy);
                     const float s = std::sqrt(v[0]*v[0] + v[1]*v[1]);
-                    if (s < params.minVelocity) break;
+                    if (!(s >= params.minVelocity) || !std::isfinite(s)) break;
 
                     fx -= (v[0] / s) * dt;
                     fy -= (v[1] / s) * dt;
 
-                    if (fx < 0.0f || fx >= static_cast<float>(w) ||
-                        fy < 0.0f || fy >= static_cast<float>(h)) break;
+                    if (!(fx >= 0.0f && fx < static_cast<float>(w) &&
+                          fy >= 0.0f && fy < static_cast<float>(h))) break;
 
                     const float n = noiseImg.sampleWrapped(fx + phaseOffset, fy);
                     const float weight = 1.0f;

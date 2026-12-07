@@ -100,9 +100,12 @@ struct TensorField3D
         const float v = (worldPos[1] - domain.min[1]) / domain.extentY();
         const float w = (worldPos[2] - domain.min[2]) / domain.extentZ();
 
-        const int ix = std::clamp(static_cast<int>(std::round(u * (dims[0] - 1))), 0, dims[0] - 1);
-        const int iy = std::clamp(static_cast<int>(std::round(v * (dims[1] - 1))), 0, dims[1] - 1);
-        const int iz = std::clamp(static_cast<int>(std::round(w * (dims[2] - 1))), 0, dims[2] - 1);
+        // Clamped in float: the cast is UB for NaN or out-of-range values.
+        const auto nearest = [](const float unit, const int n) {
+            const float g = std::round(unit * static_cast<float>(n - 1));
+            return g > 0.0f ? static_cast<int>(std::min(g, static_cast<float>(n - 1))) : 0;
+        };
+        const int ix = nearest(u, dims[0]), iy = nearest(v, dims[1]), iz = nearest(w, dims[2]);
 
         return values[index(ix, iy, iz)];
     }
@@ -112,13 +115,25 @@ struct TensorField3D
     {
         if (!valid()) return {};
 
-        const float u = (worldPos[0] - domain.min[0]) / domain.extentX() * (dims[0] - 1);
-        const float v = (worldPos[1] - domain.min[1]) / domain.extentY() * (dims[1] - 1);
-        const float w = (worldPos[2] - domain.min[2]) / domain.extentZ() * (dims[2] - 1);
+        // Grid coordinate; a 1-sample axis has only 0.
+        const auto grid = [](const float world, const float lo, const float extent, const int n) {
+            return n > 1 ? (world - lo) / extent * static_cast<float>(n - 1) : 0.0f;
+        };
+        const float u = grid(worldPos[0], domain.min[0], domain.extentX(), dims[0]);
+        const float v = grid(worldPos[1], domain.min[1], domain.extentY(), dims[1]);
+        const float w = grid(worldPos[2], domain.min[2], domain.extentZ(), dims[2]);
 
-        const int x0 = std::clamp(static_cast<int>(std::floor(u)), 0, dims[0] - 2);
-        const int y0 = std::clamp(static_cast<int>(std::floor(v)), 0, dims[1] - 2);
-        const int z0 = std::clamp(static_cast<int>(std::floor(w)), 0, dims[2] - 2);
+        // A NaN position or a zero extent has no cell.
+        if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(w)) return {};
+
+        // The lower corner, clamped in float (the cast is UB out of int range); 0 on a 1-sample axis.
+        const auto cell = [](const float g, const int n) {
+            return static_cast<int>(std::clamp(std::floor(g), 0.0f, static_cast<float>(std::max(n - 2, 0))));
+        };
+        const int x0 = cell(u, dims[0]), y0 = cell(v, dims[1]), z0 = cell(w, dims[2]);
+        const int x1 = std::min(x0 + 1, dims[0] - 1);
+        const int y1 = std::min(y0 + 1, dims[1] - 1);
+        const int z1 = std::min(z0 + 1, dims[2] - 1);
 
         const float fx = u - static_cast<float>(x0);
         const float fy = v - static_cast<float>(y0);
@@ -129,14 +144,14 @@ struct TensorField3D
                     a[3]+(b[3]-a[3])*t, a[4]+(b[4]-a[4])*t, a[5]+(b[5]-a[5])*t};
         };
 
-        const auto& c000 = values[index(x0,   y0,   z0  )];
-        const auto& c100 = values[index(x0+1, y0,   z0  )];
-        const auto& c010 = values[index(x0,   y0+1, z0  )];
-        const auto& c110 = values[index(x0+1, y0+1, z0  )];
-        const auto& c001 = values[index(x0,   y0,   z0+1)];
-        const auto& c101 = values[index(x0+1, y0,   z0+1)];
-        const auto& c011 = values[index(x0,   y0+1, z0+1)];
-        const auto& c111 = values[index(x0+1, y0+1, z0+1)];
+        const auto& c000 = values[index(x0, y0, z0)];
+        const auto& c100 = values[index(x1, y0, z0)];
+        const auto& c010 = values[index(x0, y1, z0)];
+        const auto& c110 = values[index(x1, y1, z0)];
+        const auto& c001 = values[index(x0, y0, z1)];
+        const auto& c101 = values[index(x1, y0, z1)];
+        const auto& c011 = values[index(x0, y1, z1)];
+        const auto& c111 = values[index(x1, y1, z1)];
 
         const auto cx00 = lerp6(c000, c100, fx);
         const auto cx10 = lerp6(c010, c110, fx);

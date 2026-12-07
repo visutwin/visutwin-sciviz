@@ -6,7 +6,9 @@
 // Text-level checks of the volume raymarch shader composer (slot placement by priority, uniforms);
 // compilation and rendering are covered by vizCapiGpuTests.c.
 
+#include <clocale>
 #include <iostream>
+#include <locale>
 #include <memory>
 #include <string>
 #include <vector>
@@ -276,6 +278,37 @@ int main()
                   has(g, "sampleOpacity *= VIZ_TEXTURE_GRADIENT_OPACITY("),
             "its piece scales the sample's opacity after it is classified, before it is lit and composited");
         check(gradientValues[0] == 0.125f && gradientValues[1] == 256.0f, "its uniform is 1 / the largest gradient and the table's size");
+    }
+
+    std::cout << "locale and empty channels\n";
+    {
+        // Under a decimal-comma locale the transfer row must still be written with a point.
+        const std::locale before;
+        const std::string cBefore = std::setlocale(LC_ALL, nullptr);
+        bool comma = false;
+        for (const char* name : {"de_DE.UTF-8", "de_DE", "fr_FR.UTF-8", "lv_LV.UTF-8"}) {
+            try {
+                std::locale::global(std::locale(name));
+                comma = std::to_string(0.5).find(',') != std::string::npos;
+            } catch (const std::exception&) {
+            }
+            if (comma) break;
+        }
+        const auto shader = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>(), std::make_shared<VolumeChannelsComponent>(2)});
+        std::locale::global(before);
+        std::setlocale(LC_ALL, cBefore.c_str());
+        if (!comma) {
+            std::cout << "  (no decimal-comma locale here: checked under the default one)\n";
+        }
+        check(has(shader.source, "VIZ_TEXTURE_CHANNELS_TRANSFER(float2(sC, 0.250000))") &&
+                  has(shader.source, "VIZ_TEXTURE_CHANNELS_TRANSFER(float2(sC, 0.750000))") && !has(shader.source, "0,250000"),
+            "numbers in the shader text are written with a decimal point under a decimal-comma locale");
+
+        // A shaded component with no channels declares no vizChannelIso1, so must not read it.
+        const auto empty = std::make_shared<VolumeChannelsComponent>(0, true);
+        const auto none = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>(), empty, std::make_shared<VolumeShadingComponent>()});
+        check(none.error.empty() && empty->uniforms().empty() && !has(none.source, "vizChannelIso1"),
+            "a shaded channels component without channels reads no channel uniform");
     }
     return finish("volume-shader-composer");
 }

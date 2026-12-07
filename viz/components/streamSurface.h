@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -23,6 +24,7 @@
 
 namespace visutwin::canvas
 {
+    class Material;
     class Mesh;
     class StandardMaterial;
 }
@@ -64,10 +66,10 @@ namespace vis
         void setSteps(int value) { _steps = std::clamp(value, 1, 100000); }
         /// One front advance, as a fraction of the field's longest side.
         [[nodiscard]] float stepSize() const { return _stepSize; }
-        void setStepSize(float value) { _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
+        void setStepSize(float value) { if (!std::isfinite(value)) return; _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
         /// Neighbours farther apart than this (a fraction of the longest side) get a point between.
         [[nodiscard]] float maxGap() const { return _maxGap; }
-        void setMaxGap(float value) { _maxGap = std::clamp(value, 1.0e-4f, 1.0f); }
+        void setMaxGap(float value) { if (!std::isfinite(value)) return; _maxGap = std::clamp(value, 1.0e-4f, 1.0f); }
 
         [[nodiscard]] ColorBy colorBy() const { return _colorBy; }
         void setColorBy(ColorBy value) { _colorBy = value; }
@@ -86,6 +88,8 @@ namespace vis
         [[nodiscard]] int triangleCount() const { return _triangleCount; }
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
+        /// The material of the instances this component drew.
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
         void refresh();
         void initialize() override;

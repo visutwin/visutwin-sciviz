@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -13,6 +14,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "../io/ioCommon.h"
 #include "../types/heightfield2d.h"
 
 namespace vis
@@ -56,11 +58,18 @@ namespace vis
 
         int headersParsed = 0;
         std::string line;
+        bool haveFirstRow = false;   // `line` already holds data row 0
 
         while (headersParsed < 6 && std::getline(file, line)) {
             std::istringstream iss(line);
             std::string key;
             iss >> key;
+
+            // NODATA_value is optional: a line starting with a number is the first data row.
+            if (!key.empty() && !std::isalpha(static_cast<unsigned char>(key[0]))) {
+                haveFirstRow = true;
+                break;
+            }
 
             if (detail_dem::keyEquals(key, "ncols")) {
                 iss >> hf->cols;
@@ -102,14 +111,23 @@ namespace vis
             hf->cols, hf->rows, hf->xllcorner, hf->yllcorner, hf->cellsize, hf->nodata);
 
 
-        const size_t totalCells = static_cast<size_t>(hf->cols) * static_cast<size_t>(hf->rows);
+        // Checked before allocating: a cell takes a digit and a separator of the file.
+        std::error_code sizeError;
+        const auto fileSize = std::filesystem::file_size(path, sizeError);
+        const auto cells = io::product(hf->cols, hf->rows, 1, size_t{1} << 31);
+        if (sizeError || !cells || *cells > (fileSize + 1) / 2) {
+            result.error = "The file is too short for " + std::to_string(hf->cols) + "x" + std::to_string(hf->rows) + " cells";
+            spdlog::error("[DemLoader] {}", result.error);
+            return result;
+        }
+        const size_t totalCells = *cells;
         hf->data.resize(totalCells);
 
         // ASC stores rows north to south.
         for (int fileRow = 0; fileRow < hf->rows; ++fileRow) {
             const int dataRow = hf->rows - 1 - fileRow;
 
-            if (!std::getline(file, line)) {
+            if (!(fileRow == 0 && haveFirstRow) && !std::getline(file, line)) {
                 result.error = "Unexpected EOF at row " + std::to_string(fileRow);
                 spdlog::error("[DemLoader] {}", result.error);
                 return result;

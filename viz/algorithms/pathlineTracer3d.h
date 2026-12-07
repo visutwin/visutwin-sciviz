@@ -204,6 +204,8 @@ namespace vis
                 const OdeStepResult3D r = integrator.step(f, pos, t, h, stepParams);
 
                 if (!r.accepted) {
+                    // hNext 0: non-finite samples, no step size can pass.
+                    if (r.hNext == 0.0f) { why = LineEnd::SlowSample; break; }
                     h = r.hNext;
                     continue;
                 }

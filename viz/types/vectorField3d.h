@@ -35,6 +35,10 @@ namespace vis
         /// Call touch() after changing dims, domain or values.
         uint64_t version = 0;
 
+        // Exported even under hidden inline visibility: one counter per process, not per DSO.
+#if defined(__GNUC__)
+        [[gnu::visibility("default")]]
+#endif
         [[nodiscard]] static uint64_t nextVersion()
         {
             static std::atomic<uint64_t> counter{0};
@@ -88,7 +92,7 @@ namespace vis
 
         [[nodiscard]] Vec3f sampleNearest(const Vec3f& worldPos) const
         {
-            if (!valid()) {
+            if (!valid() || isNan(worldPos)) {
                 return {0.0f, 0.0f, 0.0f};
             }
 
@@ -108,7 +112,7 @@ namespace vis
         // Bilinear on each z slab, then linear along z (as Inviwo's interpolation.h).
         [[nodiscard]] Vec3f sampleTrilinear(const Vec3f& worldPos) const
         {
-            if (!valid()) {
+            if (!valid() || isNan(worldPos)) {
                 return {0.0f, 0.0f, 0.0f};
             }
 
@@ -229,6 +233,12 @@ namespace vis
         }
 
     private:
+        // A NaN coordinate survives toUnit's clamp, and casting it to int is UB.
+        [[nodiscard]] static bool isNan(const Vec3f& p)
+        {
+            return std::isnan(p[0]) || std::isnan(p[1]) || std::isnan(p[2]);
+        }
+
         [[nodiscard]] static float toUnit(const float world, const float domainMin, const float extent)
         {
             const float span = std::max(extent, 1.0e-20f);
