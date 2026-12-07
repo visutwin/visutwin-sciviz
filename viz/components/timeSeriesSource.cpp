@@ -120,22 +120,8 @@ namespace vis
             if (auto* s = sibling<StreamSurfaceComponent>(*e)) s->setField(data);
             if (auto* s = sibling<Glyphs>(*e)) s->setField(data);
             if (auto* s = sibling<Probe>(*e)) s->setField(data);
-            // Pathlines trace through all of it: given again only when it has changed.
-            if (auto* lines = sibling<Pathlines>(*e)) {
-                const uint64_t version = _fields->version();
-                if (lines != _pathlinesGiven || _fields.get() != _pathlinesSeries || version != _pathlinesVersion) {
-                    std::vector<std::shared_ptr<const VectorField3D>> fields;
-                    std::vector<float> times;
-                    for (const Fields::Frame& f : _fields->frames()) {
-                        fields.push_back(f.data);
-                        times.push_back(static_cast<float>(f.time));
-                    }
-                    lines->setFields(std::move(fields), std::move(times));
-                    _pathlinesGiven = lines;
-                    _pathlinesSeries = _fields.get();
-                    _pathlinesVersion = version;
-                }
-            }
+            // Pathlines trace through all of it, and follow it as it grows.
+            if (auto* lines = sibling<Pathlines>(*e)) lines->setSeries(_fields);
         }
         if (hasVolumes) {
             const auto data = shown(*_volumes, _mixedVolume);

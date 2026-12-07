@@ -12,6 +12,7 @@
 
 #include "../volume.h"
 #include "../types/vectorField3d.h"
+#include "frameBlend.h"
 #include "timestepCache.h"
 
 namespace vis
@@ -89,7 +90,7 @@ namespace vis
             // Grids that differ cannot be blended: the nearer one.
             if (!sameGrid(*dataA, *dataB)) return alpha < 0.5f ? dataA : dataB;
 
-            return blendLinear(*dataA, *dataB, alpha);
+            return blendFrames(*dataA, *dataB, alpha);
         }
 
         [[nodiscard]] std::shared_ptr<T> interpolateCatmullRom(double t) const
@@ -125,53 +126,6 @@ namespace vis
         {
             return a.valid() && b.valid() &&
                    a.dims[0] == b.dims[0] && a.dims[1] == b.dims[1] && a.dims[2] == b.dims[2];
-        }
-
-        static std::shared_ptr<Volume3D> blendLinear(
-            const Volume3D& a, const Volume3D& b, float alpha)
-        {
-            assert(a.dims[0] == b.dims[0] && a.dims[1] == b.dims[1] && a.dims[2] == b.dims[2]);
-
-            auto result = std::make_shared<Volume3D>();
-            result->dims = a.dims;
-            result->spacing = a.spacing;
-            result->domain = a.domain;
-            result->data.resize(a.data.size());
-
-            const float oneMinusAlpha = 1.0f - alpha;
-            const size_t count = a.data.size();
-
-            for (size_t i = 0; i < count; ++i) {
-                result->data[i] = oneMinusAlpha * a.data[i] + alpha * b.data[i];
-            }
-
-            result->touch();
-            return result;
-        }
-
-        static std::shared_ptr<VectorField3D> blendLinear(
-            const VectorField3D& a, const VectorField3D& b, float alpha)
-        {
-            assert(a.dims[0] == b.dims[0] && a.dims[1] == b.dims[1] && a.dims[2] == b.dims[2]);
-
-            auto result = std::make_shared<VectorField3D>();
-            result->dims = a.dims;
-            result->domain = a.domain;
-            result->resize(a.dims);
-
-            const float oneMinusAlpha = 1.0f - alpha;
-            const size_t count = a.values.size();
-
-            for (size_t i = 0; i < count; ++i) {
-                result->values[i] = {
-                    oneMinusAlpha * a.values[i][0] + alpha * b.values[i][0],
-                    oneMinusAlpha * a.values[i][1] + alpha * b.values[i][1],
-                    oneMinusAlpha * a.values[i][2] + alpha * b.values[i][2]
-                };
-            }
-
-            ++result->version;
-            return result;
         }
 
         static std::shared_ptr<Volume3D> blendCatmullRom(

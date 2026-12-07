@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "tracedLines.h"
+#include "../temporal/timeSeries.h"
 #include "../types/vectorField3d.h"
 
 namespace vis
@@ -26,7 +27,12 @@ namespace vis
 
         Pathlines();
 
-        /// Times strictly increasing, one per snapshot; false (unchanged) when they do not match.
+        /// The series traced through, followed as it grows; null for none. Takes the place of what setFields gave.
+        void setSeries(std::shared_ptr<const TimeSeries<VectorField3D>> series);
+        [[nodiscard]] const std::shared_ptr<const TimeSeries<VectorField3D>>& series() const { return _series; }
+
+        /// Snapshots of its own in place of a series. Times strictly increasing, one per snapshot;
+        /// false (unchanged) when they do not match.
         bool setFields(std::vector<std::shared_ptr<const VectorField3D>> fields, std::vector<float> times);
         [[nodiscard]] const std::vector<std::shared_ptr<const VectorField3D>>& fields() const { return _fields; }
         [[nodiscard]] const std::vector<float>& times() const { return _times; }
@@ -48,6 +54,9 @@ namespace vis
 
         [[nodiscard]] const VectorField3D* fieldTraced() const override { return _fields.empty() ? nullptr : _fields.front().get(); }
 
+        void initialize() override;
+        void update(float dt) override;
+
     protected:
         [[nodiscard]] const Domain3D* fieldDomain() const override;
         [[nodiscard]] bool fieldChanged() override;
@@ -61,6 +70,11 @@ namespace vis
     private:
         [[nodiscard]] Vec3f sample(const Vec3f& p, float t) const;
 
+        /// Takes the series' frames when it has changed.
+        void followSeries();
+
+        std::shared_ptr<const TimeSeries<VectorField3D>> _series;
+        uint64_t _seriesVersion = 0;
         std::vector<std::shared_ptr<const VectorField3D>> _fields;
         std::vector<float> _times;
         float _startTime = 0.0f;

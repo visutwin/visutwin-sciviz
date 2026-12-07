@@ -793,6 +793,14 @@ int main()
             fields->push(2.0, flow(3.0f));
             engine->update(frame);
             check(lines->fields().size() == 3 && near(lines->timeMax(), 2.0f, 1e-6f), "and through a frame appended to it");
+            check(lines->series() == fields, "they hold the series itself");
+            check(lines->setFields({slow, fast}, {0.0f, 5.0f}) && !lines->series() && lines->fields().size() == 2 &&
+                      near(lines->timeMax(), 5.0f, 1e-6f),
+                "snapshots given directly take the series' place");
+            engine->update(frame);
+            check(lines->series() == fields && lines->fields().size() == 3, "until the timeSeries hands it over again");
+            lines->setSeries(nullptr);
+            check(lines->fields().empty() && near(lines->timeMax(), 0.0f, 1e-6f), "no series: nothing to trace");
         }
         const TypeDesc* type = PropertyRegistry::instance().type("timeSeries");
         check(type && type->removeFrom(*e) && type->resolve(*e) == nullptr && slice->volume() != nullptr,

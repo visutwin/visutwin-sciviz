@@ -113,10 +113,5 @@ namespace vis
         Mixed<Volume3D> _mixedVolume;
         Mixed<VectorField3D> _mixedField;
         Mixed<DataSet> _mixedSet;
-
-        // The pathlines last given the series, and at which version.
-        const void* _pathlinesGiven = nullptr;
-        const Fields* _pathlinesSeries = nullptr;
-        uint64_t _pathlinesVersion = 0;
     };
 }

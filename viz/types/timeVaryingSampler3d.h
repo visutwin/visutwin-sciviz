@@ -1,6 +1,6 @@
 //
-// Time-varying 3D samplers v(x, t) for pathline tracing, from an analytic field, snapshot pairs,
-// snapshot vectors or a TimestepCache. Interpolation is pointwise (trilinear in space, linear in
+// Time-varying 3D samplers v(x, t) for pathline tracing, from an analytic field, the frames of a
+// TimeSeries (snapshot pairs and lists are frames too) or a TimestepCache. Interpolation is pointwise (trilinear in space, linear in
 // time); full grids are never blended. One RK4 step can touch up to three timesteps.
 //
 
@@ -42,36 +42,45 @@ namespace vis
         };
     }
 
-    /// Two snapshots at t0 and t1, linear in time.
+    /// Over the frames of a TimeSeries (taken once: frames appended later are not seen), at their
+    /// own times: linear between two frames, held before the first and after the last. Zero with
+    /// no frames, or where the frame in force has no data.
+    [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(std::vector<TimeSeries<VectorField3D>::Frame> frames,
+        const bool normalize = false)
+    {
+        return [frames = std::move(frames), normalize](const Vec3f& pos, const float time) -> Vec3f {
+            if (frames.empty()) {
+                return {0.0f, 0.0f, 0.0f};
+            }
+            const auto b = TimeSeries<VectorField3D>::bracket(frames, static_cast<double>(time));
+            if (!frames[b.lower].data) {
+                return {0.0f, 0.0f, 0.0f};
+            }
+            Vec3f v = frames[b.lower].data->sampleTrilinear(pos);
+            if (b.upper != b.lower && frames[b.upper].data) {
+                const Vec3f upper = frames[b.upper].data->sampleTrilinear(pos);
+                v = {v[0] + (upper[0] - v[0]) * b.alpha, v[1] + (upper[1] - v[1]) * b.alpha, v[2] + (upper[2] - v[2]) * b.alpha};
+            }
+            if (normalize) {
+                const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (l > 0.0f) {
+                    v = {v[0] / l, v[1] / l, v[2] / l};
+                }
+            }
+            return v;
+        };
+    }
+
+    /// Two snapshots at tA and tB (tA before tB), linear between, held beyond.
     [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(
         std::shared_ptr<const VectorField3D> fieldA, float tA,
         std::shared_ptr<const VectorField3D> fieldB, float tB,
         bool normalize = false)
     {
         assert(fieldA && fieldB);
-        assert(std::abs(tB - tA) > 1.0e-12f);
-
-        return [fieldA, fieldB, tA, tB, normalize](const Vec3f& pos, float time) -> Vec3f {
-            const float alpha = std::clamp(
-                (time - tA) / (tB - tA), 0.0f, 1.0f);
-
-            const Vec3f vA = fieldA->sampleTrilinear(pos);
-            const Vec3f vB = fieldB->sampleTrilinear(pos);
-
-            Vec3f v = {
-                vA[0] + (vB[0] - vA[0]) * alpha,
-                vA[1] + (vB[1] - vA[1]) * alpha,
-                vA[2] + (vB[2] - vA[2]) * alpha
-            };
-
-            if (normalize) {
-                const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-                if (l > 0.0f) {
-                    v[0] /= l;  v[1] /= l;  v[2] /= l;
-                }
-            }
-            return v;
-        };
+        assert(tB > tA);
+        return makeTimeVaryingSampler(std::vector<TimeSeries<VectorField3D>::Frame>{{static_cast<double>(tA), std::move(fieldA)},
+            {static_cast<double>(tB), std::move(fieldB)}}, normalize);
     }
 
     /// Backed by a TimestepCache; a sample is zero when neither bracketing timestep is loaded.
@@ -134,48 +143,12 @@ namespace vis
     {
         assert(!snapshots.empty());
         assert(timestepDuration > 0.0f);
-
-        return [snapshots, timestepDuration, normalize](
-                   const Vec3f& pos, float time) -> Vec3f {
-
-            const float tUnits = time / timestepDuration;
-            const float maxT   = static_cast<float>(snapshots.size() - 1);
-            const float clamped = std::isnan(tUnits) ? 0.0f : std::clamp(tUnits, 0.0f, maxT);
-
-            const int i0 = std::clamp(static_cast<int>(std::floor(clamped)), 0,
-                                      static_cast<int>(snapshots.size()) - 1);
-            const int i1 = std::min(i0 + 1, static_cast<int>(snapshots.size()) - 1);
-            const float alpha = clamped - static_cast<float>(i0);
-
-            if (!snapshots[i0]) {
-                return {0.0f, 0.0f, 0.0f};
-            }
-
-            const Vec3f v0 = snapshots[i0]->sampleTrilinear(pos);
-
-            if (i0 == i1 || alpha < 1.0e-6f || !snapshots[i1]) {
-                Vec3f v = v0;
-                if (normalize) {
-                    const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-                    if (l > 0.0f) { v[0] /= l;  v[1] /= l;  v[2] /= l; }
-                }
-                return v;
-            }
-
-            const Vec3f v1 = snapshots[i1]->sampleTrilinear(pos);
-
-            Vec3f v = {
-                v0[0] + (v1[0] - v0[0]) * alpha,
-                v0[1] + (v1[1] - v0[1]) * alpha,
-                v0[2] + (v1[2] - v0[2]) * alpha
-            };
-
-            if (normalize) {
-                const float l = std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-                if (l > 0.0f) { v[0] /= l;  v[1] /= l;  v[2] /= l; }
-            }
-            return v;
-        };
+        std::vector<TimeSeries<VectorField3D>::Frame> frames;
+        frames.reserve(snapshots.size());
+        for (size_t i = 0; i < snapshots.size(); ++i) {
+            frames.push_back({static_cast<double>(i) * static_cast<double>(timestepDuration), snapshots[i]});
+        }
+        return makeTimeVaryingSampler(std::move(frames), normalize);
     }
 
     // Scalar samplers: same scheme; missing samples are skipped as in Volume3D::sampleTrilinear.
@@ -188,21 +161,6 @@ namespace vis
     {
         assert(volume);
         return [volume](const Vec3f& pos, float) { return volume->sampleTrilinear(pos); };
-    }
-
-    /// Two snapshots at tA and tB, linear between, held beyond.
-    [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(
-        std::shared_ptr<const Volume3D> volumeA, const float tA,
-        std::shared_ptr<const Volume3D> volumeB, const float tB)
-    {
-        assert(volumeA && volumeB);
-        assert(std::abs(tB - tA) > 1.0e-12f);
-        return [volumeA, volumeB, tA, tB](const Vec3f& pos, const float time) {
-            const float alpha = std::clamp((time - tA) / (tB - tA), 0.0f, 1.0f);
-            const float a = volumeA->sampleTrilinear(pos);
-            const float b = volumeB->sampleTrilinear(pos);
-            return a + (b - a) * alpha;
-        };
     }
 
     /// Backed by a TimestepCache<Volume3D> (timestep i at i * timestepDuration). An unloaded timestep
@@ -233,26 +191,7 @@ namespace vis
         };
     }
 
-    // Over the frames of a TimeSeries (taken once: frames appended later are not seen), at their
-    // own times: linear between two frames, held before the first and after the last.
-
-    /// Zero with no frames.
-    [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(std::vector<TimeSeries<VectorField3D>::Frame> frames)
-    {
-        return [frames = std::move(frames)](const Vec3f& pos, const float time) -> Vec3f {
-            if (frames.empty()) {
-                return {0.0f, 0.0f, 0.0f};
-            }
-            const auto b = TimeSeries<VectorField3D>::bracket(frames, static_cast<double>(time));
-            const Vec3f lower = frames[b.lower].data->sampleTrilinear(pos);
-            if (b.upper == b.lower) {
-                return lower;
-            }
-            const Vec3f upper = frames[b.upper].data->sampleTrilinear(pos);
-            return {lower[0] + (upper[0] - lower[0]) * b.alpha, lower[1] + (upper[1] - lower[1]) * b.alpha,
-                lower[2] + (upper[2] - lower[2]) * b.alpha};
-        };
-    }
+    // Over the frames of a TimeSeries, as the vector sampler above.
 
     /// Zero with no frames.
     [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(std::vector<TimeSeries<Volume3D>::Frame> frames)
@@ -268,5 +207,16 @@ namespace vis
             }
             return lower + (frames[b.upper].data->sampleTrilinear(pos) - lower) * b.alpha;
         };
+    }
+
+    /// Two snapshots at tA and tB (tA before tB), linear between, held beyond.
+    [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(
+        std::shared_ptr<const Volume3D> volumeA, const float tA,
+        std::shared_ptr<const Volume3D> volumeB, const float tB)
+    {
+        assert(volumeA && volumeB);
+        assert(tB > tA);
+        return makeTimeVaryingScalarSampler(std::vector<TimeSeries<Volume3D>::Frame>{{static_cast<double>(tA), std::move(volumeA)},
+            {static_cast<double>(tB), std::move(volumeB)}});
     }
 } // namespace vis

@@ -34,9 +34,56 @@ namespace vis
                 return false;
             }
         }
+        _series.reset();
         _fields = std::move(fields);
         _times = std::move(times);
         return true;
+    }
+
+    void Pathlines::setSeries(std::shared_ptr<const TimeSeries<VectorField3D>> series)
+    {
+        if (series == _series) {
+            return;
+        }
+        _series = std::move(series);
+        _seriesVersion = 0;
+        if (!_series) {
+            _fields.clear();
+            _times.clear();
+        }
+        followSeries();
+    }
+
+    void Pathlines::followSeries()
+    {
+        if (!_series) {
+            return;
+        }
+        const uint64_t version = _series->version();
+        if (version == _seriesVersion) {
+            return;
+        }
+        _seriesVersion = version;
+        _fields.clear();
+        _times.clear();
+        for (const auto& frame : _series->frames()) {
+            if (frame.data) {
+                _fields.push_back(frame.data);
+                _times.push_back(static_cast<float>(frame.time));
+            }
+        }
+    }
+
+    void Pathlines::initialize()
+    {
+        followSeries();
+        TracedLines::initialize();
+    }
+
+    void Pathlines::update(const float dt)
+    {
+        followSeries();
+        TracedLines::update(dt);
     }
 
     void Pathlines::setStepSize(const float value) { if (!std::isfinite(value)) return; _stepSize = std::clamp(value, 1.0e-5f, 1.0f); }
