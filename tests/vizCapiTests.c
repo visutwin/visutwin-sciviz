@@ -1065,6 +1065,38 @@ int main(void)
                 vtv_entity_set_tensor_field(engine, arrows, 987654) == VT_ERROR_NOT_FOUND,
                 "an entity with neither hyperstreamlines nor glyphs, and an unknown field, are refused");
 
+            /* A probe along x through the ramp (0 to 1 across the box), then of the swirl. */
+            {
+                vt_entity reader = 0;
+                float distances[8], read[8];
+                size_t n = 0;
+                check(vt_type_find("probe", &type) == VT_OK && vt_entity_create(engine, 0, "Probe", &reader) == VT_OK &&
+                    vt_component_add(engine, reader, "probe") == VT_OK && vtv_entity_set_volume(engine, reader, field) == VT_OK &&
+                    vt_set_vec3(engine, reader, property("probe.position"), (vt_vec3){0.25f, 0.5f, 0.5f}) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, reader, "probe.value") - 0.25f) < 1e-5f,
+                    "a probe of a volume reads the value at its point");
+                check(vtv_probe_profile(engine, reader, distances, read, 8, &n) == VT_OK && n == 1 && fabsf(read[0] - 0.25f) < 1e-5f,
+                    "its profile is that one sample");
+                check(vt_set_text(engine, reader, property("probe.shape"), "line") == VT_OK &&
+                    vt_set_vec3(engine, reader, property("probe.position"), (vt_vec3){0, 0.5f, 0.5f}) == VT_OK &&
+                    vt_set_vec3(engine, reader, property("probe.end"), (vt_vec3){1, 0.5f, 0.5f}) == VT_OK &&
+                    vt_set_int(engine, reader, property("probe.samples"), 5) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vtv_probe_profile(engine, reader, distances, read, 8, &n) == VT_OK && n == 5 && fabsf(distances[4] - 2.0f) < 1e-5f &&
+                    fabsf(read[2] - 0.5f) < 1e-5f && fabsf(floatProperty(engine, reader, "probe.valueMax") - 1.0f) < 1e-5f &&
+                    fabsf(floatProperty(engine, reader, "probe.mean") - 0.5f) < 1e-5f,
+                    "a line across x: five samples, the ramp along it");
+                n = 0;
+                check(vtv_probe_profile(engine, reader, NULL, read, 2, &n) == VT_OK && n == 5 &&
+                    vtv_probe_profile(engine, reader, NULL, NULL, 0, &n) == VT_OK && n == 5 &&
+                    vtv_probe_profile(engine, reader, distances, read, 8, NULL) == VT_ERROR_INVALID_ARGUMENT &&
+                    vtv_probe_profile(engine, plane, distances, read, 8, &n) == VT_ERROR_NO_TARGET,
+                    "a short or absent buffer still gets the count; no count, or no probe, is refused");
+                check(vtv_entity_set_vector_field(engine, reader, swirl) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vtv_probe_profile(engine, reader, distances, read, 8, &n) == VT_OK && n == 5 && read[0] >= 0.0f &&
+                    floatProperty(engine, reader, "probe.valueMax") >= floatProperty(engine, reader, "probe.valueMin"),
+                    "given a vector field instead, it reads its speeds");
+            }
+
             memset(&gdesc, 0, sizeof(gdesc));
             gdesc.size = sizeof(gdesc);
             gdesc.point_count = 12;

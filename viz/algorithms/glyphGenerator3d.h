@@ -114,6 +114,9 @@ GlyphMesh generateArrowGlyphs(
 /// The unit arrow along +Y that generateArrowInstances places (shape from `params`, not its scale).
 GlyphTemplate arrowGlyphTemplate(const ArrowGlyphParams& params = {});
 
+/// A unit sphere about the origin (subdivisions: 0 = 20 triangles, 1 = 80, 2 = 320).
+GlyphTemplate sphereGlyphTemplate(int subdivisions = 2);
+
 /// The arrows of generateArrowGlyphs as instances of arrowGlyphTemplate, in the same order.
 std::vector<GlyphInstance> generateArrowInstances(
     const VectorField3D& field,

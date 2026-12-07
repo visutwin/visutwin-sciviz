@@ -39,6 +39,7 @@
 #include "viz/bridge/volumeTexture3d.h"
 #include "viz/components/glyphs.h"
 #include "viz/components/isosurface.h"
+#include "viz/components/probe.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
 #include "viz/components/vizTypes.h"
@@ -492,6 +493,94 @@ int main()
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && grid->cellCount() == 0, "no field, nothing drawn");
         check(type->removeFrom(*e), "the table's removeFrom removes it");
+    }
+
+    std::cout << "\nprobe\n";
+    {
+        Entity* e = addEntity(*engine, "Probe");
+        auto* probe = added<Probe>(*e, "probe");
+        if (!check(probe != nullptr, "the property table gives an entity a probe")) {
+            engine->destroy();
+            return finish("field-components");
+        }
+        engine->update(frame);
+        check(probe->computeCount() == 0 && drawnMesh(*e) == nullptr && !read<bool>(*e, "probe.valid"), "with no data it reads nothing");
+        // The ramp is x over [-1, 1] x [-2, 2] x [-1, 1].
+        auto data = ramp();
+        probe->setVolume(data);
+        check(write(*e, "probe.position", Vector3(0.75f, 0.5f, 0.5f)), "the point is set by name");
+        engine->update(frame);
+        check(read<bool>(*e, "probe.valid") && near(read<float>(*e, "probe.value"), 0.5f, 1e-5f) &&
+                  near(read<Vector3>(*e, "probe.worldPosition").getX(), 0.5f, 1e-6f) && probe->profile().samples.size() == 1,
+            "a point three quarters across x reads 0.5 there");
+        {
+            auto* render = e->findComponent<RenderComponent>();
+            const BoundingBox b = render && render->meshInstances().size() == 1 ? render->meshInstances()[0]->aabb() : BoundingBox{};
+            // The ball's radius is 0.015 of the longest side, 4.
+            check(drawnMesh(*e) && probe->ownsRenderComponent() && near(b.center().getX(), 0.5f, 1e-3f) && near(b.halfExtents().getX(), 0.06f, 2e-3f),
+                "marked by a ball there");
+        }
+        const uint64_t computes = probe->computeCount();
+        engine->update(frame);
+        check(probe->computeCount() == computes, "a frame with nothing changed reads nothing again");
+        data->at(0, 0, 0) = -1.0f;
+        data->touch();
+        engine->update(frame);
+        check(probe->computeCount() == computes + 1, "the volume edited: read again");
+
+        {
+            PropertyValue line;
+            const TypeDesc* type = PropertyRegistry::instance().type("probe");
+            check(type && parsePropertyValue(*type->property("shape"), "line", line) && write(*e, "probe.shape", line),
+                "a line is asked for by its option's name");
+        }
+        write(*e, "probe.position", Vector3(0.0f, 0.5f, 0.5f));
+        write(*e, "probe.end", Vector3(1.0f, 0.5f, 0.5f));
+        write(*e, "probe.samples", 5);
+        engine->update(frame);
+        check(probe->shape() == Probe::Shape::Line && probe->profile().samples.size() == 5 && read<int>(*e, "probe.validCount") == 5 &&
+                  near(read<float>(*e, "probe.valueMin"), -1.0f, 1e-5f) && near(read<float>(*e, "probe.valueMax"), 1.0f, 1e-5f) &&
+                  near(read<float>(*e, "probe.mean"), 0.0f, 1e-5f) && near(read<float>(*e, "probe.length"), 2.0f, 1e-5f),
+            "a line across x: five samples from -1 to 1, mean 0, 2 long");
+        {
+            auto* render = e->findComponent<RenderComponent>();
+            const BoundingBox b = render && render->meshInstances().size() == 1 ? render->meshInstances()[0]->aabb() : BoundingBox{};
+            check(near(b.center().getX(), 0.0f, 1e-3f) && near(b.halfExtents().getX(), 1.06f, 2e-3f), "marked from end to end");
+        }
+        write(*e, "probe.showMarker", false);
+        engine->update(frame);
+        check(drawnMesh(*e) == nullptr && probe->profile().samples.size() == 5, "the marker hidden, it still reads");
+        write(*e, "probe.showMarker", true);
+        write(*e, "probe.color", Color(1.0f, 0.0f, 0.0f, 0.5f));
+        engine->update(frame);
+        check(drawnMesh(*e) && static_cast<const StandardMaterial*>(probe->drawnMaterial())->alphaMode() == AlphaMode::BLEND,
+            "a colour with alpha blends");
+
+        // (x + 2, 0, 0) in a vector field takes the volume's place.
+        auto field = std::make_shared<VectorField3D>();
+        field->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        field->resize({3, 3, 3});
+        for (int z = 0; z < 3; ++z)
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 3; ++x) field->at(x, y, z) = {static_cast<float>(x) + 1.0f, 0.0f, 0.0f};
+        field->touch();
+        probe->setField(field);
+        write(*e, "probe.position", Vector3(1.0f, 0.5f, 0.5f));
+        engine->update(frame);
+        check(!probe->volume() && near(read<float>(*e, "probe.value"), 3.0f, 1e-5f) && near(read<Vector3>(*e, "probe.vector").getX(), 3.0f, 1e-5f),
+            "a vector field: the vector at the point, its length the value");
+        const Vector3 before = probe->position();
+        probe->setPosition(Vector3(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f));
+        probe->setSize(std::numeric_limits<float>::infinity());
+        probe->setPosition(Vector3(7.0f, -3.0f, 0.5f));
+        check(probe->position().getX() == 1.0f && probe->position().getY() == 0.0f && before.getX() == 1.0f && std::isfinite(probe->size()),
+            "a position that is not a number is ignored; one outside the box is brought to it");
+        probe->setField(nullptr);
+        engine->update(frame);
+        check(drawnMesh(*e) == nullptr && !probe->valid() && probe->profile().samples.empty(), "no data, nothing read or drawn");
+        const TypeDesc* type = PropertyRegistry::instance().type("probe");
+        check(type && type->removeFrom(*e) && e->script() == nullptr && e->findComponent<RenderComponent>() == nullptr,
+            "the table's removeFrom removes it and what it added");
     }
 
     std::cout << "\nsensors as instances\n";

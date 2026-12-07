@@ -31,6 +31,7 @@
 #include "../components/colorLegend.h"
 #include "../components/glyphs.h"
 #include "../components/isosurface.h"
+#include "../components/probe.h"
 #include "../components/slice.h"
 #include "../components/unstructuredGrid.h"
 #include "../components/volumeAxes.h"
@@ -199,6 +200,17 @@ int main(const int argc, char** argv)
     shell->setOpacity(0.25f);
     shell->setColor(Color(0.8f, 0.85f, 0.9f, 1.0f));
 
+    // A line through both blobs, read along its length.
+    Entity* probeEntity = nullptr;
+    auto* probe = vis::example::addScriptEntity<vis::Probe>(app->engine(), "Probe", &probeEntity);
+    if (probe) {
+        probe->setVolume(volume);
+        probe->setShape(vis::Probe::Shape::Line);
+        probe->setPosition(Vector3(0.1f, 0.7f, 0.35f));
+        probe->setEnd(Vector3(0.9f, 0.45f, 0.55f));
+        probe->setColor(Color(1.0f, 0.3f, 0.2f, 1.0f));
+    }
+
     const auto vectors = makeVectors();
     const auto tensors = makeTensors();
     glyphs->setField(vectors);
@@ -231,6 +243,7 @@ int main(const int argc, char** argv)
     const auto showScene = [&] {
         sliceEntity->setEnabled(scene == 0);
         shellEntity->setEnabled(scene == 0);
+        if (probeEntity) probeEntity->setEnabled(scene == 0);
         glyphEntity->setEnabled(scene == 1);
         gridEntity->setEnabled(scene == 2);
         Entity* source = scene == 0 ? sliceEntity : scene == 1 ? glyphEntity : gridEntity;
@@ -352,6 +365,10 @@ int main(const int argc, char** argv)
         },
         [&](float) {});
 
+    if (probe) {
+        spdlog::info("Along the probe: {:.3f} to {:.3f}, mean {:.3f}, over {:.2f}", probe->valueMin(), probe->valueMax(), probe->mean(),
+            probe->length());
+    }
     spdlog::info("{} cells in the grid; {} glyphs; {} triangles in the slice", grid->cellCount(), glyphs->glyphCount(),
         slice->triangleCount());
     spdlog::info("*** VisuTwin Fields Example Finished ***");

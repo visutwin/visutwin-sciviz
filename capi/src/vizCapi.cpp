@@ -35,6 +35,7 @@
 #include "viz/components/isosurface.h"
 #include "viz/components/pathlines.h"
 #include "viz/components/glyphs.h"
+#include "viz/components/probe.h"
 #include "viz/components/hyperstreamlines.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -473,8 +474,9 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
         auto* isosurface = scripts ? dynamic_cast<vis::Isosurface*>(scripts->get(vis::Isosurface::scriptName())) : nullptr;
         auto* render = scripts ? dynamic_cast<vis::VolumeRender*>(scripts->get(vis::VolumeRender::scriptName())) : nullptr;
         auto* slice = viz<vis::Slice>(*e);
-        if (!isosurface && !render && !slice) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface, volumeRender or slice");
+        auto* probe = viz<vis::Probe>(*e);
+        if (!isosurface && !render && !slice && !probe) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface, volumeRender, slice or probe");
         }
         std::shared_ptr<vis::Volume3D> source;
         if (volume != 0) {
@@ -488,6 +490,7 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
         if (isosurface) isosurface->setVolume(source);
         if (render) render->setVolume(source);
         if (slice) slice->setVolume(source);
+        if (probe) probe->setVolume(source);
         return VT_OK;
     });
 }
@@ -724,8 +727,9 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         auto* lines = viz<vis::Streamlines>(*e);
         auto* surface = viz<vis::StreamSurfaceComponent>(*e);
         auto* glyphs = viz<vis::Glyphs>(*e);
-        if (!lines && !surface && !glyphs) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface or glyphs" +
+        auto* probe = viz<vis::Probe>(*e);
+        if (!lines && !surface && !glyphs && !probe) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface, glyphs or probe" +
                 (viz<vis::Pathlines>(*e) ? " (pathlines take a series: vtv_pathlines_set_fields)" : ""));
         }
         std::shared_ptr<vis::VectorField3D> source;
@@ -735,6 +739,33 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         if (lines) lines->setField(source);
         if (surface) surface->setField(source);
         if (glyphs) glyphs->setField(source);
+        if (probe) probe->setField(source);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_probe_profile(vt_engine* engine, const vt_entity entity, float* distances, float* values, const size_t capacity,
+    size_t* count)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* probe = viz<vis::Probe>(*e);
+        if (!probe) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no probe");
+        }
+        if (!count) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_probe_profile: count is null");
+        }
+        const auto& samples = probe->profile().samples;
+        *count = samples.size();
+        const size_t n = std::min(capacity, samples.size());
+        for (size_t i = 0; i < n; ++i) {
+            if (distances) distances[i] = samples[i].distance;
+            if (values) values[i] = samples[i].valid ? samples[i].value : std::numeric_limits<float>::quiet_NaN();
+        }
         return VT_OK;
     });
 }

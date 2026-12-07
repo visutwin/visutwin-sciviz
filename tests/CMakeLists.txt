@@ -53,6 +53,7 @@ visutwin_viz_add_unit_test(visutwin-viz-volume-shader-composer-tests volume-shad
     volumeShaderComposerTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-occupancy-tests volume-occupancy volumeOccupancyTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-slice-shader-tests slice-shader sliceShaderTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-probe-tests probe probeTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-volume-opacity-tests volume-opacity volumeOpacityTests.cpp)
 
 # The symmetric 3x3 eigensolver against Eigen, as an oracle. Eigen is a test-only dependency,

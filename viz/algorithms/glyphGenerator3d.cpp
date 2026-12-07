@@ -330,6 +330,13 @@ GlyphTemplate arrowGlyphTemplate(const ArrowGlyphParams& params)
     return result;
 }
 
+GlyphTemplate sphereGlyphTemplate(const int subdivisions)
+{
+    GlyphTemplate result;
+    detail::generateIcosphereTemplate(result.positions, result.normals, result.indices, std::clamp(subdivisions, 0, 5));
+    return result;
+}
+
 std::vector<GlyphInstance> generateArrowInstances(
     const VectorField3D& field,
     const ArrowGlyphParams& params,

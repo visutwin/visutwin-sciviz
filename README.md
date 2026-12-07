@@ -34,7 +34,7 @@ brings the ones above it.
 |---|---|---|---|
 | `visutwin::viz-insitu` | header-only | standard library, POSIX, nlohmann-json | The in-situ coupling API: publish volumes, fields, sensors and meshes per timestep; shared-memory and TCP transports; a JSON-RPC control channel |
 | `visutwin::viz-core` | static | standard library | CPU algorithms and file formats: marching cubes, flying edges, contours, cutting planes, integral lines, FTLE, LIC, hyperstreamlines, mesh and cell filters, VTK legacy and XML readers and writers |
-| `visutwin::viz` | static | visutwin-engine | The components (`VolumeRender`, `Isosurface`, `Streamlines`, `Pathlines`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Slice`, `UnstructuredGrid`, `ColoredMesh`, `ColorLegend`, `VolumeAxes`) and the bridges from data to engine meshes and textures |
+| `visutwin::viz` | static | visutwin-engine | The components (`VolumeRender`, `Isosurface`, `Streamlines`, `Pathlines`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Slice`, `Probe`, `UnstructuredGrid`, `ColoredMesh`, `ColorLegend`, `VolumeAxes`) and the bridges from data to engine meshes and textures |
 | `visutwin::viz-c` | shared | a shared visutwin-engine | The C API (`<visutwin/viz.h>`, `vtv_*`): the same components and data from C, Julia or Python |
 
 The first two need no engine and no GPU stack: a simulation on a cluster can
@@ -197,7 +197,7 @@ Built with `VISUTWIN_VIZ_BUILD_EXAMPLES=ON` (the presets turn it on), into
 |---|---|---|
 | `visutwin-lorenz` | Stream tubes with selection, a legend, and why each line ended | procedural |
 | `visutwin-tornado` | Velocity-mapped stream tubes through a tornado | procedural |
-| `visutwin-fields` | A slice, glyphs and an unstructured grid, one scene each | procedural |
+| `visutwin-fields` | A slice with a line probe, glyphs and an unstructured grid, one scene each | procedural |
 | `visutwin-lic` | 3D line integral convolution as the detail of a volume | procedural |
 | `visutwin-hyperstreamlines` | A stress tensor field as hyperstreamlines | procedural |
 | `visutwin-navier-stokes` | Trajectories around the core of a Navier-Stokes blowup candidate | procedural |

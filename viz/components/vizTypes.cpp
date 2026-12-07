@@ -24,6 +24,7 @@
 #include "isosurface.h"
 #include "pathlines.h"
 #include "glyphs.h"
+#include "probe.h"
 #include "hyperstreamlines.h"
 #include "slice.h"
 #include "streamSurface.h"
@@ -612,6 +613,52 @@ namespace vis
                     .describe("Where they end: its fastest speed, or its largest eigenvalue.");
         }
 
+        void registerProbe(PropertyRegistry& registry)
+        {
+            using S = Probe;
+            auto type = registry.registerType<S>("probe",
+                "A probe of a scalar volume or a vector field: the value at a point, or along a line with the "
+                "least, largest and mean of it (a vector field is read by its vectors' length). A ball marks "
+                "the point, a rod the line. The data is set from C++ (Probe::setVolume, setField) or through "
+                "the C API; the one given last is read. Drawn by the entity's render component; a script on "
+                "its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("shape", &S::shape, &S::setShape)
+                    .options({{static_cast<int>(S::Shape::Point), "point"}, {static_cast<int>(S::Shape::Line), "line"}})
+                .property("position", &S::position, &S::setPosition)
+                    .describe("The point, or the line's start, as fractions (0 to 1) of the data's box.")
+                .property("end", &S::end, &S::setEnd)
+                    .describe("The line's end, as fractions of the box.")
+                .property("samples", &S::samples, &S::setSamples)
+                    .range(2.0f, 1024.0f, 1.0f)
+                    .describe("Samples along the line, its ends included.")
+                .property("showMarker", &S::showMarker, &S::setShowMarker)
+                .property("color", &S::color, &S::setColor)
+                    .describe("The marker's colour (sRGB); an alpha below 1 blends.")
+                .property("size", &S::size, &S::setSize)
+                    .range(0.002f, 0.1f, 0.001f)
+                    .describe("The ball's radius, as a fraction of the box's longest side.")
+                .property("valid", &S::valid)
+                    .describe("Whether the point has a value: inside the box, not on a missing sample.")
+                .property("value", &S::value)
+                    .describe("At the point: the scalar, or the vector's length; 0 when not valid.")
+                .property("vector", &S::vector)
+                    .describe("At the point, of a vector field.")
+                .property("worldPosition", &S::worldPosition)
+                    .describe("The point in the data's coordinates.")
+                .property("valueMin", &S::valueMin)
+                    .describe("The least value along the line.")
+                .property("valueMax", &S::valueMax)
+                    .describe("And the largest.")
+                .property("mean", &S::mean)
+                .property("length", &S::length)
+                    .describe("The line's length in the data's coordinates.")
+                .property("validCount", &S::validCount)
+                    .describe("How many of the line's samples have a value.");
+        }
+
         void registerUnstructuredGrid(PropertyRegistry& registry)
         {
             using S = UnstructuredGrid;
@@ -899,6 +946,9 @@ namespace vis
             }
             if (!registry.type("glyphs")) {
                 registerGlyphs(registry);
+            }
+            if (!registry.type("probe")) {
+                registerProbe(registry);
             }
             if (!registry.type("unstructuredGrid")) {
                 registerUnstructuredGrid(registry);

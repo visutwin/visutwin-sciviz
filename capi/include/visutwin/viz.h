@@ -98,8 +98,8 @@ VTV_API vt_status vtv_volume_release(vt_engine* engine, vtv_volume volume);
  *  none, which draws nothing. VT_ERROR_NO_TARGET when the entity has no isosurface. */
 VTV_API vt_status vtv_isosurface_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
 
-/** The volume used by all of the entity's isosurface, volumeRender and slice components; 0 for
- *  none. VT_ERROR_NO_TARGET when it has none of them. */
+/** The volume used by all of the entity's isosurface, volumeRender, slice and probe components; 0
+ *  for none. VT_ERROR_NO_TARGET when it has none of them. */
 VTV_API vt_status vtv_entity_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
 
 /* Vector fields and streamlines */
@@ -140,9 +140,17 @@ VTV_API vt_status vtv_streamlines_set_seeds(vt_engine* engine, vt_entity entity,
 
 /* Pathlines, stream surfaces and seeds */
 
-/** The field used by all of the entity's streamlines, streamSurface and glyphs; 0 for none.
+/** The field used by all of the entity's streamlines, streamSurface, glyphs and probe; 0 for none.
  *  VT_ERROR_NO_TARGET when it has none of them. */
 VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entity, vtv_vector_field field);
+
+/** What an entity's probe read at its last update, sample by sample along its line (one sample
+ *  for a point): the distance from the start and the value (a vector field's is its vectors'
+ *  length), NaN where there is none. `count` gets how many samples there are; up to `capacity`
+ *  are copied, and either array may be NULL. The least, largest and mean are properties
+ *  (probe.valueMin, valueMax, mean). VT_ERROR_NO_TARGET without a probe. */
+VTV_API vt_status vtv_probe_profile(vt_engine* engine, vt_entity entity, float* distances, float* values, size_t capacity,
+    size_t* count);
 
 /** The time series of fields (same box, strictly increasing times, linear in time) an entity's
  *  pathlines trace through; a count of 0 clears it. VT_ERROR_NO_TARGET without pathlines. */

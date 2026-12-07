@@ -71,6 +71,7 @@ if(VISUTWIN_VIZ_HAS_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/components/colorLegend.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/coloredMesh.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/glyphs.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/components/probe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/slice.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/unstructuredGrid.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/volumeAxes.cpp
