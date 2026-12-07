@@ -11,6 +11,7 @@
 #include <memory>
 #include <vector>
 
+#include "floatBytes.h"
 #include "../algorithms/cuttingPlane3d.h"
 
 #include "scene/graphNode.h"
@@ -60,7 +61,7 @@ namespace vis
         constexpr int floatsPerVertex = 18;  // pos3+normal3+uv02+tangent4+uv12+color4
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 72
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);
 
         Vector3 minBounds(
@@ -135,8 +136,7 @@ namespace vis
             });
         }
 
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
 
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);

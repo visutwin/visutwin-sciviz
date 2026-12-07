@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "floatBytes.h"
 #include "../algorithms/glyphGenerator3d.h"
 
 #include "core/math/color.h"
@@ -45,7 +46,7 @@ namespace vis
 
     namespace detail
     {
-        inline void packGlyphVertex(std::vector<float>& out, const GlyphVertex& gv)
+        inline void packGlyphVertex(FloatBytes& out, const GlyphVertex& gv)
         {
             // attribute(0) float3 position
             out.push_back(gv.position[0]);
@@ -87,7 +88,7 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(glyphMesh.vertexCount() * floatsPerVertex);
 
         float bboxMinX = std::numeric_limits<float>::max();
@@ -108,8 +109,7 @@ namespace vis
             detail::packGlyphVertex(interleaved, gv);
         }
 
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
 
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
@@ -184,7 +184,7 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(lineMesh.vertexCount() * floatsPerVertex);
 
         float bboxMinX = std::numeric_limits<float>::max();
@@ -205,8 +205,7 @@ namespace vis
             detail::packGlyphVertex(interleaved, gv);
         }
 
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
 
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);

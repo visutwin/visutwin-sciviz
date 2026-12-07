@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "floatBytes.h"
 #include "../algorithms/terrainMeshGenerator.h"
 
 #include "core/math/color.h"
@@ -55,7 +56,7 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(terrainMesh.vertexCount() * floatsPerVertex);
 
         float bboxMinX = std::numeric_limits<float>::max();
@@ -121,8 +122,7 @@ namespace vis
             interleaved.push_back(tv.color[3]);
         }
 
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
 
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);

@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+#include "floatBytes.h"
 #include "../algorithms/particleSystem3d.h"
 
 #include "core/math/color.h"
@@ -68,7 +69,7 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 72
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(particleCount) * floatsPerVertex);
 
         float bboxMinX =  std::numeric_limits<float>::max();
@@ -135,8 +136,7 @@ namespace vis
 
         const auto packedCount = static_cast<int>(aliveIdx);
 
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
 
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
@@ -207,7 +207,7 @@ namespace vis
 
         constexpr int floatsPerVertex = 18;
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(newCount) * floatsPerVertex);
 
         float bboxMinX =  std::numeric_limits<float>::max();
@@ -271,8 +271,7 @@ namespace vis
 
         // The engine uploads whole buffers, so the unused tail is zero-filled and not drawn.
         interleaved.resize(static_cast<size_t>(result.capacity) * floatsPerVertex, 0.0f);
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
         if (!result.vertexBuffer->setData(vertexBytes)) return false;
 
         if (result.mesh) {

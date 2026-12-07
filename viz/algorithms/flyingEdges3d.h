@@ -2,7 +2,8 @@
 // Copyright 2025-2026 Arnis Lektauers
 // Flying Edges isosurface extraction (Schroeder, Maynard, Geveci 2015): each intersected edge is
 // owned by its lower endpoint, giving one shared vertex per edge without hashing. Only two z-slabs
-// of vertex indices are kept at a time. Output matches marchingCubes.h's IsosurfaceMesh format.
+// of vertex indices are kept at a time. The slabs are extracted in runs, one per thread, and joined
+// in order: the mesh is the serial one. Output matches marchingCubes.h's IsosurfaceMesh format.
 
 #pragma once
 
@@ -31,6 +32,30 @@ namespace vis
             const MarchingCubesParams& params = MarchingCubesParams{});
 
     private:
+        /// Marks an index as the rank of a vertex in the slice a run starts on, which the run
+        /// before it emits.
+        static constexpr uint32_t kGhost = 0x80000000u;
+
+        /// The slabs [zBegin, zEnd) extracted on their own.
+        struct Run
+        {
+            IsosurfaceMesh mesh;
+            size_t lastSliceStart = 0;      ///< Where the last slice's x/y vertices begin in `mesh`.
+        };
+
+        [[nodiscard]] static Run extractRun(
+            const Volume3D& volume,
+            const MarchingCubesParams& params,
+            const std::vector<uint8_t>& pointAbove,
+            int zBegin, int zEnd);
+
+        /// generateXyVertices' indices without the vertices: each crossing's rank, as a ghost.
+        static void rankXyVertices(
+            int nx, int ny,
+            const uint8_t* slice,
+            std::vector<uint32_t>& xv,
+            std::vector<uint32_t>& yv);
+
         static uint32_t emitVertex(
             const Volume3D& volume,
             const Vec3f& pos,

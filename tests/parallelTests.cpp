@@ -11,10 +11,12 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "support/check.h"
+#include "viz/algorithms/flyingEdges3d.h"
 #include "viz/algorithms/ftleComputer3d.h"
 #include "viz/algorithms/glyphGenerator3d.h"
 #include "viz/algorithms/marchingCubes.h"
@@ -73,6 +75,51 @@ int main()
             thrown = true;
         }
         check(thrown, "an exception in a chunk reaches the caller");
+        // Every chunk fails: one exception comes back, after all of them have run.
+        std::atomic<int> ran{0};
+        int caught = 0;
+        try {
+            parallelChunks(8, 8, [&](const unsigned c, size_t, size_t) {
+                ++ran;
+                throw std::runtime_error("chunk " + std::to_string(c));
+            });
+        } catch (const std::runtime_error&) {
+            ++caught;
+        }
+        check(caught == 1 && ran == 8, "when every chunk fails, all still run and one exception is rethrown");
+        // One fails: the others' work is done all the same.
+        std::vector<int> done(64, 0);
+        bool failed = false;
+        try {
+            parallelChunks(done.size(), 4, [&](const unsigned c, const size_t begin, const size_t end) {
+                if (c == 2) {
+                    throw std::logic_error("the third chunk");
+                }
+                for (size_t i = begin; i < end; ++i) done[i] = 1;
+            });
+        } catch (const std::logic_error&) {
+            failed = true;
+        }
+        int finished = 0;
+        for (const int d : done) finished += d;
+        check(failed && finished == 48, "when one fails, the rest finish their part and the failure's type is kept");
+        // The caller's own chunk failing does not leave the workers unjoined.
+        bool first = false;
+        std::atomic<int> others{0};
+        try {
+            parallelChunks(4, 4, [&](const unsigned c, size_t, size_t) {
+                if (c == 0) {
+                    throw std::runtime_error("the caller's chunk");
+                }
+                ++others;
+            });
+        } catch (const std::runtime_error&) {
+            first = true;
+        }
+        check(first && others == 3, "the calling thread's own chunk may be the one that fails");
+        bool none = true;
+        parallelChunks(0, 4, [&](unsigned, size_t, size_t) { none = false; });
+        check(none, "nothing to do: the body is not called");
         setMaxThreads(1);
         check(parallelThreads(100000) == 1, "setMaxThreads(1) makes it serial");
         setMaxThreads(0);
@@ -89,6 +136,25 @@ int main()
                       return !a.empty() && sameBytes(a.vertices, b.vertices) && sameBytes(a.indices, b.indices);
                   }),
             "marching cubes: the same vertices and triangles, in the same order");
+        const auto sameMesh = [](const IsosurfaceMesh& a, const IsosurfaceMesh& b) {
+            return !a.empty() && sameBytes(a.vertices, b.vertices) && sameBytes(a.indices, b.indices);
+        };
+        check(serialEqualsParallel([&] { return FlyingEdges::extract(*volume, params); }, sameMesh),
+            "flying edges: the same vertices and triangles, in the same order");
+        bool inRange = true;
+        const IsosurfaceMesh joined = FlyingEdges::extract(*volume, params);
+        for (const uint32_t i : joined.indices) inRange &= i < joined.vertices.size();
+        check(inRange && joined.indices.size() % 3 == 0, "every index of the joined runs is a vertex of the mesh");
+        // Gaps: cells touching a missing sample are skipped and their orphaned vertices dropped.
+        auto gappy = volumeGenerators3d::makeTangle({40, 40, 64}, domain);
+        gappy->missing.assign(gappy->data.size(), 0);
+        for (size_t i = 0; i < gappy->missing.size(); i += 37) gappy->missing[i] = 1;
+        gappy->touch();
+        check(serialEqualsParallel([&] { return FlyingEdges::extract(*gappy, params); }, sameMesh),
+            "and with missing samples");
+        // A volume of few slabs (one run) and a flat one.
+        const auto thin = volumeGenerators3d::makeTangle({48, 48, 3}, domain);
+        check(serialEqualsParallel([&] { return FlyingEdges::extract(*thin, params); }, sameMesh), "and with too few slabs to split");
     }
     {
         const Domain3D domain{{-1, -1, -1}, {1, 1, 1}};

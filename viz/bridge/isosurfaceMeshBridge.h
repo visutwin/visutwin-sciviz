@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "floatBytes.h"
 #include "../algorithms/marchingCubes.h"
 
 #include "core/math/color.h"
@@ -59,7 +60,7 @@ namespace vis
         constexpr int floatsPerVertex = 14; // pos3 + normal3 + uv02 + tangent4 + uv12
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        std::vector<float> interleaved;
+        FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);
 
         Vector3 minBounds(
@@ -133,8 +134,7 @@ namespace vis
             });
         }
 
-        std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
-        std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
+        std::vector<uint8_t> vertexBytes = interleaved.take();
 
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
