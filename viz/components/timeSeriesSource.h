@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// A time series component ("timeSeries"): holds a series of volumes, of vector fields, or both,
+// and at every update hands the frame in force at its time to the other viz components on its
+// entity (isosurface, volumeRender, slice, probe; streamlines, streamSurface, glyphs), and the
+// whole series of fields to pathlines. Following the latest frame, they track a simulation as
+// it publishes; otherwise the time is set, or played.
+//
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <memory>
+
+#include "framework/script/script.h"
+
+#include "parkable.h"
+
+#include "../temporal/timeSeries.h"
+#include "../types/vectorField3d.h"
+#include "../volume.h"
+
+namespace visutwin::canvas
+{
+    class Material;
+}
+
+namespace vis
+{
+    class TimeSeriesSource : public visutwin::canvas::Script, public detail_components::Parkable
+    {
+    public:
+        SCRIPT_NAME("timeSeries")
+
+        using Volumes = TimeSeries<Volume3D>;
+        using Fields = TimeSeries<VectorField3D>;
+
+        /// Null stops handing volumes out; what the components hold stays.
+        void setVolumes(std::shared_ptr<Volumes> series) { _volumes = std::move(series); }
+        [[nodiscard]] const std::shared_ptr<Volumes>& volumes() const { return _volumes; }
+        void setFields(std::shared_ptr<Fields> series) { _fields = std::move(series); }
+        [[nodiscard]] const std::shared_ptr<Fields>& fields() const { return _fields; }
+
+        /// The time shown stays at the series' end as it grows.
+        [[nodiscard]] bool followLatest() const { return _followLatest; }
+        void setFollowLatest(const bool value) { _followLatest = value; }
+        /// The time shown; setting it stops following the latest.
+        [[nodiscard]] float time() const { return static_cast<float>(_time); }
+        void setTime(float value);
+        /// The time advances by `speed` a second (not while following the latest).
+        [[nodiscard]] bool playing() const { return _playing; }
+        void setPlaying(const bool value) { _playing = value; }
+        [[nodiscard]] float speed() const { return _speed; }
+        void setSpeed(const float value) { if (std::isfinite(value)) _speed = value; }
+        /// At an end, playing starts again from the other; off, it stops there.
+        [[nodiscard]] bool loop() const { return _loop; }
+        void setLoop(const bool value) { _loop = value; }
+
+        /// Over both series; 0 with no frames.
+        [[nodiscard]] float timeMin() const { return static_cast<float>(_timeMin); }
+        [[nodiscard]] float timeMax() const { return static_cast<float>(_timeMax); }
+        /// Of the volumes, or of the fields when there are no volumes.
+        [[nodiscard]] int frameCount() const { return _frameCount; }
+        /// The frame handed out: its place in the series (-1 for none) and its time.
+        [[nodiscard]] int frameIndex() const { return _frameIndex; }
+        [[nodiscard]] float frameTime() const { return static_cast<float>(_frameTime); }
+
+        // What the property table's removal asks of a viz component: this one draws nothing.
+        [[nodiscard]] bool ownsRenderComponent() const { return false; }
+        [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const { return nullptr; }
+
+        /// Takes the series as they are now and hands the frames out, the time not advanced.
+        void refresh();
+        void initialize() override;
+        void update(float dt) override;
+
+    private:
+        std::shared_ptr<Volumes> _volumes;
+        std::shared_ptr<Fields> _fields;
+        bool _followLatest = true;
+        bool _playing = false;
+        bool _loop = true;
+        float _speed = 1.0f;
+        double _time = 0.0;
+
+        double _timeMin = 0.0, _timeMax = 0.0, _frameTime = 0.0;
+        int _frameCount = 0, _frameIndex = -1;
+
+        // The pathlines last given the series, and at which version.
+        const void* _pathlinesGiven = nullptr;
+        const Fields* _pathlinesSeries = nullptr;
+        uint64_t _pathlinesVersion = 0;
+    };
+}

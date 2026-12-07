@@ -13,6 +13,7 @@
 #include <memory>
 #include <vector>
 
+#include "../temporal/timeSeries.h"
 #include "../volume.h"
 #include "vectorField3d.h"
 #include "vectorTypes.h"
@@ -229,6 +230,43 @@ namespace vis
             const float a = snap0->sampleTrilinear(pos);
             const float b = snap1->sampleTrilinear(pos);
             return a + (b - a) * alpha;
+        };
+    }
+
+    // Over the frames of a TimeSeries (taken once: frames appended later are not seen), at their
+    // own times: linear between two frames, held before the first and after the last.
+
+    /// Zero with no frames.
+    [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(std::vector<TimeSeries<VectorField3D>::Frame> frames)
+    {
+        return [frames = std::move(frames)](const Vec3f& pos, const float time) -> Vec3f {
+            if (frames.empty()) {
+                return {0.0f, 0.0f, 0.0f};
+            }
+            const auto b = TimeSeries<VectorField3D>::bracket(frames, static_cast<double>(time));
+            const Vec3f lower = frames[b.lower].data->sampleTrilinear(pos);
+            if (b.upper == b.lower) {
+                return lower;
+            }
+            const Vec3f upper = frames[b.upper].data->sampleTrilinear(pos);
+            return {lower[0] + (upper[0] - lower[0]) * b.alpha, lower[1] + (upper[1] - lower[1]) * b.alpha,
+                lower[2] + (upper[2] - lower[2]) * b.alpha};
+        };
+    }
+
+    /// Zero with no frames.
+    [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(std::vector<TimeSeries<Volume3D>::Frame> frames)
+    {
+        return [frames = std::move(frames)](const Vec3f& pos, const float time) -> float {
+            if (frames.empty()) {
+                return 0.0f;
+            }
+            const auto b = TimeSeries<Volume3D>::bracket(frames, static_cast<double>(time));
+            const float lower = frames[b.lower].data->sampleTrilinear(pos);
+            if (b.upper == b.lower) {
+                return lower;
+            }
+            return lower + (frames[b.upper].data->sampleTrilinear(pos) - lower) * b.alpha;
         };
     }
 } // namespace vis

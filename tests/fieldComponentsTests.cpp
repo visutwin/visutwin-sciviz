@@ -39,6 +39,8 @@
 #include "viz/bridge/volumeTexture3d.h"
 #include "viz/components/glyphs.h"
 #include "viz/components/isosurface.h"
+#include "viz/components/pathlines.h"
+#include "viz/components/timeSeriesSource.h"
 #include "viz/components/probe.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -581,6 +583,102 @@ int main()
         const TypeDesc* type = PropertyRegistry::instance().type("probe");
         check(type && type->removeFrom(*e) && e->script() == nullptr && e->findComponent<RenderComponent>() == nullptr,
             "the table's removeFrom removes it and what it added");
+    }
+
+    std::cout << "\na time series for the components of an entity\n";
+    {
+        Entity* e = addEntity(*engine, "Series");
+        auto* slice = added<Slice>(*e, "slice");
+        auto* probe = added<Probe>(*e, "probe");
+        auto* source = added<TimeSeriesSource>(*e, "timeSeries");
+        if (!check(slice && probe && source, "the property table gives an entity a timeSeries beside a slice and a probe")) {
+            engine->destroy();
+            return finish("field-components");
+        }
+        engine->update(frame);
+        check(read<int>(*e, "timeSeries.frameIndex") == -1 && !slice->volume(), "with no series nothing is handed out");
+
+        // The ramp scaled by 1, 2 and 3 at times 0, 1 and 2.
+        const auto scaled = [](const float factor) {
+            auto v = ramp();
+            for (float& x : v->data) x *= factor;
+            v->touch();
+            return v;
+        };
+        const auto a = scaled(1.0f), b = scaled(2.0f), c = scaled(3.0f);
+        auto volumes = std::make_shared<TimeSeries<Volume3D>>();
+        volumes->push(0.0, a);
+        source->setVolumes(volumes);
+        probe->setPosition(Vector3(1.0f, 0.5f, 0.5f));   // where the ramp is 1
+        engine->update(frame);
+        engine->update(frame);
+        check(slice->volume() == a && probe->volume() == a && near(probe->value(), 1.0f, 1e-5f) && read<int>(*e, "timeSeries.frameCount") == 1,
+            "a first frame: the slice and the probe both have it");
+        volumes->push(1.0, b);
+        volumes->push(2.0, c);
+        engine->update(frame);
+        engine->update(frame);
+        check(read<bool>(*e, "timeSeries.followLatest") && slice->volume() == c && near(probe->value(), 3.0f, 1e-5f) &&
+                  read<int>(*e, "timeSeries.frameIndex") == 2 && near(read<float>(*e, "timeSeries.timeMax"), 2.0f, 1e-6f),
+            "following the latest, they move on as frames are appended");
+
+        check(write(*e, "timeSeries.time", 1.4f), "the time is set by name");
+        engine->update(frame);
+        engine->update(frame);
+        check(!source->followLatest() && slice->volume() == b && near(probe->value(), 2.0f, 1e-5f) &&
+                  near(read<float>(*e, "timeSeries.frameTime"), 1.0f, 1e-6f),
+            "a time set: the frame in force then, and no longer following");
+        volumes->push(3.0, scaled(4.0f));
+        engine->update(frame);
+        check(slice->volume() == b, "a frame appended later does not move it");
+        write(*e, "timeSeries.time", 99.0f);
+        engine->update(frame);
+        check(near(source->time(), 3.0f, 1e-6f) && read<int>(*e, "timeSeries.frameIndex") == 3, "a time past the end is brought to it");
+
+        write(*e, "timeSeries.time", 0.0f);
+        write(*e, "timeSeries.speed", 30.0f);     // a frame of the series for each two drawn
+        write(*e, "timeSeries.playing", true);
+        engine->update(frame);
+        engine->update(frame);
+        engine->update(frame);
+        check(source->time() > 0.9f && source->time() < 2.1f && slice->volume() == b, "playing, the time advances and the frames follow");
+        for (int i = 0; i < 8; ++i) engine->update(frame);
+        check(source->playing() && source->time() < 3.0f, "at the end it starts again");
+        write(*e, "timeSeries.loop", false);
+        for (int i = 0; i < 12; ++i) engine->update(frame);
+        check(!source->playing() && near(source->time(), 3.0f, 1e-6f), "without looping it stops there");
+
+        // Vector fields: glyphs take the frame in force, pathlines the whole series.
+        Entity* flowEntity = addEntity(*engine, "FlowSeries");
+        auto* glyphs = added<Glyphs>(*flowEntity, "glyphs");
+        auto* lines = added<Pathlines>(*flowEntity, "pathlines");
+        auto* flowSource = added<TimeSeriesSource>(*flowEntity, "timeSeries");
+        const auto flow = [](const float speed) {
+            auto f = std::make_shared<VectorField3D>();
+            f->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+            f->resize({5, 5, 5});
+            for (Vec3f& v : f->values) v = {speed, 0.0f, 0.0f};
+            f->touch();
+            return f;
+        };
+        auto fields = std::make_shared<TimeSeries<VectorField3D>>();
+        const auto slow = flow(1.0f), fast = flow(2.0f);
+        fields->push(0.0, slow);
+        fields->push(1.0, fast);
+        if (check(glyphs && lines && flowSource, "and one beside glyphs and pathlines")) {
+            flowSource->setFields(fields);
+            engine->update(frame);
+            engine->update(frame);
+            check(glyphs->field() == fast && near(glyphs->valueMax(), 2.0f, 1e-5f), "glyphs draw the latest field");
+            check(lines->fields().size() == 2 && lines->fields()[0] == slow && near(lines->timeMax(), 1.0f, 1e-6f),
+                "pathlines trace through the whole series");
+            fields->push(2.0, flow(3.0f));
+            engine->update(frame);
+            check(lines->fields().size() == 3 && near(lines->timeMax(), 2.0f, 1e-6f), "and through a frame appended to it");
+        }
+        const TypeDesc* type = PropertyRegistry::instance().type("timeSeries");
+        check(type && type->removeFrom(*e) && type->resolve(*e) == nullptr && slice->volume() != nullptr,
+            "removed, the others keep what they had");
     }
 
     std::cout << "\nsensors as instances\n";

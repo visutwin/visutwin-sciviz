@@ -87,6 +87,8 @@ if(TARGET spdlog::spdlog)
     target_link_libraries(visutwin-viz-untrusted-input-tests PRIVATE spdlog::spdlog)
 endif()
 visutwin_viz_add_unit_test(visutwin-viz-temporal-tests temporal temporalTests.cpp)
+visutwin_viz_add_unit_test(visutwin-viz-time-series-tests time-series timeSeriesTests.cpp LABELS insitu)
+target_link_libraries(visutwin-viz-time-series-tests PRIVATE visutwin::viz-insitu)
 visutwin_viz_add_unit_test(visutwin-viz-insitu-concurrency-tests insitu-concurrency
     insituConcurrencyTests.cpp LABELS insitu)
 target_link_libraries(visutwin-viz-insitu-concurrency-tests PRIVATE visutwin::viz-insitu)

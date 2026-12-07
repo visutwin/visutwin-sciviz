@@ -25,6 +25,7 @@
 #include "pathlines.h"
 #include "glyphs.h"
 #include "probe.h"
+#include "timeSeriesSource.h"
 #include "hyperstreamlines.h"
 #include "slice.h"
 #include "streamSurface.h"
@@ -659,6 +660,35 @@ namespace vis
                     .describe("How many of the line's samples have a value.");
         }
 
+        void registerTimeSeries(PropertyRegistry& registry)
+        {
+            using S = TimeSeriesSource;
+            auto type = registry.registerType<S>("timeSeries",
+                "A series of volumes or vector fields over time, for the other viz components on the entity: "
+                "at every update each is given the frame in force at `time` (isosurface, volumeRender, slice, "
+                "probe; streamlines, streamSurface, glyphs), and pathlines the whole series. Following the "
+                "latest, they track a simulation as it publishes. The series are set from C++ "
+                "(TimeSeriesSource::setVolumes, setFields). Draws nothing; a script on the script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("followLatest", &S::followLatest, &S::setFollowLatest)
+                    .describe("The time shown stays at the series' end as it grows.")
+                .property("time", &S::time, &S::setTime)
+                    .describe("The time shown; setting it stops following the latest.")
+                .property("playing", &S::playing, &S::setPlaying)
+                    .describe("The time advances by `speed` a second (not while following the latest).")
+                .property("speed", &S::speed, &S::setSpeed)
+                .property("loop", &S::loop, &S::setLoop)
+                    .describe("At an end, playing starts again from the other; off, it stops there.")
+                .property("timeMin", &S::timeMin)
+                .property("timeMax", &S::timeMax)
+                .property("frameCount", &S::frameCount)
+                .property("frameIndex", &S::frameIndex)
+                    .describe("The frame handed out: its place in the series, -1 for none.")
+                .property("frameTime", &S::frameTime);
+        }
+
         void registerUnstructuredGrid(PropertyRegistry& registry)
         {
             using S = UnstructuredGrid;
@@ -949,6 +979,9 @@ namespace vis
             }
             if (!registry.type("probe")) {
                 registerProbe(registry);
+            }
+            if (!registry.type("timeSeries")) {
+                registerTimeSeries(registry);
             }
             if (!registry.type("unstructuredGrid")) {
                 registerUnstructuredGrid(registry);
