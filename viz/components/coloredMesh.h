@@ -7,13 +7,16 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
+#include "../algorithms/glyphGenerator3d.h"    // GlyphTemplate, GlyphInstance
 #include "../generators/tubeMeshGenerator.h"   // TubeMesh: position, normal, colour
 
 namespace visutwin::canvas
 {
     class Entity;
     class Material;
+    class Mesh;
     class RenderComponent;
     class StandardMaterial;
 }
@@ -34,4 +37,13 @@ namespace vis::detail_components
     /// `ownsRender`). Empty mesh or no graphics device draws nothing; `who` names the component in warnings.
     void show(visutwin::canvas::Entity* entity, const TubeMesh& mesh,
         const std::shared_ptr<visutwin::canvas::StandardMaterial>& material, bool& ownsRender, const char* who);
+
+    /// A material whose colour is each instance's (authored sRGB), alpha included.
+    [[nodiscard]] std::shared_ptr<visutwin::canvas::StandardMaterial> instanceColorMaterial(const char* name, float gloss);
+
+    /// Draws `shape` once per instance, in one draw call. The shape is uploaded when `mesh` is
+    /// null and kept there; no instances or no graphics device draws nothing.
+    void showInstanced(visutwin::canvas::Entity* entity, const GlyphTemplate& shape, std::shared_ptr<visutwin::canvas::Mesh>& mesh,
+        const std::vector<GlyphInstance>& instances, const std::shared_ptr<visutwin::canvas::StandardMaterial>& material,
+        bool& ownsRender, const char* who);
 }

@@ -246,6 +246,33 @@ namespace detail
         return {x, y, z};
     }
 
+    struct PlacedArrow
+    {
+        Vec3f position;
+        std::array<Vec3f, 3> rotation;   // +Y to the field's direction
+        float scale = 1.0f;
+        float t = 0.0f;                  // speed in the range, 0 to 1
+    };
+
+    /// False where the field has no velocity, or none that is a number.
+    inline bool arrowAt(const VectorField3D& field, const ArrowGlyphParams& params, const int ix, const int iy, const int iz,
+        PlacedArrow& out)
+    {
+        const Vec3f vel = field.values[field.index(ix, iy, iz)];
+        const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
+        if (!(speed >= 1e-8f)) return false;
+
+        out.position = {
+            field.domain.min[0] + (static_cast<float>(ix) + 0.5f) / field.dims[0] * field.domain.extentX(),
+            field.domain.min[1] + (static_cast<float>(iy) + 0.5f) / field.dims[1] * field.domain.extentY(),
+            field.domain.min[2] + (static_cast<float>(iz) + 0.5f) / field.dims[2] * field.domain.extentZ()};
+        const float speedRange = std::max(params.speedMax - params.speedMin, 1e-6f);
+        out.t = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
+        out.scale = params.scaleByMagnitude ? params.scale * (0.3f + 0.7f * out.t) : params.scale;
+        out.rotation = rotationFromDirection(vel);
+        return true;
+    }
+
 } // namespace detail
 
 GlyphMesh generateArrowGlyphs(
@@ -265,44 +292,20 @@ GlyphMesh generateArrowGlyphs(
     const auto templateVertCount = static_cast<uint32_t>(templatePos.size());
     const auto templateIdxCount = templateIdx.size();
 
-
-    const float speedRange = std::max(params.speedMax - params.speedMin, 1e-6f);
-
     result = detail::glyphPlanes(field.dims[2], placement.stride[2], [&](GlyphMesh& result, const int iz) {
         for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
             for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
-                const float px = field.domain.min[0] + (static_cast<float>(ix) + 0.5f) /
-                    field.dims[0] * field.domain.extentX();
-                const float py = field.domain.min[1] + (static_cast<float>(iy) + 0.5f) /
-                    field.dims[1] * field.domain.extentY();
-                const float pz = field.domain.min[2] + (static_cast<float>(iz) + 0.5f) /
-                    field.dims[2] * field.domain.extentZ();
-                const Vec3f pos{px, py, pz};
-
-                const Vec3f vel = field.values[field.index(ix, iy, iz)];
-                const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
-
-                if (!(speed >= 1e-8f)) continue; // skip points with no velocity, or none that is a number
-
-                float arrowScale = params.scale;
-                if (params.scaleByMagnitude) {
-                    const float t = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                    arrowScale *= (0.3f + 0.7f * t);
-                }
-
-                // Rotation: +Y -> velocity direction.
-                const auto R = detail::rotationFromDirection(vel);
-                const Vec3f scale{arrowScale, arrowScale, arrowScale};
-
-                const float tNorm = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                const Vec4f color = tf.sample(tNorm);
+                detail::PlacedArrow arrow;
+                if (!detail::arrowAt(field, params, ix, iy, iz, arrow)) continue;
+                const Vec3f scale{arrow.scale, arrow.scale, arrow.scale};
+                const Vec4f color = tf.sample(arrow.t);
 
                 const auto baseVertex = static_cast<uint32_t>(result.vertices.size());
                 for (uint32_t vi = 0; vi < templateVertCount; ++vi) {
                     GlyphVertex gv;
-                    gv.position = detail::transformVertex(templatePos[vi], R, scale, pos);
-                    gv.normal = detail::transformNormal(templateNrm[vi], R);
-                    gv.uv = {tNorm, 0.0f};
+                    gv.position = detail::transformVertex(templatePos[vi], arrow.rotation, scale, arrow.position);
+                    gv.normal = detail::transformNormal(templateNrm[vi], arrow.rotation);
+                    gv.uv = {arrow.t, 0.0f};
                     gv.color = color;
                     result.vertices.push_back(gv);
                 }
@@ -316,6 +319,55 @@ GlyphMesh generateArrowGlyphs(
         }
     });
 
+    return result;
+}
+
+GlyphTemplate arrowGlyphTemplate(const ArrowGlyphParams& params)
+{
+    GlyphTemplate result;
+    detail::generateArrowTemplate(result.positions, result.normals, result.indices,
+        params.segments, params.shaftRadius, params.coneRadius, params.coneFraction);
+    return result;
+}
+
+std::vector<GlyphInstance> generateArrowInstances(
+    const VectorField3D& field,
+    const ArrowGlyphParams& params,
+    const GlyphPlacement& placement,
+    const TransferFunction1D& tf)
+{
+    if (!field.valid()) return {};
+
+    const int stepZ = std::max(placement.stride[2], 1);
+    const auto planes = static_cast<size_t>((field.dims[2] + stepZ - 1) / stepZ);
+    const unsigned chunks = parallelThreads(planes);
+    std::vector<std::vector<GlyphInstance>> parts(chunks);
+    parallelChunks(planes, chunks, [&](const unsigned chunk, const size_t begin, const size_t end) {
+        for (size_t plane = begin; plane < end; ++plane) {
+            const int iz = static_cast<int>(plane) * stepZ;
+            for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
+                for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
+                    detail::PlacedArrow arrow;
+                    if (!detail::arrowAt(field, params, ix, iy, iz, arrow)) continue;
+                    GlyphInstance instance;
+                    for (size_t c = 0; c < 3; ++c) {
+                        for (size_t r = 0; r < 3; ++r) {
+                            instance.model[c * 4 + r] = arrow.rotation[c][r] * arrow.scale;
+                        }
+                        instance.model[12 + c] = arrow.position[c];
+                    }
+                    instance.color = tf.sample(arrow.t);
+                    parts[chunk].push_back(instance);
+                }
+            }
+        }
+    });
+    // In plane order, as a serial run gives.
+    std::vector<GlyphInstance> result;
+    size_t total = 0;
+    for (const auto& part : parts) total += part.size();
+    result.reserve(total);
+    for (const auto& part : parts) result.insert(result.end(), part.begin(), part.end());
     return result;
 }
 

@@ -1270,9 +1270,103 @@ static void slice(void)
     free(image);
 }
 
+/* Two arrows along +y, the left slow (blue) and the right fast (red): as instances, then as one mesh. */
+static void glyphs(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity arrows = 0, camera = 0, sun = 0;
+    vtv_vector_field field = 0;
+    vtv_vector_field_desc fdesc;
+    const float vectors[6] = {0, 1, 0, 0, 2, 0};
+    uint8_t* instanced = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint8_t* merged = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, count = 0;
+    int i, x, y, drawn[2] = {0, 0}, differing = 0;
+    long red[2] = {0, 0}, blue[2] = {0, 0};
+
+    printf("\nglyphs drawn as instances\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(instanced);
+        free(merged);
+        return;
+    }
+    memset(&fdesc, 0, sizeof(fdesc));
+    fdesc.size = sizeof(fdesc);
+    fdesc.dims[0] = 2;
+    fdesc.dims[1] = fdesc.dims[2] = 1;
+    fdesc.data = vectors;
+    fdesc.count = 6;
+    fdesc.domain_min = (vt_vec3){-1, -1, -0.5f};
+    fdesc.domain_max = (vt_vec3){1, 1, 0.5f};
+    check(vtv_vector_field_create(engine, &fdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Arrows", &arrows) == VT_OK &&
+        vt_component_add(engine, arrows, "glyphs") == VT_OK && vtv_entity_set_vector_field(engine, arrows, field) == VT_OK &&
+        vt_set_int(engine, arrows, property("glyphs.stride"), 1) == VT_OK &&
+        vt_set_float(engine, arrows, property("glyphs.scale"), 0.5f) == VT_OK &&
+        vt_set_bool(engine, arrows, property("glyphs.scaleByMagnitude"), 0) == VT_OK &&
+        vt_set_text(engine, arrows, property("glyphs.transferFunction"), "coolwarm") == VT_OK,
+        "two vectors along y, the right one twice as fast");
+    vt_entity_create(engine, 0, "Sun", &sun);
+    vt_component_add(engine, sun, "light");
+    vt_set_vec3(engine, sun, property("node.rotation"), (vt_vec3){60, 0, 0});
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0.5f, 0, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera looking down -z, offscreen");
+    for (i = 0; i < 6; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    check(vt_camera_read_pixels(engine, camera, instanced, (size_t)WIDTH * HEIGHT * 4, &w, &h) == VT_OK &&
+        vt_get_int(engine, arrows, property("glyphs.glyphCount"), &count) == VT_OK && count == 2, "two arrows, read back");
+#define IS_CLEAR(p) ((p)[1] > 100 && (p)[0] < 40 && (p)[2] < 40)
+    for (y = 0; y < HEIGHT; ++y) {
+        for (x = 0; x < WIDTH; ++x) {
+            const uint8_t* p = instanced + ((size_t)y * WIDTH + x) * 4;
+            const int side = x >= WIDTH / 2;
+            if (!IS_CLEAR(p)) {
+                ++drawn[side];
+                red[side] += p[0];
+                blue[side] += p[2];
+            }
+        }
+    }
+    printf("  left %d pixels (red %ld, blue %ld), right %d pixels (red %ld, blue %ld)\n", drawn[0], red[0], blue[0], drawn[1], red[1],
+        blue[1]);
+    check(drawn[0] > 40 && drawn[1] > 40 && abs(drawn[0] - drawn[1]) < (drawn[0] + drawn[1]) / 8, "both are drawn, of one size");
+    check(blue[0] > red[0] && red[1] > blue[1], "each in its own colour: the slow one blue, the fast one red");
+
+    check(vt_set_text(engine, arrows, property("glyphs.mode"), "mesh") == VT_OK, "mesh mode is set by name");
+    for (i = 0; i < 3; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, merged, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    for (i = 0; i < WIDTH * HEIGHT; ++i) {
+        const uint8_t *a = instanced + (size_t)i * 4, *b = merged + (size_t)i * 4;
+        if (abs(a[0] - b[0]) > 16 || abs(a[1] - b[1]) > 16 || abs(a[2] - b[2]) > 16) {
+            ++differing;
+        }
+    }
+    printf("  %d pixels differ between instanced and mesh\n", differing);
+    check(differing <= (drawn[0] + drawn[1]) / 50, "the merged mesh draws the same picture");
+#undef IS_CLEAR
+
+    vt_engine_destroy(engine);
+    free(instanced);
+    free(merged);
+}
+
 int main(void)
 {
     vtv_register_types();
+    glyphs();
     slice();
     opacityFunctions();
     skipping();

@@ -68,12 +68,13 @@ namespace vis
         // Sub-entities
         visutwin::canvas::Entity* terrainEntity = nullptr;
         visutwin::canvas::Entity* waterEntity = nullptr;
+        /// One entity draws every sensor (instanced); empty with no sensors.
         std::vector<visutwin::canvas::Entity*> sensorEntities;
 
         // GPU resources (kept alive)
         TerrainBridgeResult terrainBridge;
         IsosurfaceBridgeResult waterBridge;
-        SensorGlyphResult sensorGlyphs;
+        InstancedSensorGlyphResult sensorGlyphs;
 
         // Owned GPU marching cubes instance
         std::unique_ptr<GpuMarchingCubes> gpuMC;

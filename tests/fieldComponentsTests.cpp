@@ -8,6 +8,7 @@
 // reported counts, and each component must rebuild only when its inputs change.
 
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -30,7 +31,10 @@
 
 #include "support/check.h"
 #include "support/mixedGrid.h"
+#include "platform/graphics/vertexBuffer.h"
+#include "viz/algorithms/glyphGenerator3d.h"
 #include "viz/bridge/dataHandle.h"
+#include "viz/bridge/sensorGlyphBridge.h"
 #include "viz/bridge/volumeTexture3d.h"
 #include "viz/components/glyphs.h"
 #include "viz/components/isosurface.h"
@@ -256,6 +260,7 @@ int main()
                 for (int x = 0; x < 9; ++x) field->at(x, y, z) = {x / 4.0f + 1.0f, 0.0f, 0.0f};
         field->touch();
         glyphs->setField(field);
+        glyphs->setMode(Glyphs::Mode::Mesh);
         check(write(*e, "glyphs.stride", 4) && write(*e, "glyphs.scale", 0.1f), "stride and scale are set by name");
         engine->update(frame);
         check(glyphs->computeCount() == 1 && read<int>(*e, "glyphs.glyphCount") == 27 && drawnMesh(*e) != nullptr,
@@ -306,6 +311,126 @@ int main()
         glyphs->setTensorField(nullptr);
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && glyphs->glyphCount() == 0, "no field, no glyphs");
+    }
+
+    std::cout << "\nglyphs as instances\n";
+    {
+        Entity* e = addEntity(*engine, "Arrows");
+        auto* glyphs = added<Glyphs>(*e, "glyphs");
+        check(glyphs && glyphs->mode() == Glyphs::Mode::Instanced, "arrows are instances unless told otherwise");
+        auto field = std::make_shared<VectorField3D>();
+        field->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        field->resize({9, 9, 9});
+        for (int z = 0; z < 9; ++z)
+            for (int y = 0; y < 9; ++y)
+                for (int x = 0; x < 9; ++x) field->at(x, y, z) = {x / 4.0f + 1.0f, 0.0f, 0.0f};
+        field->touch();
+        glyphs->setField(field);
+        glyphs->setStride(4);
+        glyphs->setScale(0.1f);
+        engine->update(frame);
+        const auto drawn = [&]() -> MeshInstance* {
+            auto* render = e->findComponent<RenderComponent>();
+            return render && render->meshInstances().size() == 1 ? render->meshInstances()[0] : nullptr;
+        };
+        MeshInstance* instance = drawn();
+        const Mesh* arrow = drawnMesh(*e);
+        const int perArrow = glyphs->glyphCount() > 0 ? glyphs->triangleCount() / glyphs->glyphCount() : 0;
+        check(glyphs->activeMode() == Glyphs::Mode::Instanced && instance && instance->instancingCount() == 27 && glyphs->glyphCount() == 27 &&
+                  instance->material() == glyphs->drawnMaterial(),
+            "27 arrows: one mesh instance, drawn 27 times");
+        check(arrow && perArrow > 0 && arrow->getPrimitive(0).count == perArrow * 3 && arrow->aabb().halfExtents().getY() <= 0.5f + 1e-5f,
+            "of one unit arrow");
+
+        glyphs->setStride(8);
+        engine->update(frame);
+        instance = drawn();
+        {
+            const BoundingBox b = instance ? instance->aabb() : BoundingBox{};
+            const float right = b.center().getX() + b.halfExtents().getX(), left = b.center().getX() - b.halfExtents().getX();
+            const float firstArrow = -1.0f + 0.5f / 9.0f * 2.0f, lastArrow = -1.0f + 8.5f / 9.0f * 2.0f;
+            check(instance && instance->instancingCount() == 8 && drawnMesh(*e) == arrow && glyphs->triangleCount() == 8 * perArrow,
+                "another stride: other instances of the same arrow");
+            check(near(left, firstArrow, 1e-3f) && near(right, lastArrow + 0.2f, 1e-3f), "bounded as the arrows lie, the fastest the scale long");
+        }
+
+        // The mesh a Mesh-mode build gives is the arrow placed by each instance.
+        {
+            ArrowGlyphParams params;
+            params.scale = 0.2f;
+            params.speedMin = 1.0f;
+            params.speedMax = 3.0f;
+            GlyphPlacement every;
+            every.stride = {4, 4, 4};
+            const TransferFunction1D colors = presets::viridis();
+            const GlyphMesh merged = generateArrowGlyphs(*field, params, every, colors);
+            const GlyphTemplate shape = arrowGlyphTemplate(params);
+            const std::vector<GlyphInstance> instances = generateArrowInstances(*field, params, every, colors);
+            bool same = instances.size() == merged.glyphCount && merged.vertices.size() == instances.size() * shape.positions.size();
+            for (size_t i = 0; same && i < instances.size(); ++i) {
+                const auto& m = instances[i].model;
+                for (size_t v = 0; same && v < shape.positions.size(); ++v) {
+                    const Vec3f& p = shape.positions[v];
+                    const GlyphVertex& expected = merged.vertices[i * shape.positions.size() + v];
+                    for (size_t r = 0; r < 3; ++r) {
+                        same &= near(m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r], expected.position[r], 1e-5f);
+                    }
+                    same &= instances[i].color == expected.color;
+                }
+                same &= m[3] == 0.0f && m[15] == 1.0f;
+            }
+            check(same, "instances place the arrow where the merged mesh has it, in its colours");
+        }
+
+        const auto alpha = [&]() {
+            const auto& bytes = instance->instancingData().vertexBuffer->storage();
+            float a = -1.0f;
+            if (bytes.size() >= 80) std::memcpy(&a, bytes.data() + 76, sizeof(a));
+            return a;
+        };
+        check(near(alpha(), 1.0f, 1e-6f), "opaque instances");
+        write(*e, "glyphs.opacity", 0.5f);
+        engine->update(frame);
+        instance = drawn();
+        check(instance && near(alpha(), 0.5f, 1e-6f) && near(read<float>(*e, "glyphs.opacity"), 0.5f, 1e-6f) &&
+                  static_cast<const StandardMaterial*>(glyphs->drawnMaterial())->alphaMode() == AlphaMode::BLEND,
+            "opacity is carried by the instances' colours, and blends");
+        const uint64_t computes = glyphs->computeCount();
+        write(*e, "glyphs.gloss", 0.9f);
+        engine->update(frame);
+        check(glyphs->computeCount() == computes && near(static_cast<const StandardMaterial*>(glyphs->drawnMaterial())->gloss(), 0.9f, 1e-6f),
+            "gloss builds nothing");
+
+        glyphs->setMode(Glyphs::Mode::Mesh);
+        engine->update(frame);
+        instance = drawn();
+        check(glyphs->activeMode() == Glyphs::Mode::Mesh && instance && instance->instancingCount() == 0 && drawnMesh(*e) != arrow &&
+                  glyphs->glyphCount() == 8 && glyphs->triangleCount() == 8 * perArrow,
+            "mesh mode: the same arrows as one mesh, the instances gone");
+        glyphs->setMode(Glyphs::Mode::Instanced);
+        engine->update(frame);
+        check(drawn() && drawn()->instancingCount() == 8 && drawnMesh(*e) == arrow, "and back");
+
+        auto tensors = std::make_shared<TensorField3D>();
+        tensors->dims = {5, 5, 5};
+        tensors->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        tensors->values.assign(125, Vec6f{3.0f, 2.0f, 1.0f, 0.0f, 0.0f, 0.0f});
+        tensors->version = 1;
+        glyphs->setTensorField(tensors);
+        engine->update(frame);
+        check(glyphs->activeMode() == Glyphs::Mode::Mesh && drawn() && drawn()->instancingCount() == 0, "ellipsoids are a mesh in either mode");
+        glyphs->setTensorField(nullptr);
+        engine->update(frame);
+        check(drawnMesh(*e) == nullptr && glyphs->glyphCount() == 0, "no field, nothing drawn");
+
+        // A field at rest has no arrows.
+        auto still = std::make_shared<VectorField3D>();
+        still->domain = field->domain;
+        still->resize({4, 4, 4});
+        still->touch();
+        glyphs->setField(still);
+        engine->update(frame);
+        check(drawnMesh(*e) == nullptr && glyphs->glyphCount() == 0 && glyphs->triangleCount() == 0, "a field at rest: no instances");
     }
 
     std::cout << "\nunstructured grid\n";
@@ -366,6 +491,56 @@ int main()
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && grid->cellCount() == 0, "no field, nothing drawn");
         check(type->removeFrom(*e), "the table's removeFrom removes it");
+    }
+
+    std::cout << "\nsensors as instances\n";
+    {
+        // Three sensors along x reading 0, 5 and 10 at t = 0, and 10, 5 and 0 at t = 1.
+        SensorDataSet sensors;
+        for (int i = 0; i < 3; ++i) {
+            SensorDescriptor sensor;
+            sensor.id = "s" + std::to_string(i);
+            sensor.position = {static_cast<float>(i) * 10.0f, 2.0f, -3.0f};
+            sensor.timeSeries.addSample(0.0, {5.0f * static_cast<float>(i), 0, 0, 0});
+            sensor.timeSeries.addSample(1.0, {10.0f - 5.0f * static_cast<float>(i), 0, 0, 0});
+            sensors.addSensor(std::move(sensor));
+        }
+        SensorGlyphParams params;
+        params.glyphType = SensorGlyphType::Sphere;
+        params.glyphScale = 2.0f;
+        params.valueMax = 10.0f;
+        params.transferFn.addStop(0.0f, {0.0f, 0.0f, 1.0f, 1.0f});
+        params.transferFn.addStop(1.0f, {1.0f, 0.0f, 0.0f, 1.0f});
+        GraphicsDevice* device = engine->graphicsDevice().get();
+        InstancedSensorGlyphResult glyphs = createInstancedSensorGlyphs(sensors, 0.0, params, device);
+        Entity* e = addEntity(*engine, "Sensors");
+        std::unique_ptr<MeshInstance> instance(createInstancedSensorGlyphInstance(glyphs, e));
+        const auto record = [&](const size_t i, const size_t offset) {
+            const auto& bytes = glyphs.instanceBuffer->storage();
+            float v = std::numeric_limits<float>::quiet_NaN();
+            if (bytes.size() >= (i + 1) * 80) std::memcpy(&v, bytes.data() + i * 80 + offset, sizeof(v));
+            return v;
+        };
+        check(instance && instance->instancingCount() == 3 && glyphs.instanceCount == 3 && glyphs.mesh && instance->mesh() == glyphs.mesh.get(),
+            "three sensors: one mesh instance, drawn three times");
+        check(near(record(2, 48), 20.0f, 1e-6f) && near(record(2, 52), 2.0f, 1e-6f) && near(record(2, 56), -3.0f, 1e-6f),
+            "each instance at its sensor");
+        check(near(record(0, 64), 0.0f, 1e-5f) && near(record(0, 72), 1.0f, 1e-5f) && near(record(2, 64), 1.0f, 1e-5f) &&
+                  near(record(2, 72), 0.0f, 1e-5f),
+            "coloured by its reading");
+        if (instance) {
+            const BoundingBox b = instance->aabb();
+            check(near(b.center().getX(), 10.0f, 1e-3f) && near(b.halfExtents().getX(), 11.0f, 1e-3f) && near(b.center().getY(), 2.0f, 1e-3f),
+                "bounded around all of them");
+        }
+        updateInstancedSensorGlyphs(glyphs, sensors, 1.0, params);
+        check(near(record(0, 64), 1.0f, 1e-5f) && near(record(2, 72), 1.0f, 1e-5f) && near(record(2, 48), 20.0f, 1e-6f),
+            "a later time recolours them where they stand");
+        SensorDataSet none;
+        const InstancedSensorGlyphResult empty = createInstancedSensorGlyphs(none, 0.0, params, device);
+        check(empty.instanceCount == 0 && createInstancedSensorGlyphInstance(empty, e) == nullptr &&
+                  createInstancedSensorGlyphs(sensors, 0.0, params, nullptr).instanceCount == 0,
+            "no sensors or no device: nothing to draw");
     }
 
     std::cout << "\nnon-finite settings\n";

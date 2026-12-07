@@ -39,6 +39,23 @@ struct GlyphMesh
     [[nodiscard]] size_t indexCount() const { return indices.size(); }
 };
 
+/// One glyph of an instanced draw: the column-major matrix placing the template, then its
+/// colour (the engine's 80-byte instance record).
+struct GlyphInstance
+{
+    std::array<float, 16> model{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
+};
+static_assert(sizeof(GlyphInstance) == 80);
+
+/// The mesh every instance draws.
+struct GlyphTemplate
+{
+    std::vector<Vec3f> positions;
+    std::vector<Vec3f> normals;
+    std::vector<uint32_t> indices;
+};
+
 /// Line-based glyph mesh (for hedgehog plots — PRIMITIVE_LINES).
 struct GlyphLineMesh
 {
@@ -89,6 +106,16 @@ struct GlyphPlacement
 
 /// One arrow per sampled grid point along the local velocity, coloured by speed.
 GlyphMesh generateArrowGlyphs(
+    const VectorField3D& field,
+    const ArrowGlyphParams& params = {},
+    const GlyphPlacement& placement = {},
+    const TransferFunction1D& tf = presets::turbo());
+
+/// The unit arrow along +Y that generateArrowInstances places (shape from `params`, not its scale).
+GlyphTemplate arrowGlyphTemplate(const ArrowGlyphParams& params = {});
+
+/// The arrows of generateArrowGlyphs as instances of arrowGlyphTemplate, in the same order.
+std::vector<GlyphInstance> generateArrowInstances(
     const VectorField3D& field,
     const ArrowGlyphParams& params = {},
     const GlyphPlacement& placement = {},

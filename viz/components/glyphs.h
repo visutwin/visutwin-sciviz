@@ -5,7 +5,8 @@
 //
 // A glyphs component ("glyphs"): at every `stride`-th sample, arrows for a vector field (coloured by
 // speed) or eigenvector-aligned ellipsoids for a symmetric tensor field (coloured by von Mises).
-// The field given last is drawn. Built on the CPU in parallel, only when the field or look change.
+// The field given last is drawn. Arrows are instances of one mesh, drawn in one call (80 bytes a
+// glyph); ellipsoids, and arrows in Mesh mode, are one merged mesh. Rebuilt only when the field or look change.
 //
 #pragma once
 
@@ -25,6 +26,7 @@
 namespace visutwin::canvas
 {
     class Material;
+    class Mesh;
     class StandardMaterial;
 }
 
@@ -35,8 +37,16 @@ namespace vis
     public:
         SCRIPT_NAME("glyphs")
 
+        /// Instanced: arrows as instances of one mesh. Mesh: every glyph's triangles in one mesh.
+        enum class Mode { Instanced, Mesh };
+
         Glyphs();
         ~Glyphs() override;
+
+        [[nodiscard]] Mode mode() const { return _mode; }
+        void setMode(Mode value) { _mode = value; }
+        /// How the glyphs are drawn now: ellipsoids are always a mesh (instancing would bend their shading).
+        [[nodiscard]] Mode activeMode() const { return _activeMode; }
 
         /// Null (with no tensor field) draws nothing. Replaces the tensor field. Call touch() after in-place edits.
         void setField(std::shared_ptr<const VectorField3D> field);
@@ -82,6 +92,8 @@ namespace vis
 
     private:
         void compute();
+        /// Removes what either material drew, but for `keep`.
+        void clearDrawn(const visutwin::canvas::Material* keep);
 
         std::shared_ptr<const VectorField3D> _field;
         std::shared_ptr<const TensorField3D> _tensors;
@@ -90,7 +102,13 @@ namespace vis
         bool _scaleByMagnitude = true;
         int _transferFunction = 0;
 
-        std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
+        Mode _mode = Mode::Instanced;
+        Mode _activeMode = Mode::Mesh;
+        float _opacity = 1.0f;
+
+        std::shared_ptr<visutwin::canvas::StandardMaterial> _material;            // Mesh mode
+        std::shared_ptr<visutwin::canvas::StandardMaterial> _instancedMaterial;
+        std::shared_ptr<visutwin::canvas::Mesh> _arrow;                           // the instanced shape
 
         struct Key
         {
@@ -101,6 +119,8 @@ namespace vis
             float scale = 0.0f;
             bool scaleByMagnitude = true;
             int transferFunction = 0;
+            Mode mode = Mode::Mesh;
+            float instanceOpacity = 1.0f;   // instances carry it in their colour
             bool operator==(const Key&) const = default;
         };
         Key _computed;
@@ -108,6 +128,7 @@ namespace vis
 
         int _glyphCount = 0;
         int _triangleCount = 0;
+        int _arrowTriangles = 0;
         float _valueMin = 0.0f, _valueMax = 0.0f;
         uint64_t _computeCount = 0;
         bool _ownsRenderComponent = false;

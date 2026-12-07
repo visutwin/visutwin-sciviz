@@ -9,6 +9,8 @@
 #include <limits>
 #include <utility>
 
+#include "framework/components/componentSystem.h"
+#include "framework/components/render/renderComponent.h"
 #include "framework/entity.h"
 #include "scene/materials/standardMaterial.h"
 
@@ -22,6 +24,7 @@ namespace vis
 
     Glyphs::Glyphs()
         : _material(detail_components::vertexColorMaterial("glyphs", 0.4f, false))
+        , _instancedMaterial(detail_components::instanceColorMaterial("glyphs-instanced", 0.4f))
     {
         const auto names = presets::names();
         for (size_t i = 0; i < names.size(); ++i) {
@@ -52,10 +55,25 @@ namespace vis
         _transferFunction = std::clamp(value, 0, static_cast<int>(presets::names().size()) - 1);
     }
 
-    float Glyphs::opacity() const { return _material->opacity(); }
-    void Glyphs::setOpacity(const float value) { if (!std::isfinite(value)) return; detail_components::setOpacity(*_material, value); }
+    float Glyphs::opacity() const { return _opacity; }
+    void Glyphs::setOpacity(const float value)
+    {
+        if (!std::isfinite(value)) return;
+        _opacity = std::clamp(value, 0.0f, 1.0f);
+        detail_components::setOpacity(*_material, _opacity);
+        // The instanced material's own opacity is replaced by the instances' alpha: only its blending is set.
+        const bool blend = _opacity < 1.0f;
+        if (blend != (_instancedMaterial->alphaMode() == AlphaMode::BLEND)) {
+            _instancedMaterial->setAlphaMode(blend ? AlphaMode::BLEND : AlphaMode::OPAQUE);
+        }
+    }
     float Glyphs::gloss() const { return _material->gloss(); }
-    void Glyphs::setGloss(const float value) { if (!std::isfinite(value)) return; _material->setGloss(value); }
+    void Glyphs::setGloss(const float value)
+    {
+        if (!std::isfinite(value)) return;
+        _material->setGloss(value);
+        _instancedMaterial->setGloss(value);
+    }
 
     ColorScale Glyphs::colorScale() const
     {
@@ -88,18 +106,34 @@ namespace vis
                 _hasComputed = false;
                 _glyphCount = _triangleCount = 0;
                 _valueMin = _valueMax = 0.0f;
-                detail_components::show(entity(), TubeMesh{}, _material, _ownsRenderComponent, "glyphs");
+                clearDrawn(nullptr);
             }
             return;
         }
+        const Mode mode = tensors ? Mode::Mesh : _mode;
         const Key key{tensors ? static_cast<const void*>(_tensors.get()) : static_cast<const void*>(_field.get()),
-            tensors ? _tensors->version : _field->version, tensors, _stride, _scale, _scaleByMagnitude, _transferFunction};
+            tensors ? _tensors->version : _field->version, tensors, _stride, _scale, _scaleByMagnitude, _transferFunction,
+            mode, mode == Mode::Instanced ? _opacity : 1.0f};
         if (_hasComputed && key == _computed) {
             return;
         }
         _computed = key;
         _hasComputed = true;
+        _activeMode = mode;
         compute();
+    }
+
+    void Glyphs::clearDrawn(const Material* keep)
+    {
+        auto* render = entity() ? entity()->findComponent<RenderComponent>() : nullptr;
+        if (!render) {
+            return;
+        }
+        for (const auto& material : {_material, _instancedMaterial}) {
+            if (material.get() != keep) {
+                detail_components::removeDrawn(*render, material.get());
+            }
+        }
     }
 
     void Glyphs::compute()
@@ -150,10 +184,26 @@ namespace vis
             params.scaleByMagnitude = _scaleByMagnitude;
             params.speedMin = slowest;
             params.speedMax = fastest > slowest ? fastest : slowest + 1.0f;
-            glyphs = generateArrowGlyphs(*_field, params, placement, colors);
             _valueMin = slowest;
             _valueMax = fastest;
+            if (_activeMode == Mode::Instanced) {
+                std::vector<GlyphInstance> instances = generateArrowInstances(*_field, params, placement, colors);
+                for (GlyphInstance& instance : instances) {
+                    instance.color[3] *= _opacity;
+                }
+                const GlyphTemplate shape = _arrow ? GlyphTemplate{} : arrowGlyphTemplate(params);
+                if (!_arrow) {
+                    _arrowTriangles = static_cast<int>(shape.indices.size() / 3);
+                }
+                _glyphCount = static_cast<int>(instances.size());
+                _triangleCount = _glyphCount * _arrowTriangles;
+                clearDrawn(_instancedMaterial.get());
+                detail_components::showInstanced(entity(), shape, _arrow, instances, _instancedMaterial, _ownsRenderComponent, "glyphs");
+                return;
+            }
+            glyphs = generateArrowGlyphs(*_field, params, placement, colors);
         }
+        clearDrawn(_material.get());
         _glyphCount = static_cast<int>(glyphs.glyphCount);
 
         TubeMesh mesh;
@@ -169,5 +219,8 @@ namespace vis
         detail_components::show(entity(), mesh, _material, _ownsRenderComponent, "glyphs");
     }
 
-    const Material* Glyphs::drawnMaterial() const { return _material.get(); }
+    const Material* Glyphs::drawnMaterial() const
+    {
+        return _activeMode == Mode::Instanced ? _instancedMaterial.get() : _material.get();
+    }
 }

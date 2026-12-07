@@ -133,7 +133,7 @@ namespace vis
         sensorParams.transferFn.addStop(0.5f, {1.0f, 1.0f, 0.0f, 1.0f});
         sensorParams.transferFn.addStop(1.0f, {1.0f, 0.0f, 0.0f, 1.0f});
 
-        result.sensorGlyphs = createSensorGlyphs(sensorData, 0.0, sensorParams, device);
+        result.sensorGlyphs = createInstancedSensorGlyphs(sensorData, 0.0, sensorParams, device);
 
 
         result.rootEntity = new Entity();
@@ -170,24 +170,14 @@ namespace vis
         }
         result.rootEntity->addChild(result.waterEntity);
 
-        for (size_t i = 0; i < sensorData.sensors.size(); ++i) {
-            if (i >= result.sensorGlyphs.meshes.size()) break;
-
+        // One draw for every sensor: each instance sits at its sensor, in the root's space.
+        if (result.sensorGlyphs.instanceCount > 0) {
             auto* sensorEntity = new Entity();
-            {
-                auto renderComp = std::make_unique<RenderComponent>(nullptr, sensorEntity);
-                auto* rc = renderComp.get();
-
-                auto* mi = createSensorGlyphInstance(result.sensorGlyphs, i, sensorEntity);
-                if (mi) {
-                    rc->addMeshInstance(std::unique_ptr<MeshInstance>(mi));
-                }
-                sensorEntity->addComponentInstance(
-                    std::move(renderComp), componentTypeID<RenderComponent>());
+            auto renderComp = std::make_unique<RenderComponent>(nullptr, sensorEntity);
+            if (auto* mi = createInstancedSensorGlyphInstance(result.sensorGlyphs, sensorEntity)) {
+                renderComp->addMeshInstance(std::unique_ptr<MeshInstance>(mi));
             }
-
-            const auto& pos = sensorData.sensors[i].position;
-            sensorEntity->setLocalPosition(pos[0], pos[1], pos[2]);
+            sensorEntity->addComponentInstance(std::move(renderComp), componentTypeID<RenderComponent>());
             result.rootEntity->addChild(sensorEntity);
             result.sensorEntities.push_back(sensorEntity);
         }
@@ -208,7 +198,7 @@ namespace vis
 
         spdlog::info("[FloodScene] Scene created: terrain + water + {} sensors "
             "(centered at origin, scale={:.4f})",
-            result.sensorEntities.size(), s);
+            result.sensorGlyphs.instanceCount, s);
 
         return result;
     }
