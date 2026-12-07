@@ -63,6 +63,8 @@ visutwin_viz_program(visutwin-hyperstreamlines INTERACTIVE com.visutwin.hyperstr
     SOURCES hyperstreamlines-example.cpp)
 # A slice, glyphs and an unstructured grid, one scene each.
 visutwin_viz_program(visutwin-fields INTERACTIVE com.visutwin.fields SOURCES fields-example.cpp)
+# A simulation thread recorded into time series and shown as it runs.
+visutwin_viz_program(visutwin-insitu-series INTERACTIVE com.visutwin.insitu-series SOURCES insitu-series-example.cpp)
 
 # The pipeline without a window: algorithms and nodes run and report.
 visutwin_viz_program(visutwin-visualization-demo

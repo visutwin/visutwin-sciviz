@@ -198,6 +198,7 @@ Built with `VISUTWIN_VIZ_BUILD_EXAMPLES=ON` (the presets turn it on), into
 | `visutwin-lorenz` | Stream tubes with selection, a legend, and why each line ended | procedural |
 | `visutwin-tornado` | Velocity-mapped stream tubes through a tornado | procedural |
 | `visutwin-fields` | A slice with a line probe, glyphs and an unstructured grid, one scene each | procedural |
+| `visutwin-insitu-series` | A simulation thread recorded into time series: followed live, stepped and played back | procedural |
 | `visutwin-lic` | 3D line integral convolution as the detail of a volume | procedural |
 | `visutwin-hyperstreamlines` | A stress tensor field as hyperstreamlines | procedural |
 | `visutwin-navier-stokes` | Trajectories around the core of a Navier-Stokes blowup candidate | procedural |

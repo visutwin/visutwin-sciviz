@@ -36,6 +36,7 @@
 #include "viz/components/pathlines.h"
 #include "viz/components/glyphs.h"
 #include "viz/components/probe.h"
+#include "viz/components/timeSeriesSource.h"
 #include "viz/components/hyperstreamlines.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -68,6 +69,12 @@ namespace
             std::string quantity, unit;     // what a file said the scalars are
         };
         std::unordered_map<vtv_unstructured_grid, Grid> grids;
+        struct Series
+        {
+            std::shared_ptr<vis::TimeSeries<vis::Volume3D>> volumes;
+            std::shared_ptr<vis::TimeSeries<vis::VectorField3D>> fields;
+        };
+        std::unordered_map<vtv_time_series, Series> series;
     };
 
     // Per engine; entries are only touched from their engine's thread, but the map is shared.
@@ -766,6 +773,162 @@ vt_status vtv_probe_profile(vt_engine* engine, const vt_entity entity, float* di
             if (distances) distances[i] = samples[i].distance;
             if (values) values[i] = samples[i].valid ? samples[i].value : std::numeric_limits<float>::quiet_NaN();
         }
+        return VT_OK;
+    });
+}
+
+namespace
+{
+    // The series of a handle (copied: the map may be rehashed by another engine's call).
+    vt_status seriesOf(vt_engine* engine, const vtv_time_series id, EngineVolumes::Series& out)
+    {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes->series.find(id);
+        if (it == volumes->series.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no time series " + std::to_string(id) + " in this engine");
+        }
+        out = it->second;
+        return VT_OK;
+    }
+}
+
+vt_status vtv_time_series_create(vt_engine* engine, const size_t capacity, vtv_time_series* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        EngineVolumes::Series series{std::make_shared<vis::TimeSeries<vis::Volume3D>>(capacity),
+            std::make_shared<vis::TimeSeries<vis::VectorField3D>>(capacity)};
+        const vtv_time_series id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->series.emplace(id, std::move(series));
+        *out = id;
+        return VT_OK;
+    });
+}
+
+vt_status vtv_time_series_push_volume(vt_engine* engine, const vtv_time_series series, const double time, const vtv_volume_desc* desc)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes::Series target;
+        if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
+            return status;
+        }
+        auto volume = std::make_shared<vis::Volume3D>();
+        if (const vt_status status = volumeFrom(desc, *volume); status != VT_OK) {
+            return status;
+        }
+        if (!target.volumes->push(time, std::move(volume))) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the time is not a number, or is before the series' last frame");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_time_series_push_vector_field(vt_engine* engine, const vtv_time_series series, const double time,
+    const vtv_vector_field_desc* desc)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes::Series target;
+        if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
+            return status;
+        }
+        auto field = std::make_shared<vis::VectorField3D>();
+        if (const vt_status status = fieldFrom(desc, *field); status != VT_OK) {
+            return status;
+        }
+        if (!target.fields->push(time, std::move(field))) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "the time is not a number, or is before the series' last frame");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_time_series_clear(vt_engine* engine, const vtv_time_series series)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes::Series target;
+        if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
+            return status;
+        }
+        target.volumes->clear();
+        target.fields->clear();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_time_series_get_info(vt_engine* engine, const vtv_time_series series, vtv_time_series_info* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes::Series target;
+        if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
+            return status;
+        }
+        if (!out || out->size < sizeof(vtv_time_series_info)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output, or its size is not set");
+        }
+        const auto volumes = target.volumes->frames();
+        const auto fields = target.fields->frames();
+        out->volume_count = volumes.size();
+        out->vector_field_count = fields.size();
+        out->time_min = out->time_max = 0.0;
+        if (!volumes.empty() && !fields.empty()) {
+            out->time_min = std::min(volumes.front().time, fields.front().time);
+            out->time_max = std::max(volumes.back().time, fields.back().time);
+        } else if (!volumes.empty()) {
+            out->time_min = volumes.front().time;
+            out->time_max = volumes.back().time;
+        } else if (!fields.empty()) {
+            out->time_min = fields.front().time;
+            out->time_max = fields.back().time;
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_time_series_release(vt_engine* engine, const vtv_time_series series)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->series.erase(series) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no time series " + std::to_string(series) + " in this engine");
+        }
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_time_series(vt_engine* engine, const vt_entity entity, const vtv_time_series series)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* source = viz<vis::TimeSeriesSource>(*e);
+        if (!source) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no timeSeries");
+        }
+        EngineVolumes::Series target;
+        if (series != 0) {
+            if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
+                return status;
+            }
+        }
+        source->setVolumes(target.volumes);
+        source->setFields(target.fields);
         return VT_OK;
     });
 }

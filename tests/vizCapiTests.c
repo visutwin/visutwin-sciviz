@@ -1097,6 +1097,55 @@ int main(void)
                     "given a vector field instead, it reads its speeds");
             }
 
+            /* A time series: the ramp, then twice the ramp, read by a probe beside it. */
+            {
+                static float doubled[SN * SN * SN];
+                vt_entity live = 0;
+                vtv_time_series series = 0;
+                vtv_time_series_info sinfo;
+                vtv_volume_desc later = sdesc;
+                for (i = 0; i < SN * SN * SN; ++i) {
+                    doubled[i] = 2.0f * ramp[i];
+                }
+                later.data = doubled;
+                memset(&sinfo, 0, sizeof(sinfo));
+                sinfo.size = sizeof(sinfo);
+                check(vt_type_find("timeSeries", &type) == VT_OK && vtv_time_series_create(engine, 0, &series) == VT_OK && series != 0 &&
+                    vt_entity_create(engine, 0, "Live", &live) == VT_OK && vt_component_add(engine, live, "probe") == VT_OK &&
+                    vt_component_add(engine, live, "slice") == VT_OK && vt_component_add(engine, live, "timeSeries") == VT_OK &&
+                    vtv_entity_set_time_series(engine, live, series) == VT_OK &&
+                    vt_set_vec3(engine, live, property("probe.position"), (vt_vec3){1, 0.5f, 0.5f}) == VT_OK,
+                    "a time series is made and given to an entity with a timeSeries, a slice and a probe");
+                check(vtv_time_series_push_volume(engine, series, 0.0, &sdesc) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, live, "probe.value") - 1.0f) < 1e-5f &&
+                    fabsf(floatProperty(engine, live, "slice.valueMax") - 1.0f) < 1e-3f,
+                    "a first volume pushed: the probe and the slice read it");
+                check(vtv_time_series_push_volume(engine, series, 1.0, &later) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, live, "probe.value") - 2.0f) < 1e-5f &&
+                    intProperty(engine, live, "timeSeries.frameIndex") == 1,
+                    "a later one pushed: they follow it");
+                check(vt_set_float(engine, live, property("timeSeries.time"), 0.5f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, live, "probe.value") - 1.0f) < 1e-5f,
+                    "the time set back: the earlier frame again");
+                check(vtv_time_series_get_info(engine, series, &sinfo) == VT_OK && sinfo.volume_count == 2 && sinfo.vector_field_count == 0 &&
+                    sinfo.time_min == 0.0 && sinfo.time_max == 1.0, "its info: two volumes from 0 to 1");
+                check(vtv_time_series_push_volume(engine, series, 0.5, &sdesc) == VT_ERROR_INVALID_ARGUMENT &&
+                    vtv_time_series_push_volume(engine, series, 2.0, NULL) != VT_OK &&
+                    vtv_time_series_push_volume(engine, 987654, 2.0, &sdesc) == VT_ERROR_NOT_FOUND &&
+                    vtv_entity_set_time_series(engine, plane, series) == VT_ERROR_NO_TARGET &&
+                    vtv_entity_set_time_series(engine, live, 987654) == VT_ERROR_NOT_FOUND &&
+                    vtv_time_series_get_info(engine, series, &sinfo) == VT_OK && sinfo.volume_count == 2,
+                    "an earlier time, no desc, an unknown series and an entity without a timeSeries are refused");
+                check(vtv_time_series_clear(engine, series) == VT_OK && vtv_time_series_get_info(engine, series, &sinfo) == VT_OK &&
+                    sinfo.volume_count == 0 && sinfo.time_max == 0.0 && vtv_time_series_push_volume(engine, series, 0.25, &later) == VT_OK,
+                    "cleared, it starts anew at any time");
+                check(vtv_time_series_release(engine, series) == VT_OK && vtv_time_series_release(engine, series) == VT_ERROR_NOT_FOUND &&
+                    vt_set_bool(engine, live, property("timeSeries.followLatest"), 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, live, "probe.value") - 2.0f) < 1e-5f &&
+                    vtv_entity_set_time_series(engine, live, 0) == VT_OK,
+                    "released, the entity still shows it; then it is taken away");
+            }
+
             memset(&gdesc, 0, sizeof(gdesc));
             gdesc.size = sizeof(gdesc);
             gdesc.point_count = 12;

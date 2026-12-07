@@ -157,6 +157,52 @@ VTV_API vt_status vtv_probe_profile(vt_engine* engine, vt_entity entity, float* 
 VTV_API vt_status vtv_pathlines_set_fields(vt_engine* engine, vt_entity entity, const vtv_vector_field* fields,
     const float* times, size_t count);
 
+/* Time series */
+
+/* Volumes or vector fields over time, for the components of an entity with a timeSeries
+ * (vt_component_add(..., "timeSeries")): each is given the frame in force at timeSeries.time, or
+ * the latest as frames are pushed (timeSeries.followLatest), and pathlines the whole series.
+ *
+ *     vtv_time_series_create(engine, 32, &series);               the last 32 timesteps
+ *     vtv_entity_set_time_series(engine, entity, series);
+ *     ...each timestep:  vtv_time_series_push_volume(engine, series, time, &desc);
+ */
+typedef uint64_t vtv_time_series;
+
+/** An empty series keeping the last `capacity` frames of each kind (0: all of them). */
+VTV_API vt_status vtv_time_series_create(vt_engine* engine, size_t capacity, vtv_time_series* out);
+
+/** Appends a volume (copied during the call) at `time`; the same time as the last replaces it.
+ *  VT_ERROR_INVALID_ARGUMENT for a time before the last or not a number, or a desc refused as
+ *  by vtv_volume_create. */
+VTV_API vt_status vtv_time_series_push_volume(vt_engine* engine, vtv_time_series series, double time,
+    const vtv_volume_desc* desc);
+
+/** Appends a vector field, as vtv_time_series_push_volume does a volume. A series may hold both. */
+VTV_API vt_status vtv_time_series_push_vector_field(vt_engine* engine, vtv_time_series series, double time,
+    const vtv_vector_field_desc* desc);
+
+/** Drops every frame, as when a simulation starts again. */
+VTV_API vt_status vtv_time_series_clear(vt_engine* engine, vtv_time_series series);
+
+typedef struct vtv_time_series_info
+{
+    uint32_t size;              /* sizeof(vtv_time_series_info) */
+    uint64_t volume_count;      /* frames held now */
+    uint64_t vector_field_count;
+    double time_min;            /* over both kinds; 0 with no frames */
+    double time_max;
+} vtv_time_series_info;
+
+VTV_API vt_status vtv_time_series_get_info(vt_engine* engine, vtv_time_series series, vtv_time_series_info* out);
+
+/** Gives up the caller's reference; an entity still showing it keeps it alive. */
+VTV_API vt_status vtv_time_series_release(vt_engine* engine, vtv_time_series series);
+
+/** The series an entity's timeSeries component hands out; 0 for none (the other components keep
+ *  what they last had). VT_ERROR_NO_TARGET without a timeSeries. */
+VTV_API vt_status vtv_entity_set_time_series(vt_engine* engine, vt_entity entity, vtv_time_series series);
+
 typedef enum vtv_seed_space
 {
     VTV_SEEDS_FIELD = 0,    /* the field's own coordinates (the entity's local space) */
