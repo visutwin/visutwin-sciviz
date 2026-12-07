@@ -1,6 +1,6 @@
 # Contributing
 
-Notes for working on visutwin-viz itself. For building and using it, see the
+Notes for working on VisuTwin SciViz (`visutwin-viz`) itself. For building and using it, see the
 [README](README.md).
 
 ## Reporting and submitting

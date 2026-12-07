@@ -1,11 +1,12 @@
-# VisuTwin Viz
+# VisuTwin SciViz
 
 [![CI](https://github.com/visutwin/visutwin-viz/actions/workflows/ci.yml/badge.svg)](https://github.com/visutwin/visutwin-viz/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 
-**GPU-native scientific and digital-twin visualization, built on
-[visutwin-engine](https://github.com/visutwin/visutwin-engine).** Volume
+**Scientific and in-situ visualization for digital twins: the `visutwin-viz`
+layer of the VisuTwin stack, GPU-native and built on
+[VisuTwin Engine](https://github.com/visutwin/visutwin-engine).** Volume
 rendering, isosurfaces, stream tubes, glyphs, slices and unstructured grids are
 components of an entity in a physically based scene: they share its depth
 buffer, its lights and its camera with everything else the engine draws. A
@@ -16,13 +17,13 @@ that links nothing but the standard library.
 
 ## The VisuTwin stack
 
-| Project | What it is |
-|---|---|
-| [visutwin-engine](https://github.com/visutwin/visutwin-engine) | The rendering engine: C++23, Metal and Vulkan, every shader once in Slang |
-| **visutwin-viz** (this repository) | Scientific and in-situ visualization on the engine |
-| visutwin-geo | WGS84 ellipsoid, 3D Tiles, terrain tiling, globe camera, atmosphere |
-| visutwin-robotics | URDF and MuJoCo pipelines for robot and biomechanics visualization |
-| VisuTwin.jl | Julia bindings over the C APIs of the engine and of viz |
+| Module | Repository | What it is |
+|---|---|---|
+| VisuTwin Engine | [visutwin-engine](https://github.com/visutwin/visutwin-engine) | The rendering engine: C++23, Metal and Vulkan, every shader once in Slang |
+| **VisuTwin SciViz** | **visutwin-viz** (this repository) | Scientific and in-situ visualization on the engine |
+| VisuTwin Geo | visutwin-geo | WGS84 ellipsoid, 3D Tiles, terrain tiling, globe camera, atmosphere |
+| VisuTwin Robotics | visutwin-robotics | URDF and MuJoCo pipelines for robot and biomechanics visualization |
+| VisuTwin.jl | VisuTwin.jl | Julia bindings over the C APIs of the engine and of SciViz |
 
 ## What is in it
 
@@ -241,5 +242,5 @@ components run on the engine's null graphics device.
 
 Contributions are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-VisuTwin Viz is licensed under the [Apache License 2.0](LICENSE). The origins of
+VisuTwin SciViz is licensed under the [Apache License 2.0](LICENSE). The origins of
 the algorithms and file formats it implements are credited in [NOTICE](NOTICE).

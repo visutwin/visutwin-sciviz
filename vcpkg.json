@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "visutwin-viz",
   "version-string": "0.1.0",
-  "description": "GPU-native scientific and digital-twin visualization, built on visutwin-engine",
+  "description": "VisuTwin SciViz: scientific and in-situ visualization for digital twins, built on visutwin-engine",
   "homepage": "https://github.com/visutwin/visutwin-viz",
   "license": "Apache-2.0",
   "builtin-baseline": "b28822c442ec9a981a56bc2d3d9333758ea8c30a",

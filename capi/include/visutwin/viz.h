@@ -4,7 +4,7 @@
  *
  * Created by Arnis Lektauers on 10.11.2026
  *
- * The VisuTwin Viz C API: scientific visualization over the VisuTwin Engine C API
+ * The VisuTwin SciViz C API: scientific visualization over the VisuTwin Engine C API
  * (<visutwin/visutwin.h>), for C and any language that calls C. C99, no C++ across the boundary.
  *
  * It extends that API and follows its conventions: every function returns a vt_status, and a
