@@ -35,6 +35,7 @@
 #include "viz/algorithms/glyphGenerator3d.h"
 #include "viz/bridge/dataHandle.h"
 #include "viz/bridge/sensorGlyphBridge.h"
+#include "viz/bridge/sharedVolumeTexture.h"
 #include "viz/bridge/volumeTexture3d.h"
 #include "viz/components/glyphs.h"
 #include "viz/components/isosurface.h"
@@ -621,6 +622,53 @@ int main()
         const VolumeTexture3D* texture = full.gpu<VolumeTexture3D>(device);
         check(texture && texture->texture && full.gpu<VolumeTexture3D>(device) == texture && full.hasUpToDate<VolumeTexture3D>(),
             "a valid volume has one, made once");
+    }
+
+    std::cout << "\none upload of a volume for every component drawing it\n";
+    {
+        GraphicsDevice* device = engine->graphicsDevice().get();
+        const size_t before = sharedVolumeTextureCount();
+        std::shared_ptr<Volume3D> data = ramp();
+        std::shared_ptr<const Volume3D> volume = data;
+        {
+            const auto first = sharedVolumeTexture(volume, device);
+            const auto again = sharedVolumeTexture(volume, device);
+            const auto other = sharedVolumeTexture(ramp(), device);
+            check(first && first->texture && again == first && other && other != first && sharedVolumeTextureCount() == before + 2,
+                "asked for twice, a volume is uploaded once; another volume has its own");
+            data->touch();
+            const auto newer = sharedVolumeTexture(volume, device);
+            check(newer && newer != first && sharedVolumeTexture(volume, device) == newer, "a new version is uploaded anew, once");
+            check(sharedVolumeTexture(nullptr, device) == nullptr && sharedVolumeTexture(volume, nullptr) == nullptr &&
+                      sharedVolumeTexture(std::make_shared<Volume3D>(), device) == nullptr,
+                "no volume, no device or an invalid volume: none");
+        }
+        check(sharedVolumeTextureCount() == before, "let go of by all, they are freed");
+
+        Entity* a = addEntity(*engine, "SharedSlice");
+        Entity* b = addEntity(*engine, "SharedCloud");
+        Entity* c = addEntity(*engine, "SharedSlice2");
+        auto* slice = added<Slice>(*a, "slice");
+        auto* cloud = added<VolumeRender>(*b, "volumeRender");
+        auto* second = added<Slice>(*c, "slice");
+        slice->setVolume(volume);
+        cloud->setVolume(volume);
+        second->setVolume(volume);
+        engine->update(frame);
+        check(slice->activeMode() == Slice::Mode::Gpu && sharedVolumeTextureCount() == before + 1,
+            "two slices and a volume render of one volume: one texture");
+        data->at(0, 0, 0) = -0.5f;
+        data->touch();
+        engine->update(frame);
+        check(sharedVolumeTextureCount() == before + 1, "the volume edited: one new texture for all three, the old one freed");
+        slice->setVolume(ramp());
+        engine->update(frame);
+        check(sharedVolumeTextureCount() == before + 2, "one of them given another volume: its own texture");
+        slice->setVolume(nullptr);
+        second->setVolume(nullptr);
+        cloud->setVolume(nullptr);
+        engine->update(frame);
+        check(sharedVolumeTextureCount() == before, "all without a volume: nothing kept");
     }
 
     std::cout << "\ncomponents sharing an entity\n";

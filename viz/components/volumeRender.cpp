@@ -30,6 +30,7 @@
 #include "scene/shader-lib/slangShaders.h"
 #include "spdlog/spdlog.h"
 
+#include "../bridge/sharedVolumeTexture.h"
 #include "../bridge/volumeTexture3d.h"
 #include "../data/transferFunctionPresets.h"
 #include "../rendering/volumeOpacity.h"
@@ -38,6 +39,8 @@
 
 namespace vis
 {
+    static_assert(VolumeRender::kMissingValue == kVolumeMissingValue);
+
     using namespace visutwin::canvas;
 
     /// Uniform block = the template's VolumeData (Data below), then the components' float4s.
@@ -626,12 +629,7 @@ namespace vis
             _uploadedVolume = nullptr;
         }
         if (_volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
-            _volumeTexture = VolumeTexture3D::createFrom(*_volume, device, kMissingValue);
-            if (_volumeTexture && _volumeTexture->texture) {
-                _volumeTexture->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                _volumeTexture->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                _volumeTexture->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-            }
+            _volumeTexture = sharedVolumeTexture(_volume, device);
             _material->setBaseColorTexture(_volumeTexture ? _volumeTexture->texture.get() : nullptr);
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
@@ -678,12 +676,7 @@ namespace vis
         if (const int slot = _composed ? _composed->textureSlot(VolumeDetailComponent::textureName()) : -1; slot >= 0) {
             if (hasDetail() && (_detailUploaded != _detailVolume.get() || _detailUploadedVersion != _detailVolume->version ||
                                    !_detailTexture)) {
-                auto fresh = VolumeTexture3D::createFrom(*_detailVolume, device, kMissingValue);
-                if (fresh && fresh->texture) {
-                    fresh->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                    fresh->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                    fresh->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                }
+                auto fresh = sharedVolumeTexture(_detailVolume, device);
                 _detailTexture = std::move(fresh);
                 _detailUploaded = _detailVolume.get();
                 _detailUploadedVersion = _detailVolume->version;
@@ -704,12 +697,7 @@ namespace vis
         for (size_t j = 0; j < drawn.size(); ++j) {
             Channel& c = _channels[static_cast<size_t>(drawn[j])];
             if (c.uploaded != c.volume.get() || c.uploadedVersion != c.volume->version || !c.texture) {
-                auto fresh = VolumeTexture3D::createFrom(*c.volume, device, kMissingValue);
-                if (fresh && fresh->texture) {
-                    fresh->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                    fresh->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                    fresh->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-                }
+                auto fresh = sharedVolumeTexture(c.volume, device);
                 c.texture = std::move(fresh);   // keep the old one alive until now so its address isn't reused at once
                 c.uploaded = c.volume.get();
                 c.uploadedVersion = c.volume->version;

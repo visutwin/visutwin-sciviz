@@ -30,7 +30,7 @@
 #include "../algorithms/contourExtractor3d.h"
 #include "../algorithms/cuttingPlane3d.h"
 #include "../algorithms/meshFilters.h"
-#include "../bridge/volumeTexture3d.h"
+#include "../bridge/sharedVolumeTexture.h"
 #include "../data/transferFunctionPresets.h"
 #include "../data/transferFunctionTexture.h"
 #include "../rendering/sliceShader.h"
@@ -44,7 +44,6 @@ namespace vis
     namespace
     {
         // As the volume renderer uploads them: far below any data, so the shader can tell.
-        constexpr float kMissingValue = -3.0e38f;
         constexpr int kTransferTexels = 256;
         constexpr int kRangeResolution = 64;
 
@@ -257,13 +256,12 @@ namespace vis
         }
 
         if (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version) {
-            auto uploaded = VolumeTexture3D::createFrom(*_volume, device, kMissingValue);
-            if (!uploaded || !uploaded->texture) {
+            auto uploaded = sharedVolumeTexture(_volume, device);   // one upload with any other component drawing it
+            if (!uploaded) {
                 return false;
             }
-            clampToEdge(*uploaded->texture);
             _gpuMaterial->setBaseColorTexture(uploaded->texture.get());
-            _volumeTexture = std::move(uploaded->texture);   // after the rebind: frees the old one
+            _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
         }

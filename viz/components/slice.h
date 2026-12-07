@@ -40,6 +40,8 @@ namespace visutwin::canvas
 
 namespace vis
 {
+    struct VolumeTexture3D;
+
     class Slice : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
@@ -143,7 +145,7 @@ namespace vis
         // Gpu mode: the quad, its material, and the two textures the material reads.
         std::shared_ptr<GpuMaterial> _gpuMaterial;
         std::shared_ptr<visutwin::canvas::Mesh> _quad;
-        std::shared_ptr<visutwin::canvas::Texture> _volumeTexture;
+        std::shared_ptr<VolumeTexture3D> _volumeTexture;   // shared with other components drawing the volume
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
         uint64_t _uploadedVersion = 0;

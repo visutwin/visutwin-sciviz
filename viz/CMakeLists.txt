@@ -65,6 +65,7 @@ if(VISUTWIN_VIZ_HAS_ENGINE)
     add_library(visutwin-viz STATIC
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/navierStokesScene.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sensorGlyphBridge.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sharedVolumeTexture.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/loaders/isabelDataLoader.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/loaders/pvmLoader.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/colorLegend.cpp
