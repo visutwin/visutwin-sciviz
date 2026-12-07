@@ -143,6 +143,7 @@ int main()
             engine->destroy();
             return finish("field-components");
         }
+        slice->setMode(Slice::Mode::Cpu);
         engine->update(frame);
         check(slice->computeCount() == 0 && drawnMesh(*e) == nullptr && !slice->colorScale().valid, "with no volume it draws nothing");
         slice->setVolume(ramp());
@@ -190,6 +191,52 @@ int main()
         slice->setVolume(nullptr);
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && slice->triangleCount() == 0, "the volume taken away, nothing is drawn");
+    }
+
+    std::cout << "\nslice on the GPU\n";
+    {
+        Entity* e = addEntity(*engine, "GpuSlice");
+        auto* slice = added<Slice>(*e, "slice");
+        check(slice && slice->mode() == Slice::Mode::Gpu, "a slice is drawn on the GPU unless told otherwise");
+        slice->setVolume(ramp());
+        engine->update(frame);
+        const Mesh* quad = drawnMesh(*e);
+        check(slice->activeMode() == Slice::Mode::Gpu && quad != nullptr && slice->computeCount() == 0 &&
+                  read<int>(*e, "slice.triangleCount") == 2 && slice->ownsRenderComponent(),
+            "a volume: one quad, and no slice built on the CPU");
+        check(quad && slice->drawnMaterial() == e->findComponent<RenderComponent>()->meshInstances()[0]->material(),
+            "drawn with the material it reports");
+        write(*e, "slice.position", Vector3(0.75f, 0.5f, 0.5f));
+        write(*e, "slice.normal", Vector3(2.0f, 0.0f, 0.0f));
+        write(*e, "slice.contours", 3);
+        slice->setTransferFunction(1);
+        write(*e, "slice.opacity", 0.5f);
+        engine->update(frame);
+        engine->update(frame);
+        check(slice->computeCount() == 0 && drawnMesh(*e) == quad && read<int>(*e, "slice.contourLineCount") == 0,
+            "the plane, contours, colours and opacity changed: the same quad, still nothing built");
+        check(near(read<float>(*e, "slice.valueMin"), 0.5f, 1e-4f) && near(read<float>(*e, "slice.valueMax"), 0.5f, 1e-4f),
+            "the values on the plane x = 0.5 are sampled when asked for");
+        write(*e, "slice.normal", Vector3(0.0f, 0.0f, 1.0f));
+        check(near(slice->valueMin(), -1.0f, 1e-4f) && near(slice->valueMax(), 1.0f, 1e-4f), "and again after the plane moved");
+        check(read<int>(*e, "slice.contourLineCount") == 3, "three levels cross the ramp; none crossed the plane of one value");
+
+        slice->setMode(Slice::Mode::Cpu);
+        engine->update(frame);
+        check(slice->activeMode() == Slice::Mode::Cpu && slice->computeCount() == 1 && slice->triangleCount() > 1000 &&
+                  drawnMesh(*e) != nullptr && drawnMesh(*e) != quad,
+            "told to, it is rebuilt as a mesh on the CPU, in the quad's place");
+        slice->setMode(Slice::Mode::Gpu);
+        engine->update(frame);
+        check(slice->activeMode() == Slice::Mode::Gpu && drawnMesh(*e) == quad && slice->triangleCount() == 2,
+            "and back: the quad in the mesh's place");
+        slice->setVolume(nullptr);
+        engine->update(frame);
+        check(drawnMesh(*e) == nullptr && slice->triangleCount() == 0 && slice->valueMax() == 0.0f,
+            "the volume taken away, nothing is drawn");
+        slice->setVolume(ramp());
+        engine->update(frame);
+        check(drawnMesh(*e) == quad, "given back, the quad again");
     }
 
     std::cout << "\nglyphs\n";

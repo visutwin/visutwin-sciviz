@@ -5,8 +5,13 @@
 //
 // A slice component ("slice"): a plane through a scalar volume, cut to its box, coloured through a
 // transfer function over the value window, with optional contour lines. The window follows the
-// volume's range by default so slice and volume rendering colours agree. Rebuilt on the CPU only
-// when the volume, plane or look change.
+// volume's range by default so slice and volume rendering colours agree.
+//
+// Drawn on the GPU by default (rendering/sliceShader.h): the volume is a texture, and the plane,
+// window, colours and contours are uniforms, so changing them costs no CPU work. Unlit there:
+// colours are the transfer function's own, and gloss does nothing. Mode::Cpu builds a lit,
+// vertex-coloured mesh instead, rebuilt when the volume, plane or look change; it is also what a
+// device that cannot compile the shader gets.
 //
 #pragma once
 
@@ -28,7 +33,9 @@
 namespace visutwin::canvas
 {
     class Material;
+    class Mesh;
     class StandardMaterial;
+    class Texture;
 }
 
 namespace vis
@@ -37,6 +44,12 @@ namespace vis
     {
     public:
         SCRIPT_NAME("slice")
+
+        enum class Mode
+        {
+            Gpu,    ///< Sampled per pixel in a shader; falls back to Cpu where it does not compile.
+            Cpu     ///< A lit, vertex-coloured mesh at `resolution`.
+        };
 
         Slice();
         ~Slice() override;
@@ -51,7 +64,11 @@ namespace vis
         /// The plane normal in volume coordinates (any length).
         [[nodiscard]] visutwin::canvas::Vector3 normal() const { return {_normal[0], _normal[1], _normal[2]}; }
         void setNormal(const visutwin::canvas::Vector3& value);
-        /// Samples across the slice's longer side.
+        [[nodiscard]] Mode mode() const { return _mode; }
+        void setMode(const Mode value) { _mode = value; }
+        /// How it is drawn now: Cpu when asked for, or when the shader is not to be had.
+        [[nodiscard]] Mode activeMode() const { return _gpuDrawn ? Mode::Gpu : Mode::Cpu; }
+        /// Samples across the slice's longer side (Cpu mode).
         [[nodiscard]] int resolution() const { return _resolution; }
         void setResolution(int value) { _resolution = std::clamp(value, 8, 2048); }
 
@@ -83,11 +100,14 @@ namespace vis
         /// Invalid with no volume.
         [[nodiscard]] ColorScale colorScale() const;
 
-        [[nodiscard]] float valueMin() const { return _valueMin; }
-        [[nodiscard]] float valueMax() const { return _valueMax; }
+        /// The volume's range on the slice. In Gpu mode it is sampled when asked for, not per frame.
+        [[nodiscard]] float valueMin() const;
+        [[nodiscard]] float valueMax() const;
         [[nodiscard]] int triangleCount() const { return _triangleCount; }
-        /// Contour lines drawn (a level can give several, or none).
-        [[nodiscard]] int contourLineCount() const { return _contourLineCount; }
+        /// Contour lines drawn (a level can give several, or none); in Gpu mode, the levels the
+        /// slice's values cross.
+        [[nodiscard]] int contourLineCount() const;
+        /// CPU slices built: none in Gpu mode.
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
         /// The material of the instances this component drew.
@@ -98,12 +118,18 @@ namespace vis
         void update(float dt) override;
 
     private:
+        class GpuMaterial;
+
         void compute();
         [[nodiscard]] std::pair<float, float> window() const;
+        [[nodiscard]] bool drawGpu();
+        void releaseGpu();
+        void sampleRange() const;
 
         std::shared_ptr<const Volume3D> _volume;
         Vec3f _position{0.5f, 0.5f, 0.5f};
         Vec3f _normal{0.0f, 0.0f, 1.0f};
+        Mode _mode = Mode::Gpu;
         int _resolution = 256;
         int _transferFunction = 0;
         bool _autoWindow = true;
@@ -113,6 +139,18 @@ namespace vis
         float _contourWidth = 0.002f;
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
+
+        // Gpu mode: the quad, its material, and the two textures the material reads.
+        std::shared_ptr<GpuMaterial> _gpuMaterial;
+        std::shared_ptr<visutwin::canvas::Mesh> _quad;
+        std::shared_ptr<visutwin::canvas::Texture> _volumeTexture;
+        std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
+        const Volume3D* _uploadedVolume = nullptr;
+        uint64_t _uploadedVersion = 0;
+        int _uploadedTransfer = -1;
+        bool _gpuUnavailable = false;
+        bool _gpuDrawn = false;
+        bool _gpuBlended = false;
 
         struct Key
         {
@@ -137,7 +175,19 @@ namespace vis
         mutable uint64_t _rangeVersion = 0;
         mutable float _rangeMin = 0.0f, _rangeMax = 0.0f;
 
-        float _valueMin = 0.0f, _valueMax = 0.0f;
+        // Gpu mode: the range on the slice, sampled for _sampledFor when asked.
+        struct RangeKey
+        {
+            const Volume3D* volume = nullptr;
+            uint64_t version = 0;
+            Vec3f position{};
+            Vec3f normal{};
+            bool operator==(const RangeKey&) const = default;
+        };
+        mutable RangeKey _sampledFor;
+        mutable bool _hasSampled = false;
+
+        mutable float _valueMin = 0.0f, _valueMax = 0.0f;
         int _triangleCount = 0;
         int _contourLineCount = 0;
         uint64_t _computeCount = 0;

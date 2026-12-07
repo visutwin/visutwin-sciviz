@@ -538,9 +538,13 @@ namespace vis
                     .describe("A point the plane passes through, as fractions (0 to 1) of the volume's box.")
                 .property("normal", &S::normal, &S::setNormal)
                     .describe("The direction the plane is across, in the volume's coordinates (any length).")
+                .property("mode", &S::mode, &S::setMode)
+                    .options({{static_cast<int>(S::Mode::Gpu), "gpu"}, {static_cast<int>(S::Mode::Cpu), "cpu"}})
+                    .describe("gpu: sampled per pixel in a shader, unlit, the plane and look changed at no CPU cost "
+                              "(cpu is used where the shader is not to be had). cpu: a lit mesh at `resolution`.")
                 .property("resolution", &S::resolution, &S::setResolution)
                     .range(8.0f, 1024.0f, 8.0f)
-                    .describe("Samples across the slice's longer side.")
+                    .describe("Samples across the slice's longer side (cpu mode).")
                 .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
                     [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
                     .options(transferOptions())

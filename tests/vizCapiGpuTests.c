@@ -1175,9 +1175,105 @@ static void opacityFunctions(void)
     free(other);
 }
 
+/* The slice drawn by its shader: a ramp along x in grey, cut to the box, its missing rows left
+   out, the window and a contour line applied per pixel. */
+static void slice(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity plane = 0, camera = 0;
+    vtv_volume field = 0;
+    vtv_volume_desc vdesc;
+    float* data = (float*)malloc(sizeof(float) * DIM * DIM * DIM);
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, triangles = 0;
+    int i, x, y, z, upperClear, lowerClear;
+    const uint8_t *left, *right, *middle, *outside, *upper, *lower;
+
+    printf("\na slice drawn on the GPU\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(image);
+        return;
+    }
+    for (z = 0; z < DIM; ++z) {
+        for (y = 0; y < DIM; ++y) {
+            for (x = 0; x < DIM; ++x) {
+                data[((size_t)z * DIM + y) * DIM + x] = y >= DIM - 2 ? NAN : -1.0f + 2.0f * (float)x / (DIM - 1);
+            }
+        }
+    }
+    memset(&vdesc, 0, sizeof(vdesc));
+    vdesc.size = sizeof(vdesc);
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = DIM;
+    vdesc.data = data;
+    vdesc.count = DIM * DIM * DIM;
+    vdesc.domain_min = (vt_vec3){-1, -1, -1};
+    vdesc.domain_max = (vt_vec3){1, 1, 1};
+    check(vtv_volume_create(engine, &vdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Plane", &plane) == VT_OK &&
+        vt_component_add(engine, plane, "slice") == VT_OK && vtv_entity_set_volume(engine, plane, field) == VT_OK &&
+        vt_set_text(engine, plane, property("slice.transferFunction"), "grayscale") == VT_OK,
+        "a ramp along x, its two top rows missing, sliced across z in grey");
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0.5f, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera looking down -z, offscreen");
+    for (i = 0; i < 6; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+#define IS_CLEAR(p) ((p)[2] > 100 && (p)[0] < 40 && (p)[1] < 40)
+    check(vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h) == VT_OK &&
+        vt_get_int(engine, plane, property("slice.triangleCount"), &triangles) == VT_OK && triangles == 2,
+        "its frame is read back; it is one quad");
+    left = pixel(image, 0.42, 0.5);
+    right = pixel(image, 0.58, 0.5);
+    outside = pixel(image, 0.95, 0.5);
+    upper = pixel(image, 0.5, 0.36);
+    lower = pixel(image, 0.5, 0.64);
+    printf("  left (%d %d %d), right (%d %d %d), outside (%d %d %d), upper (%d %d %d), lower (%d %d %d)\n",
+        left[0], left[1], left[2], right[0], right[1], right[2], outside[0], outside[1], outside[2],
+        upper[0], upper[1], upper[2], lower[0], lower[1], lower[2]);
+    check(!IS_CLEAR(left) && !IS_CLEAR(right) && abs(left[0] - left[2]) < 12 && abs(right[0] - right[2]) < 12 &&
+        right[0] > left[0] + 30, "grey, brighter where the value is higher");
+    check(IS_CLEAR(outside), "the quad reaches past the box, and is not drawn there");
+    upperClear = IS_CLEAR(upper);
+    lowerClear = IS_CLEAR(lower);
+    check(upperClear != lowerClear, "the missing rows are left out, the others drawn");
+
+    vt_set_float(engine, plane, property("slice.windowMin"), 0.0f);
+    vt_set_float(engine, plane, property("slice.windowMax"), 1.0f);
+    vt_set_int(engine, plane, property("slice.contours"), 1);
+    vt_set_color(engine, plane, property("slice.contourColor"), (vt_color){1, 0, 0, 1});
+    vt_set_float(engine, plane, property("slice.contourWidth"), 0.02f);
+    for (i = 0; i < 3; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    left = pixel(image, 0.42, 0.5);
+    /* The window is 0 to 1 and the one level 0.5: the line at x = 0.5, a quarter of the box right of centre. */
+    middle = pixel(image, 0.5 + (0.58 - 0.42) * 0.5 * 0.5 / 0.34, 0.5);
+    printf("  window 0 to 1: left (%d %d %d), on the contour (%d %d %d)\n", left[0], left[1], left[2], middle[0], middle[1], middle[2]);
+    check(left[0] < 12 && left[1] < 12 && left[2] < 12, "below the window, the first colour");
+    check(middle[0] > 180 && middle[1] < 80 && middle[2] < 80, "the contour line at the window's middle, in its colour");
+#undef IS_CLEAR
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(image);
+}
+
 int main(void)
 {
     vtv_register_types();
+    slice();
     opacityFunctions();
     skipping();
     channels();

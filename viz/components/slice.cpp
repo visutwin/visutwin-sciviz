@@ -7,23 +7,77 @@
 #include "finite.h"
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <tuple>
 #include <vector>
 
+#include "framework/components/componentSystem.h"
+#include "framework/components/render/primitiveGeometry.h"
+#include "framework/components/render/renderComponent.h"
+#include "framework/engine.h"
 #include "framework/entity.h"
+#include "platform/graphics/blendState.h"
+#include "platform/graphics/depthState.h"
+#include "platform/graphics/texture.h"
+#include "scene/materials/shaderMaterial.h"
 #include "scene/materials/standardMaterial.h"
+#include "scene/mesh.h"
+#include "scene/meshInstance.h"
+#include "scene/shader-lib/slangShaders.h"
+#include "spdlog/spdlog.h"
 
 #include "../algorithms/contourExtractor3d.h"
 #include "../algorithms/cuttingPlane3d.h"
 #include "../algorithms/meshFilters.h"
+#include "../bridge/volumeTexture3d.h"
 #include "../data/transferFunctionPresets.h"
+#include "../data/transferFunctionTexture.h"
+#include "../rendering/sliceShader.h"
 #include "../types/gridHelpers3d.h"
 #include "coloredMesh.h"
 
 namespace vis
 {
     using namespace visutwin::canvas;
+
+    namespace
+    {
+        // As the volume renderer uploads them: far below any data, so the shader can tell.
+        constexpr float kMissingValue = -3.0e38f;
+        constexpr int kTransferTexels = 256;
+        constexpr int kRangeResolution = 64;
+
+        void clampToEdge(Texture& texture)
+        {
+            texture.setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture.setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture.setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        }
+    }
+
+    class Slice::GpuMaterial final : public ShaderMaterial
+    {
+    public:
+        using ShaderMaterial::ShaderMaterial;
+
+        void setData(const SliceShaderData& data)
+        {
+            if (std::memcmp(&_data, &data, sizeof(data)) != 0) {
+                _data = data;
+                markUniformsDirty();
+            }
+        }
+
+        const void* customUniformData(size_t& outSize) const override
+        {
+            outSize = sizeof(_data);
+            return &_data;
+        }
+
+    private:
+        SliceShaderData _data;
+    };
 
     Slice::Slice()
         : _material(detail_components::vertexColorMaterial("slice", 0.2f, true))
@@ -34,7 +88,14 @@ namespace vis
         }
     }
 
-    Slice::~Slice() = default;
+    Slice::~Slice()
+    {
+        // The material keeps raw pointers to the textures.
+        if (_gpuMaterial) {
+            _gpuMaterial->setBaseColorTexture(nullptr);
+            _gpuMaterial->setEmissiveTexture(nullptr);
+        }
+    }
 
     void Slice::setPosition(const Vector3& value)
     {
@@ -92,17 +153,229 @@ namespace vis
     void Slice::initialize() { refresh(); }
     void Slice::update(float /*dt*/) { refresh(); }
 
+    float Slice::valueMin() const
+    {
+        sampleRange();
+        return _valueMin;
+    }
+
+    float Slice::valueMax() const
+    {
+        sampleRange();
+        return _valueMax;
+    }
+
+    int Slice::contourLineCount() const
+    {
+        if (!_gpuDrawn) {
+            return _contourLineCount;
+        }
+        // The shader draws a level wherever the slice crosses it: count those its values reach.
+        sampleRange();
+        const auto [lo, hi] = window();
+        int crossed = 0;
+        for (int i = 0; i < _contours && hi > lo; ++i) {
+            const float level = lo + (hi - lo) * static_cast<float>(i + 1) / static_cast<float>(_contours + 1);
+            crossed += _valueMin < level && level < _valueMax ? 1 : 0;
+        }
+        return crossed;
+    }
+
+    void Slice::sampleRange() const
+    {
+        if (!_gpuDrawn || !_volume || !_volume->valid()) {
+            return;     // Cpu mode measured it while building the mesh
+        }
+        const RangeKey key{_volume.get(), _volume->version, _position, _normal};
+        if (_hasSampled && key == _sampledFor) {
+            return;
+        }
+        _sampledFor = key;
+        _hasSampled = true;
+        const Domain3D& d = _volume->domain;
+        Plane3D plane;
+        for (size_t a = 0; a < 3; ++a) {
+            plane.point[a] = d.min[a] + _position[a] * (d.max[a] - d.min[a]);
+        }
+        plane.normal = vecmath::normalize(_normal);
+        CuttingPlaneParams sampling;
+        sampling.resolution = kRangeResolution;
+        const SliceImage2D image = CuttingPlane3D::extractSlice(*_volume, plane, sampling);
+        float least = std::numeric_limits<float>::max(), largest = std::numeric_limits<float>::lowest();
+        for (const Vec3f& p : image.positions) {
+            if (d.contains(p)) {
+                const float value = _volume->sampleTrilinear(p);
+                least = std::min(least, value);
+                largest = std::max(largest, value);
+            }
+        }
+        _valueMin = least <= largest ? least : 0.0f;
+        _valueMax = least <= largest ? largest : 0.0f;
+    }
+
+    void Slice::releaseGpu()
+    {
+        if (!_gpuDrawn) {
+            return;
+        }
+        _gpuDrawn = false;
+        _hasSampled = false;
+        if (Entity* e = entity()) {
+            if (auto* render = e->findComponent<RenderComponent>()) {
+                detail_components::removeDrawn(*render, _gpuMaterial.get());
+            }
+        }
+        _gpuMaterial->setBaseColorTexture(nullptr);
+        _gpuMaterial->setEmissiveTexture(nullptr);
+        _volumeTexture.reset();
+        _transferTexture.reset();
+        _uploadedVolume = nullptr;
+        _uploadedTransfer = -1;
+    }
+
+    bool Slice::drawGpu()
+    {
+        if (_gpuUnavailable) {
+            return false;
+        }
+        Entity* e = entity();
+        Engine* engine = e ? e->findEngine() : nullptr;
+        GraphicsDevice* device = engine && engine->graphicsDevice() ? engine->graphicsDevice().get() : nullptr;
+        if (!device) {
+            return false;
+        }
+        if (!_gpuMaterial) {
+            auto shader = getOrCreateSlangShaderFromSource(device, "viz-slice", kSliceShaderSource);
+            if (!shader) {
+                spdlog::info("[slice] the slice shader did not compile on this device; drawn on the CPU instead");
+                _gpuUnavailable = true;
+                return false;
+            }
+            _gpuMaterial = std::make_shared<GpuMaterial>("vizSlice", shader);
+            _gpuMaterial->setCullMode(CullMode::CULLFACE_NONE);
+            _gpuBlended = false;
+        }
+
+        if (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version) {
+            auto uploaded = VolumeTexture3D::createFrom(*_volume, device, kMissingValue);
+            if (!uploaded || !uploaded->texture) {
+                return false;
+            }
+            clampToEdge(*uploaded->texture);
+            _gpuMaterial->setBaseColorTexture(uploaded->texture.get());
+            _volumeTexture = std::move(uploaded->texture);   // after the rebind: frees the old one
+            _uploadedVolume = _volume.get();
+            _uploadedVersion = _volume->version;
+        }
+        if (_uploadedTransfer != _transferFunction) {
+            const TransferFunction1D colors = presets::byName(presets::names()[static_cast<size_t>(_transferFunction)]);
+            auto uploaded = TransferFunctionTexture::create(colors, device, kTransferTexels);
+            if (!uploaded || !uploaded->texture) {
+                return false;
+            }
+            clampToEdge(*uploaded->texture);
+            _gpuMaterial->setEmissiveTexture(uploaded->texture.get());
+            _transferTexture = std::move(uploaded->texture);
+            _uploadedTransfer = _transferFunction;
+        }
+
+        const float opacity = _material->opacity();
+        if (const bool blended = opacity < 1.0f; blended != _gpuBlended || !_gpuDrawn) {
+            auto blend = std::make_shared<BlendState>();
+            if (blended) {
+                blend->setColorOp(BLENDEQUATION_ADD);
+                blend->setColorSrcFactor(BLENDMODE_SRC_ALPHA);
+                blend->setColorDstFactor(BLENDMODE_ONE_MINUS_SRC_ALPHA);
+                blend->setAlphaOp(BLENDEQUATION_ADD);
+                blend->setAlphaSrcFactor(BLENDMODE_ONE);
+                blend->setAlphaDstFactor(BLENDMODE_ONE_MINUS_SRC_ALPHA);
+                blend->setEnabled(true);
+            }
+            _gpuMaterial->setBlendState(blend);
+            _gpuMaterial->setDepthState(blended ? std::make_shared<DepthState>(DepthState::noWrite()) : DepthState::defaultState());
+            _gpuMaterial->setTransparent(blended);
+            _gpuBlended = blended;
+        }
+
+        const auto [lo, hi] = window();
+        SliceShaderParams params;
+        params.domain = _volume->domain;
+        params.dims = _volume->dims;
+        params.position = _position;
+        params.normal = _normal;
+        params.windowMin = lo;
+        params.windowMax = hi;
+        params.contours = _contours;
+        params.contourColor = {_contourColor.r, _contourColor.g, _contourColor.b};
+        params.contourWidth = _contourWidth;
+        params.opacity = opacity;
+        _gpuMaterial->setData(sliceShaderData(params));
+
+        auto* render = e->findComponent<RenderComponent>();
+        if (!_gpuDrawn) {
+            if (!_quad) {
+                PrimitiveGeometry quad;
+                quad.positions = {-0.5f, -0.5f, 0.0f, 0.5f, -0.5f, 0.0f, 0.5f, 0.5f, 0.0f, -0.5f, 0.5f, 0.0f};
+                quad.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+                quad.uvs = {0, 1, 1, 1, 1, 0, 0, 0};
+                quad.indices = {0, 1, 2, 0, 2, 3};
+                _quad = createMeshFromGeometry(engine->graphicsDevice(), quad);
+            }
+            if (!_quad) {
+                return false;
+            }
+            if (!render) {
+                render = static_cast<RenderComponent*>(e->addComponent<RenderComponent>());
+                if (!render) {
+                    spdlog::warn("[slice] entity '{}' cannot have a render component; nothing drawn", e->name());
+                    return false;
+                }
+                _ownsRenderComponent = true;
+            }
+            render->setType("asset");
+            detail_components::removeDrawn(*render, _material.get());   // a CPU slice it replaces
+            auto instance = std::make_unique<MeshInstance>(_quad, _gpuMaterial, e);
+            instance->setCastShadows(false);
+            instance->setReceiveShadows(false);
+            render->addMeshInstance(std::move(instance));
+            _gpuDrawn = true;
+            _hasComputed = false;
+        }
+
+        // The quad overshoots the box; what is drawn is the plane's cut through it.
+        if (render) {
+            const Domain3D d = sliceBounds(params);
+            BoundingBox local;
+            local.setCenter(Vector3((d.min[0] + d.max[0]) * 0.5f, (d.min[1] + d.max[1]) * 0.5f, (d.min[2] + d.max[2]) * 0.5f));
+            local.setHalfExtents(d.extentX() * 0.5f, d.extentY() * 0.5f, d.extentZ() * 0.5f);
+            BoundingBox worldBox;
+            worldBox.setFromTransformedAabb(local, e->worldTransform());
+            for (MeshInstance* instance : render->meshInstances()) {
+                if (instance && instance->material() == _gpuMaterial.get()) {
+                    instance->setCustomAabb(worldBox);
+                }
+            }
+        }
+        _triangleCount = 2;
+        return true;
+    }
+
     void Slice::refresh()
     {
         if (!_volume || !_volume->valid()) {
+            releaseGpu();
             if (_hasComputed) {
                 _hasComputed = false;
-                _triangleCount = _contourLineCount = 0;
-                _valueMin = _valueMax = 0.0f;
                 detail_components::show(entity(), TubeMesh{}, _material, _ownsRenderComponent, "slice");
             }
+            _triangleCount = _contourLineCount = 0;
+            _valueMin = _valueMax = 0.0f;
             return;
         }
+        if (_mode == Mode::Gpu && drawGpu()) {
+            return;
+        }
+        releaseGpu();
         const Key key{_volume.get(), _volume->version, _position, _normal, _resolution, _transferFunction, _autoWindow,
             _windowMin, _windowMax, _contours, _contourColor.r, _contourColor.g, _contourColor.b, _contourWidth};
         if (_hasComputed && key == _computed) {
@@ -218,5 +491,8 @@ namespace vis
         detail_components::show(entity(), mesh, _material, _ownsRenderComponent, "slice");
     }
 
-    const Material* Slice::drawnMaterial() const { return _material.get(); }
+    const Material* Slice::drawnMaterial() const
+    {
+        return _gpuDrawn ? static_cast<const Material*>(_gpuMaterial.get()) : _material.get();
+    }
 }
