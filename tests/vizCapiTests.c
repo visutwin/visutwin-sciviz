@@ -566,6 +566,8 @@ int main(void)
                 vtv_data_set_origin(engine, 987654321u, place) == VT_ERROR_NOT_FOUND &&
                 vtv_data_get_origin(engine, density, got) == VT_OK && got[1] == place[1],
                 "an origin that is not a number, or no such data, is refused and nothing changes");
+            got[0] = got[1] = got[2] = 0.0;
+            vtv_data_set_origin(engine, density, got);
         }
         check(vtv_data_set_axis(engine, density, 3, "w", "") == VT_ERROR_INVALID_ARGUMENT &&
             vtv_data_set_axis(engine, 987654321u, 0, "x", "") == VT_ERROR_NOT_FOUND, "a fourth axis, or no such volume, is refused");
@@ -589,6 +591,25 @@ int main(void)
             strcmp(text, "depth") == 0 &&
             vt_get_string(engine, frame, property("volumeAxes.tickLabelsY"), text, sizeof(text), &length) == VT_OK &&
             strcmp(text, "-1 0 1") == 0, "a title of its own and fewer ticks");
+        {
+            /* The box stays -1 to 1; its place in the data's coordinates moves the labels. */
+            const double place[3] = {1000.0, 0.0, 2500000.0};
+            const double zero[3] = {0.0, 0.0, 0.0};
+            check(vtv_data_set_origin(engine, density, place) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_get_string(engine, frame, property("volumeAxes.tickLabelsX"), text, sizeof(text), &length) == VT_OK &&
+                strcmp(text, "999 1000 1001") == 0 &&
+                vt_get_string(engine, frame, property("volumeAxes.tickLabelsY"), text, sizeof(text), &length) == VT_OK &&
+                strcmp(text, "-1 0 1") == 0,
+                "a volume with an origin: the ticks are labelled in the data's own coordinates");
+            check(vt_get_string(engine, frame, property("volumeAxes.tickLabelsZ"), text, sizeof(text), &length) == VT_OK &&
+                strcmp(text, "2.499999 2.500000 2.500001") == 0 &&
+                vt_get_string(engine, frame, property("volumeAxes.captionZ"), text, sizeof(text), &length) == VT_OK &&
+                strstr(text, "10^6") != NULL,
+                "far off, a power of a thousand goes to the caption and the labels keep the digits that differ");
+            check(vtv_data_set_origin(engine, density, zero) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                vt_get_string(engine, frame, property("volumeAxes.tickLabelsX"), text, sizeof(text), &length) == VT_OK &&
+                strcmp(text, "-1 0 1") == 0, "and back at zero they are the box's again");
+        }
         check(vt_get_int(engine, frame, property("volumeAxes.edgeX"), &edge) == VT_OK && edge == 0 &&
             vt_get_bool(engine, frame, property("volumeAxes.hasText"), &has) == VT_OK && has == 0,
             "with no camera the axes are at the box's low corner; with no font there is no text");

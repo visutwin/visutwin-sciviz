@@ -92,6 +92,7 @@ namespace vis
         /// An axis's tick labels joined by spaces ("-2 0 2").
         [[nodiscard]] const std::string& tickLabels(int axis) const { return _tickLabels[index(axis)]; }
         /// An axis's ends, in data coordinates.
+        /// In the box's coordinates; the tick labels add the data's origin (Domain3D::origin).
         [[nodiscard]] float rangeMin(int axis) const { return _box.min[index(axis)]; }
         [[nodiscard]] float rangeMax(int axis) const { return _box.max[index(axis)]; }
         /// Whether the labels and titles are drawn (a font and a screen are there).

@@ -228,6 +228,7 @@ namespace vis
             for (int a = 0; a < 3; ++a) {
                 key.add(box.min[a]);
                 key.add(box.max[a]);
+                key.add(box.origin[a]);
                 key.add(names[a]);
                 key.add(units[a]);
                 key.add(_titles[a]);
@@ -272,7 +273,13 @@ namespace vis
 
         static constexpr const char* kNames[3] = {"x", "y", "z"};
         for (int a = 0; a < 3; ++a) {
-            _axes[a].scale = niceTicks(_box.min[a], _box.max[a], _tickCount);
+            // Ticks fall on round numbers of the data's own coordinates and are labelled in them;
+            // their values are then brought back into the box, where they are drawn.
+            const double origin = _box.origin[static_cast<size_t>(a)];
+            _axes[a].scale = niceTicks(origin + double(_box.min[a]), origin + double(_box.max[a]), _tickCount);
+            for (auto& tick : _axes[a].scale.ticks) {
+                tick.value -= origin;
+            }
             const std::string_view name = !_titles[a].empty() ? std::string_view(_titles[a])
                                         : !names[a].empty() ? std::string_view(names[a]) : std::string_view(kNames[a]);
             _captions[a] = axisCaption(name, units[a], _axes[a].scale.exponent);
