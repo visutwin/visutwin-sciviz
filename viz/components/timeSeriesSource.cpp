@@ -18,6 +18,7 @@
 #include "streamSurface.h"
 #include "streamlines.h"
 #include "volumeRender.h"
+#include "../temporal/frameBlend.h"
 
 namespace vis
 {
@@ -40,6 +41,29 @@ namespace vis
         if (!std::isfinite(value)) return;
         _time = value;
         _followLatest = false;
+    }
+
+    template <class T>
+    std::shared_ptr<const T> TimeSeriesSource::shown(const TimeSeries<T>& series, Mixed<T>& mixed)
+    {
+        const auto frames = series.frames();
+        if (frames.empty()) {
+            return nullptr;
+        }
+        const auto b = TimeSeries<T>::bracket(frames, _time);
+        _frameIndex = static_cast<int>(b.lower);
+        _frameTime = frames[b.lower].time;
+        const std::shared_ptr<const T>& from = frames[b.lower].data;
+        const std::shared_ptr<const T>& to = frames[b.upper].data;
+        if (!_interpolate || b.lower == b.upper || !(b.alpha > 0.0f) || !from || !to) {
+            mixed = {};
+            return from;
+        }
+        if (mixed.a != from.get() || mixed.b != to.get() || mixed.alpha != b.alpha || !mixed.data) {
+            mixed = {from.get(), to.get(), b.alpha, blendFrames(*from, *to, b.alpha)};
+        }
+        // Frames not sampled alike cannot be mixed: the one in force.
+        return mixed.data ? mixed.data : from;
     }
 
     void TimeSeriesSource::initialize() { refresh(); }
@@ -86,21 +110,16 @@ namespace vis
         if (!e) {
             return;
         }
-        size_t index = 0;
         if (hasSets) {
-            const DataSets::Frame frame = _dataSets->at(_time, &index);
-            _frameIndex = static_cast<int>(index);
-            _frameTime = frame.time;
-            if (auto* s = sibling<DataSetSource>(*e)) s->setDataSet(frame.data);
+            const auto data = shown(*_dataSets, _mixedSet);
+            if (auto* s = sibling<DataSetSource>(*e)) s->setDataSet(data);
         }
         if (hasFields) {
-            const Fields::Frame frame = _fields->at(_time, &index);
-            _frameIndex = static_cast<int>(index);
-            _frameTime = frame.time;
-            if (auto* s = sibling<Streamlines>(*e)) s->setField(frame.data);
-            if (auto* s = sibling<StreamSurfaceComponent>(*e)) s->setField(frame.data);
-            if (auto* s = sibling<Glyphs>(*e)) s->setField(frame.data);
-            if (auto* s = sibling<Probe>(*e)) s->setField(frame.data);
+            const auto data = shown(*_fields, _mixedField);
+            if (auto* s = sibling<Streamlines>(*e)) s->setField(data);
+            if (auto* s = sibling<StreamSurfaceComponent>(*e)) s->setField(data);
+            if (auto* s = sibling<Glyphs>(*e)) s->setField(data);
+            if (auto* s = sibling<Probe>(*e)) s->setField(data);
             // Pathlines trace through all of it: given again only when it has changed.
             if (auto* lines = sibling<Pathlines>(*e)) {
                 const uint64_t version = _fields->version();
@@ -119,13 +138,11 @@ namespace vis
             }
         }
         if (hasVolumes) {
-            const Volumes::Frame frame = _volumes->at(_time, &index);
-            _frameIndex = static_cast<int>(index);
-            _frameTime = frame.time;
-            if (auto* s = sibling<Isosurface>(*e)) s->setVolume(frame.data);
-            if (auto* s = sibling<VolumeRender>(*e)) s->setVolume(frame.data);
-            if (auto* s = sibling<Slice>(*e)) s->setVolume(frame.data);
-            if (auto* s = sibling<Probe>(*e)) s->setVolume(frame.data);   // a probe reads the volume when there are both
+            const auto data = shown(*_volumes, _mixedVolume);
+            if (auto* s = sibling<Isosurface>(*e)) s->setVolume(data);
+            if (auto* s = sibling<VolumeRender>(*e)) s->setVolume(data);
+            if (auto* s = sibling<Slice>(*e)) s->setVolume(data);
+            if (auto* s = sibling<Probe>(*e)) s->setVolume(data);   // a probe reads the volume when there are both
         }
     }
 }

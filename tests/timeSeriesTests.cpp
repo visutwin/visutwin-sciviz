@@ -14,6 +14,7 @@
 #include "support/check.h"
 #include "viz/insitu/coProcessingStore.h"
 #include "viz/insitu/inSituAdaptor.h"
+#include "viz/temporal/frameBlend.h"
 #include "viz/temporal/inSituSeries.h"
 #include "viz/temporal/timeSeries.h"
 #include "viz/types/timeVaryingSampler3d.h"
@@ -190,6 +191,33 @@ int main()
         check(taken >= 1 && density->size() <= 4 && increasing && near(density->timeMax(), 4.9, 1e-9) &&
                   density->latest().data->data[0] == 49.0f,
             "a co-processing store published from another thread: its frames in order, ending at the last");
+    }
+
+    std::cout << "\na frame between two\n";
+    {
+        auto a = uniform(1.0f), b = uniform(3.0f);
+        a->quantity = "pressure";
+        b->missing.assign(8, 0);
+        b->missing[5] = 1;
+        const auto mid = blendFrames(*a, *b, 0.25f);
+        check(mid && mid->data[0] == 1.5f && mid->data[7] == 1.5f && mid->quantity == "pressure" && mid->version != a->version,
+            "two volumes mixed: a quarter of the way, with the first's names and a version of its own");
+        check(mid && mid->isMissing(5) && !mid->isMissing(4), "a sample missing in either is missing");
+        auto other = std::make_shared<Volume3D>();
+        other->resize({3, 2, 2});
+        check(!blendFrames(*a, *other, 0.5f), "volumes not sampled alike are not mixed");
+        const auto f = blendFrames(*flow(2.0f), *flow(4.0f), 0.5f);
+        check(f && f->values[0][0] == 3.0f && f->values[7][1] == 0.0f, "two vector fields, each component");
+
+        DataSet from, to;
+        from.set("p", DataSet::Scalar(a));
+        from.set("v", DataSet::Vector(flow(2.0f)));
+        from.set("only", DataSet::Scalar(a));
+        to.set("p", DataSet::Scalar(b));
+        to.set("v", DataSet::Vector(flow(4.0f)));
+        const auto set = blendFrames(from, to, 0.5f);
+        check(set->size() == 3 && set->scalar("p")->data[0] == 2.0f && set->vector("v")->values[0][0] == 3.0f && set->scalar("only") == a,
+            "two data sets: arrays in both are mixed by name, one in the first alone is kept");
     }
 
     std::cout << "\nwhat a cache has loaded\n";

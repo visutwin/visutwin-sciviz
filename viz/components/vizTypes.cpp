@@ -680,6 +680,8 @@ namespace vis
                 .property("playing", &S::playing, &S::setPlaying)
                     .describe("The time advances by `speed` a second (not while following the latest).")
                 .property("speed", &S::speed, &S::setSpeed)
+                .property("interpolate", &S::interpolate, &S::setInterpolate)
+                    .describe("Between two frames their samples are mixed for the time shown, so playing flows where it would step.")
                 .property("loop", &S::loop, &S::setLoop)
                     .describe("At an end, playing starts again from the other; off, it stops there.")
                 .property("timeMin", &S::timeMin)

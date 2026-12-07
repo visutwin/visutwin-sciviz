@@ -145,7 +145,10 @@ int main(const int argc, char** argv)
         spdlog::error("A viz script is missing");
         return 1;
     }
-    for (auto* source : sources) source->setDataSets(results);
+    for (auto* source : sources) {
+        source->setDataSets(results);
+        source->setInterpolate(true);   // the record plays smoothly between steps
+    }
     // Optionally start with the slice on speed: visutwin-insitu-series speed
     const bool startOnSpeed = argc > 1 && std::string_view(argv[1]) == "speed";
     sets[0]->setScalar(startOnSpeed ? "velocity" : "density");

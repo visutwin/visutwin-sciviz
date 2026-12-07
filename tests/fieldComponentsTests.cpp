@@ -748,6 +748,24 @@ int main()
         for (int i = 0; i < 12; ++i) engine->update(frame);
         check(!source->playing() && near(source->time(), 3.0f, 1e-6f), "without looping it stops there");
 
+        // Between frames: the ramp times 1 at 0, times 2 at 1.
+        write(*e, "timeSeries.time", 0.25f);
+        engine->update(frame);
+        engine->update(frame);
+        check(slice->volume() == a && near(probe->value(), 1.0f, 1e-5f), "between two frames, the earlier one is shown");
+        check(write(*e, "timeSeries.interpolate", true), "interpolating is switched on by name");
+        engine->update(frame);
+        engine->update(frame);
+        const auto mixed = slice->volume();
+        check(mixed && mixed != a && mixed != b && near(probe->value(), 1.25f, 1e-5f) && read<int>(*e, "timeSeries.frameIndex") == 0,
+            "interpolating, a frame mixed for that time: a quarter of the way");
+        engine->update(frame);
+        check(slice->volume() == mixed, "kept while the time stays");
+        write(*e, "timeSeries.time", 1.0f);
+        engine->update(frame);
+        check(slice->volume() == b, "on a frame's own time, that frame itself");
+        write(*e, "timeSeries.interpolate", false);
+
         // Vector fields: glyphs take the frame in force, pathlines the whole series.
         Entity* flowEntity = addEntity(*engine, "FlowSeries");
         auto* glyphs = added<Glyphs>(*flowEntity, "glyphs");

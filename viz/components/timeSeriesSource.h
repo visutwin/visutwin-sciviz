@@ -58,6 +58,11 @@ namespace vis
         void setPlaying(const bool value) { _playing = value; }
         [[nodiscard]] float speed() const { return _speed; }
         void setSpeed(const float value) { if (std::isfinite(value)) _speed = value; }
+        /// Between two frames, their samples are mixed for the time shown (where they are sampled
+        /// alike), so playing flows where it would step. Each new time makes and uploads a frame
+        /// of its own; pathlines take the series as it is either way.
+        [[nodiscard]] bool interpolate() const { return _interpolate; }
+        void setInterpolate(const bool value) { _interpolate = value; }
         /// At an end, playing starts again from the other; off, it stops there.
         [[nodiscard]] bool loop() const { return _loop; }
         void setLoop(const bool value) { _loop = value; }
@@ -85,6 +90,7 @@ namespace vis
         std::shared_ptr<Fields> _fields;
         std::shared_ptr<DataSets> _dataSets;
         bool _followLatest = true;
+        bool _interpolate = false;
         bool _playing = false;
         bool _loop = true;
         float _speed = 1.0f;
@@ -92,6 +98,21 @@ namespace vis
 
         double _timeMin = 0.0, _timeMax = 0.0, _frameTime = 0.0;
         int _frameCount = 0, _frameIndex = -1;
+
+        // The last frame mixed of each kind, kept while the time stays.
+        template <class T>
+        struct Mixed
+        {
+            const T* a = nullptr;
+            const T* b = nullptr;
+            float alpha = 0.0f;
+            std::shared_ptr<const T> data;
+        };
+        template <class T>
+        std::shared_ptr<const T> shown(const TimeSeries<T>& series, Mixed<T>& mixed);
+        Mixed<Volume3D> _mixedVolume;
+        Mixed<VectorField3D> _mixedField;
+        Mixed<DataSet> _mixedSet;
 
         // The pathlines last given the series, and at which version.
         const void* _pathlinesGiven = nullptr;
