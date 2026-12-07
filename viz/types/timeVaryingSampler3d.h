@@ -90,7 +90,7 @@ namespace vis
 
             const float tUnits = time / timestepDuration;
             const float maxT   = static_cast<float>(totalTimesteps - 1);
-            const float clamped = std::clamp(tUnits, 0.0f, maxT);
+            const float clamped = std::isnan(tUnits) ? 0.0f : std::clamp(tUnits, 0.0f, maxT);
 
             const int i0 = std::clamp(static_cast<int>(std::floor(clamped)), 0, totalTimesteps - 1);
             const int i1 = std::clamp(i0 + 1, 0, totalTimesteps - 1);
@@ -139,7 +139,7 @@ namespace vis
 
             const float tUnits = time / timestepDuration;
             const float maxT   = static_cast<float>(snapshots.size() - 1);
-            const float clamped = std::clamp(tUnits, 0.0f, maxT);
+            const float clamped = std::isnan(tUnits) ? 0.0f : std::clamp(tUnits, 0.0f, maxT);
 
             const int i0 = std::clamp(static_cast<int>(std::floor(clamped)), 0,
                                       static_cast<int>(snapshots.size()) - 1);
@@ -214,7 +214,8 @@ namespace vis
         assert(totalTimesteps > 0);
         assert(timestepDuration > 0.0f);
         return [cache, totalTimesteps, timestepDuration](const Vec3f& pos, const float time) -> float {
-            const float t = std::clamp(time / timestepDuration, 0.0f, static_cast<float>(totalTimesteps - 1));
+            const float t = std::isnan(time) ? 0.0f
+                : std::clamp(time / timestepDuration, 0.0f, static_cast<float>(totalTimesteps - 1));
             const int i0 = std::clamp(static_cast<int>(std::floor(t)), 0, totalTimesteps - 1);
             const int i1 = std::min(i0 + 1, totalTimesteps - 1);
             const float alpha = t - static_cast<float>(i0);

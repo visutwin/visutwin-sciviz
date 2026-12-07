@@ -79,6 +79,11 @@ visutwin_viz_add_unit_test(visutwin-viz-numerical-regression-tests numerical-reg
 visutwin_viz_add_unit_test(visutwin-viz-core-types-regression-tests core-types-regression
     coreTypesRegressionTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-untrusted-input-tests untrusted-input untrustedInputTests.cpp)
+# Its loader half (DDS, PVM, DEM, FlyWire, Isabel) logs through spdlog: built when there is one.
+find_package(spdlog CONFIG QUIET)
+if(TARGET spdlog::spdlog)
+    target_link_libraries(visutwin-viz-untrusted-input-tests PRIVATE spdlog::spdlog)
+endif()
 visutwin_viz_add_unit_test(visutwin-viz-temporal-tests temporal temporalTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-insitu-concurrency-tests insitu-concurrency
     insituConcurrencyTests.cpp LABELS insitu)

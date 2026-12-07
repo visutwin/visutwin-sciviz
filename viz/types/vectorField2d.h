@@ -56,7 +56,8 @@ namespace vis
 
         [[nodiscard]] Vec2f sampleNearest(const Vec2f worldPos) const
         {
-            if (!valid()) {
+            // A NaN coordinate survives the clamp, and casting it is UB.
+            if (!valid() || std::isnan(worldPos[0]) || std::isnan(worldPos[1])) {
                 return {0.0f, 0.0f};
             }
 

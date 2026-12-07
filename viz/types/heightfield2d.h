@@ -67,7 +67,8 @@ namespace vis
         /// Bilinear elevation at a world position; nodata outside the grid.
         [[nodiscard]] float sampleBilinear(const double worldXPos, const double worldYPos) const
         {
-            if (!valid()) return nodata;
+            // A NaN coordinate survives the clamp, and casting it is UB.
+            if (!valid() || std::isnan(worldXPos) || std::isnan(worldYPos)) return nodata;
 
             const double fx = (worldXPos - xllcorner) / cellsize;
             const double fy = (worldYPos - yllcorner) / cellsize;

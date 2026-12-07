@@ -8,6 +8,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "support/check.h"
@@ -21,9 +22,12 @@
 #include "viz/data/transferFunction.h"
 #include "viz/dataFlow.h"
 #include "viz/nodes/sensorDataNode.h"
+#include "viz/types/heightfield2d.h"
 #include "viz/types/rectilinearGrid3d.h"
 #include "viz/types/tensorField3d.h"
+#include "viz/types/timeVaryingSampler3d.h"
 #include "viz/types/unstructuredGrid3d.h"
+#include "viz/types/vectorField2d.h"
 #include "viz/types/vectorField3d.h"
 #include "viz/volume.h"
 
@@ -146,6 +150,30 @@ int main()
         check(grid.sampleTrilinear({kNaN, 1.0f, 1.0f}) == 0.0f && grid.sampleNearest({1.0f, kNaN, 1.0f}) == 0.0f &&
                   grid.sampleTrilinear({1.0f, 1.0f, 1.0f}) == 5.0f,
             "rectilinear grid: zero at a NaN position");
+    }
+    {
+        VectorField2D field;
+        field.domain = Domain2D{{0, 0}, {1, 1}};
+        field.resize({4, 4});
+        std::fill(field.values.begin(), field.values.end(), Vec2f{1, 2});
+        check(field.sampleNearest({kNaN, 0.5f}) == Vec2f{0, 0} && field.sampleNearest({0.5f, 0.5f}) == Vec2f{1, 2},
+            "VectorField2D: zero at a NaN position");
+
+        Heightfield2D terrain;
+        terrain.cols = terrain.rows = 3;
+        terrain.data.assign(9, 4.0f);
+        check(terrain.sampleBilinear(std::nan(""), 1.0) == terrain.nodata && terrain.sampleBilinear(1.0, 1.0) == 4.0f,
+            "heightfield: nodata at a NaN position");
+
+        auto a = std::make_shared<VectorField3D>();
+        a->domain = Domain3D{{0, 0, 0}, {1, 1, 1}};
+        a->resize({2, 2, 2});
+        std::fill(a->values.begin(), a->values.end(), Vec3f{1, 0, 0});
+        auto b = std::make_shared<VectorField3D>(*a);
+        std::fill(b->values.begin(), b->values.end(), Vec3f{3, 0, 0});
+        const auto sampler = makeTimeVaryingSampler(std::vector<std::shared_ptr<const VectorField3D>>{a, b});
+        check(sampler({0.5f, 0.5f, 0.5f}, kNaN) == Vec3f{1, 0, 0} && near(sampler({0.5f, 0.5f, 0.5f}, 0.5f)[0], 2.0f, 1.0e-6f),
+            "snapshot sampler: a NaN time samples the first timestep");
     }
     {
         const TransferFunction1D tf({{0.2f, Vec4f{1, 0, 0, 1}}, {0.8f, Vec4f{0, 0, 1, 1}}});
