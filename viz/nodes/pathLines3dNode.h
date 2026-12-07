@@ -1,16 +1,7 @@
 //
-// 3D pathline tracing dataflow node.
-//
-// Produces a LineSet3D of pathlines from a time-varying velocity field
-// and a set of seed points. Time information comes from EvalContext.
-//
-// Accepts any registered vector field type — analytic fields drive a
-// true time-varying sampler (v = f(x, t)); every other registered type
-// is wrapped as steady (time parameter ignored). The dispatch lives in
-// fieldInterfaceRegistry3d.h::asTimeVaryingSampler3D.
-//
-// For cache-backed discrete fields (e.g. Isabel wind), construct the
-// TimeVaryingSampler3D externally and set it via setExternalSampler().
+// 3D pathline dataflow node: seeds + time-varying velocity field -> LineSet3D, with time from
+// EvalContext. Analytic fields are sampled as v = f(x, t); other fields are treated as steady.
+// For cache-backed discrete fields, pass a sampler via setExternalSampler().
 //
 
 #pragma once
@@ -39,8 +30,6 @@ namespace vis
         {
         }
 
-        // ── Configuration ────────────────────────────────────────────
-
         void setVectorFieldInput(std::shared_ptr<DataflowNode> input)
         {
             vectorFieldInput_ = std::move(input);
@@ -61,8 +50,7 @@ namespace vis
             return traceParams_;
         }
 
-        /// Set an external time-varying sampler (e.g. cache-backed).
-        /// When set, this overrides the sampler derived from the input node.
+        /// Overrides the sampler derived from the input node (e.g. a cache-backed one).
         void setExternalSampler(TimeVaryingSampler3D sampler, const Domain3D& domain)
         {
             externalSampler_ = std::move(sampler);
@@ -76,12 +64,8 @@ namespace vis
             hasExternalSampler_ = false;
         }
 
-        /// Whether to use EvalContext time as the pathline start time.
-        /// If true, pathlines start at ctx.timestep (in timestep units).
-        /// If false, uses traceParams_.startTime directly.
+        /// If true, pathlines start at ctx.timestep; otherwise at traceParams_.startTime.
         void setUseContextTime(bool use) { useContextTime_ = use; }
-
-        // ── DataflowNode interface ───────────────────────────────────
 
         std::span<const PortDesc> inputPorts() const override { return {in_, 2}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
@@ -90,32 +74,24 @@ namespace vis
         {
             if (outIdx != 0) return {};
 
-            // Get seeds
             if (!seedInput_) return {};
             const AnyData seedAny = seedInput_->evaluate(0, ctx);
             if (!seedAny.is<SeedSet3D>()) return {};
             auto seeds = seedAny.get<SeedSet3D>();
             if (!seeds || seeds->empty()) return {};
 
-            // Determine start time from context if requested
             PathlineTraceParams params = traceParams_;
             if (useContextTime_) {
                 params.startTime = static_cast<float>(ctx.timestep);
             }
 
-            // External sampler path (cache-backed)
             if (hasExternalSampler_ && externalSampler_) {
                 auto result = std::make_shared<LineSet3D>(
                     tracer_.trace(externalSampler_, externalDomain_, *seeds, params));
                 return AnyData::make(std::move(result));
             }
 
-            // Node-input path: dispatch by the registry helper. Analytic
-            // fields become true time-varying samplers; steady fields
-            // (regular, rectilinear, curvilinear, unstructured) become
-            // time-ignoring wrappers. Pathlines on a steady field reduce
-            // to streamlines, but LineVertex3D::time still records
-            // physical time.
+            // Steady fields become time-ignoring wrappers; LineVertex3D::time still records physical time.
             if (!vectorFieldInput_) return {};
             const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
 

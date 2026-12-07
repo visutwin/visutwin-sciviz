@@ -1,25 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// TransportAdaptor and TransportReceiver: in-situ coupling between two processes.
-//
-// TransportAdaptor (the simulation): an InSituAdaptor that collects what is published during a
-// timestep and, at endTimestep(), when the publishing policy allows, sends it as one binary
-// snapshot. It also answers the visualization's JSON-RPC requests, polled at each
-// beginTimestep() (or by pollControl()), on the simulation's own thread, so a handler may touch
-// simulation state without locks. Built-in methods:
-//   requestSnapshot             publish at the next endTimestep, whatever the policy
-//   pause / resume              stop periodic publishing (requested snapshots still go) / restart it
-//   setFrequency {everyNSteps, onDemandOnly}
-//   status                      time, step, policy, counters
-//   listChannels                the names last published, by kind
-//   listMethods                 every method this side answers
-// and whatever the simulation registers: adaptor.rpc().on("setViscosity", handler).
-//
-// TransportReceiver (the visualization): a background thread that receives snapshots into an
-// InSituDataStore (so the visualization pipeline reads them as it reads in-process data), and
-// JSON-RPC both ways: call() sends a request and waits for its response, notify() sends one
-// that wants none, and the simulation's notifications reach onNotification.
+// In-situ coupling between two processes.
+// TransportAdaptor (simulation side) sends published data as one snapshot at endTimestep() and
+// answers JSON-RPC requests at beginTimestep()/pollControl() on the simulation thread, so handlers
+// need no locks. Built-ins: requestSnapshot, pause/resume, setFrequency, status, listChannels,
+// listMethods; add more with adaptor.rpc().on(...).
+// TransportReceiver (visualization side) receives snapshots into an InSituDataStore on a background
+// thread and does JSON-RPC both ways (call(), notify(), onNotification).
 //
 // Usage (simulation):
 //   auto transport = std::make_shared<NetworkClientTransport>(NetworkConfig{.host = "viz-host"});
@@ -71,8 +59,6 @@ namespace vis
         bool onDemandOnly = false;   ///< Only when the visualization asks (requestSnapshot).
     };
 
-    // ── TransportAdaptor (simulation side) ───────────────────────────
-
     class TransportAdaptor final : public InSituAdaptor
     {
     public:
@@ -92,8 +78,6 @@ namespace vis
         {
             registerBuiltins();
         }
-
-        // ── InSituAdaptor ────────────────────────────────────────────
 
         void beginTimestep(double time, int step) override
         {
@@ -145,15 +129,11 @@ namespace vis
             triggerPending_ = false;
         }
 
-        // ── Policy ───────────────────────────────────────────────────
-
         void setFrequency(PublishFrequency f) { frequency_ = f; }
         [[nodiscard]] PublishFrequency frequency() const { return frequency_; }
         [[nodiscard]] bool paused() const { return paused_; }
         /// Publish at the next endTimestep(), whatever the policy.
         void triggerPublish() { triggerPending_ = true; }
-
-        // ── JSON-RPC ─────────────────────────────────────────────────
 
         /// The methods this side answers: add the simulation's own here.
         [[nodiscard]] rpc::RpcDispatcher& rpc() { return dispatcher_; }
@@ -254,8 +234,6 @@ namespace vis
         Stats stats_;
     };
 
-    // ── TransportReceiver (visualization side) ───────────────────────
-
     class TransportReceiver
     {
     public:
@@ -298,8 +276,6 @@ namespace vis
         }
 
         [[nodiscard]] bool isRunning() const { return running_.load(); }
-
-        // ── JSON-RPC to the simulation ───────────────────────────────
 
         /// Sends a request and waits for its response: the whole response object, with "result"
         /// or "error". On timeout or disconnect, an error response made here (code -32000).

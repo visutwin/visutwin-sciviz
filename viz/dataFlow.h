@@ -78,27 +78,24 @@ namespace vis
         uint64_t frame = 0;
         double timeSeconds = 0.0;
 
-        // -- Temporal navigation (backward-compatible defaults) ----------
+        // Temporal navigation (defaults keep older callers working).
 
-        /// Current timestep as continuous value (e.g. 5.3 = 30% between step 5 and 6).
+        /// Continuous timestep (e.g. 5.3 = 30% between steps 5 and 6).
         double timestep = 0.0;
 
-        /// Integer index of the primary (floor) timestep.
         int timestepIndex = 0;
 
-        /// Fractional part for interpolation [0.0, 1.0).
+        /// Fractional part, in [0, 1).
         float timestepFraction = 0.0f;
 
         /// Playback direction: +1 forward, -1 backward, 0 paused.
         int playbackDirection = 0;
 
-        /// Playback speed multiplier (1.0 = real-time).
+        /// 1.0 = real-time.
         float playbackSpeed = 1.0f;
 
-        /// Whether temporal statistics should be computed this frame.
         bool computeTemporalStats = false;
 
-        /// Temporal statistics sliding-window size.
         int statsWindowSize = 10;
     };
 

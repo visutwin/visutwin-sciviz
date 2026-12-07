@@ -3,29 +3,10 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// A selection shared between views: which of a set of numbered things (the lines traced from
-// seeds 0, 1, 2 ..., the rows of a table, the sensors of a plant) are selected, which are
-// highlighted, and which are filtered out. Every component given the same Selection shows the
-// same state, so picking a line in one view marks it in every other; that is all "linking" is.
-//
-//   selected      chosen, and staying so: a view draws them as they are and mutes the rest
-//   highlighted   pointed at for the moment (under the cursor): a view makes them stand out
-//   filtered      taken out: a view does not draw them
-//
-// Filtering is kept apart for each source that filters (a view, a range slider, a query), under
-// a key the source chooses; a thing is filtered when any source filters it. So a source changes
-// or withdraws its own filter without knowing, or undoing, what the others took out.
-//
-// What a number means is the business of whoever shares the Selection: for traced lines it is
-// the seed's index (Polyline3D::seedIndex). Things with different numberings want different
-// Selections.
-//
-// `version` moves on every change that changes something, for the views' caches. Not safe to use
-// from several threads at once.
-//
-// Follows the model of Inviwo's brushing and linking (filter, select and highlight actions, a
-// filter for each source, their union in effect); no Inviwo code is included.
-//
+// Selected, highlighted and filtered indices shared between linked views (for traced lines the
+// index is Polyline3D::seedIndex). Each filter source has its own key; the effective filter is
+// their union. `version` bumps on every real change. Not thread-safe.
+// Modelled on Inviwo's brushing and linking; no Inviwo code is included.
 #pragma once
 
 #include <algorithm>
@@ -37,7 +18,7 @@
 
 namespace vis
 {
-    /// A set of indices: a bit for each, as many as the largest one set needs.
+    /// A bitset of indices, grown to fit the largest set.
     class IndexSet
     {
     public:
@@ -95,7 +76,6 @@ namespace vis
             return n;
         }
 
-        /// The indices in it, in order.
         [[nodiscard]] std::vector<uint32_t> indices() const
         {
             std::vector<uint32_t> out;
@@ -109,7 +89,7 @@ namespace vis
             return out;
         }
 
-        /// The same indices in both, whatever room each has set aside.
+        /// Compares contents, ignoring capacity.
         [[nodiscard]] bool operator==(const IndexSet& other) const
         {
             const size_t shared = std::min(_words.size(), other._words.size());
@@ -128,21 +108,17 @@ namespace vis
     class Selection
     {
     public:
-        // ── Selected and highlighted ───────────────────────────────────
-
         [[nodiscard]] const IndexSet& selected() const { return _selected; }
         [[nodiscard]] const IndexSet& highlighted() const { return _highlighted; }
         [[nodiscard]] bool isSelected(const uint32_t index) const { return _selected.test(index); }
         [[nodiscard]] bool isHighlighted(const uint32_t index) const { return _highlighted.test(index); }
-        /// Whether anything is selected: when it is, a view mutes what is not.
+        /// When true, views mute unselected items.
         [[nodiscard]] bool hasSelection() const { return !_selected.empty(); }
 
-        /// Selects these and no others; none clears the selection.
+        /// Replaces the selection; empty clears it.
         void select(const std::span<const uint32_t> indices) { replace(_selected, IndexSet(indices)); }
-        /// Adds these to the selection, or takes them out of it.
         void addSelected(const std::span<const uint32_t> indices) { change(_selected, indices, true); }
         void removeSelected(const std::span<const uint32_t> indices) { change(_selected, indices, false); }
-        /// In the selection if it was out of it, out if it was in: what a click with a modifier does.
         void toggleSelected(const uint32_t index)
         {
             if (_selected.test(index)) {
@@ -153,13 +129,10 @@ namespace vis
             ++_version;
         }
 
-        /// Highlights these and no others; none clears the highlight.
+        /// Replaces the highlight; empty clears it.
         void highlight(const std::span<const uint32_t> indices) { replace(_highlighted, IndexSet(indices)); }
 
-        // ── Filtered ───────────────────────────────────────────────────
-
-        /// What `source` filters out, in place of what it filtered before; none withdraws its
-        /// filter. Other sources' filters stay as they are.
+        /// Replaces only `source`'s filter; empty withdraws it.
         void setFilter(const uint64_t source, const std::span<const uint32_t> indices)
         {
             IndexSet next(indices);
@@ -176,19 +149,17 @@ namespace vis
             ++_version;
         }
 
-        /// What `source` filters out now; nothing when it filters nothing.
         [[nodiscard]] IndexSet filter(const uint64_t source) const
         {
             const auto it = _filters.find(source);
             return it == _filters.end() ? IndexSet{} : it->second;
         }
 
-        /// Everything filtered out, by any source.
+        /// Union over all sources.
         [[nodiscard]] const IndexSet& filtered() const { return _filtered; }
         [[nodiscard]] bool isFiltered(const uint32_t index) const { return _filtered.test(index); }
         [[nodiscard]] size_t filterSourceCount() const { return _filters.size(); }
 
-        /// Nothing selected, highlighted or filtered.
         void clear()
         {
             if (_selected.empty() && _highlighted.empty() && _filters.empty()) return;

@@ -51,7 +51,7 @@ namespace vis
             return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
         }
 
-        /// FNV-1a over whatever decides what is drawn.
+        /// FNV-1a over everything that decides what is drawn.
         struct Hash
         {
             uint64_t value = 1469598103934665603ull;
@@ -139,7 +139,7 @@ namespace vis
             return _givenFont;
         }
         if (_fontFile != _loadedFontFile) {
-            // Read once for each file named, whether or not it could be.
+            // Attempt each named file once, whether or not it loads.
             _loadedFontFile = _fontFile;
             _loadedFont.reset();
             Engine* engine = entity() ? entity()->findEngine() : nullptr;
@@ -164,7 +164,6 @@ namespace vis
         Hash key;
         key.add(scale.valid);
         if (scale.valid) {
-            // The colours as they will be drawn, the numbers, the words and the layout.
             for (int i = 0; i < kBarTexels; ++i) {
                 key.add(scale.colors.sample(static_cast<float>(i) / static_cast<float>(kBarTexels - 1)));
             }
@@ -198,7 +197,7 @@ namespace vis
     {
         Engine* engine = entity() ? entity()->findEngine() : nullptr;
         if (Entity* group = engine && _group ? engine->entityById(_group) : nullptr) {
-            group->destroy();   // and the elements below it
+            group->destroy();
         }
         _group = {};
         _shown = false;
@@ -219,7 +218,6 @@ namespace vis
         Entity* e = entity();
         Engine* engine = e->findEngine();
 
-        // The numbers and the words, which need nothing of the screen.
         const AxisScale axis = niceTicks(scale.min, scale.max, _tickCount);
         _rangeMin = scale.min;
         _rangeMax = scale.max;
@@ -244,8 +242,7 @@ namespace vis
         }
         screen->setScreenSpace(true);
 
-        // The bar's colours: one texel wide, the scale's start in the last row. Opaque: the
-        // legend says which colour a value has, not how much of it shows.
+        // One texel wide, scale start in the last row. Opaque: the legend shows hue, not coverage.
         if (engine->graphicsDevice()) {
             std::vector<uint8_t> texels(static_cast<size_t>(kBarTexels) * 4);
             for (int row = 0; row < kBarTexels; ++row) {
@@ -257,9 +254,8 @@ namespace vis
                 }
                 texels[static_cast<size_t>(row) * 4 + 3] = 255;
             }
-            // One texture for the legend's life, written over when the colours change: the
-            // elements hold it by address, and a new one at an old one's address would be taken
-            // for the old.
+            // One texture for the legend's lifetime: elements hold it by address, and a new one
+            // at a recycled address would be mistaken for the old.
             if (!_barTexture) {
                 TextureOptions options;
                 options.width = 1;
@@ -283,8 +279,8 @@ namespace vis
         _hasText = face != nullptr;
         const auto size = static_cast<float>(_fontSize);
 
-        // Everything is below one group element, held in the chosen corner. Its children are
-        // placed from its bottom left corner, in the screen's pixels.
+        // All under one group element anchored in the chosen corner; children are placed from
+        // its bottom-left, in screen pixels.
         const bool right = _corner == Corner::BottomRight || _corner == Corner::TopRight;
         const bool top = _corner == Corner::TopRight || _corner == Corner::TopLeft;
         const float ax = right ? 1.0f : 0.0f, ay = top ? 1.0f : 0.0f;
@@ -342,8 +338,7 @@ namespace vis
             height += 1.7f * size;
         }
 
-        // The group is as large as what is in it, so the corner it is held by is the corner of
-        // all of it, a margin in from the screen's.
+        // The group is sized to its contents so its anchor corner sits a margin in from the screen's.
         group->setWidth(width);
         group->setHeight(height);
         parent->setLocalPosition(right ? -_margin : _margin, top ? -_margin : _margin, 0.0f);

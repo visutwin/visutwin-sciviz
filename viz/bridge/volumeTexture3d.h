@@ -1,7 +1,5 @@
 //
-// GPU representation of a Volume3D as a Metal 3D texture (R32F).
-// Stores a single scalar channel per voxel, suitable for volume
-// ray-casting or isosurface extraction shaders.
+// Volume3D as an R32F Metal 3D texture.
 //
 
 #pragma once
@@ -19,16 +17,13 @@ namespace vis
 {
     struct VolumeTexture3D final : GpuRepresentationBase
     {
-        /// The 3D Metal texture (R32F, one float per voxel).
         std::shared_ptr<visutwin::canvas::Texture> texture;
 
-        /// Domain bounding box copied from the source Volume3D, so that
-        /// shaders can map texture coordinates to world space.
+        /// Copied from the source volume, to map texture coordinates to world space.
         Domain3D domain{};
 
-        /// As createFrom, with the volume's missing samples uploaded as `missingAs` in place of
-        /// whatever they store. Given a value far below any real one, a shader can tell a sample
-        /// that touches a gap: linear filtering drags it far below the data too.
+        /// As createFrom, with missing samples uploaded as `missingAs`. A value far below the data
+        /// lets a shader detect samples touching a gap (filtering drags them far below too).
         [[nodiscard]] static std::shared_ptr<VolumeTexture3D> createFrom(
             const Volume3D& vol,
             visutwin::canvas::GraphicsDevice* device,
@@ -44,7 +39,6 @@ namespace vis
             return upload(vol, device, filled.data());
         }
 
-        /// Create a 3D R32F texture from a Volume3D and upload its data.
         [[nodiscard]] static std::shared_ptr<VolumeTexture3D> createFrom(
             const Volume3D& vol,
             visutwin::canvas::GraphicsDevice* device)
@@ -80,8 +74,7 @@ namespace vis
 
             result->texture = std::make_shared<visutwin::canvas::Texture>(device, opts);
 
-            // Volume3D stores floats in row-major order (x varies fastest),
-            // which matches Metal's expected memory layout for replaceRegion.
+            // Volume3D's x-fastest layout matches what replaceRegion expects.
             const auto* rawBytes = reinterpret_cast<const uint8_t*>(samples);
             const size_t dataSize = vol.data.size() * sizeof(float);
             result->texture->setLevelData(0, rawBytes, dataSize);

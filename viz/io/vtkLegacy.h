@@ -3,21 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Legacy VTK files (.vtk, "# vtk DataFile Version 2.0 - 5.1"), ASCII or BINARY (big-endian), to
-// and from viz's grid types:
-//
-//   STRUCTURED_POINTS   Volume3D (scalars) / VectorField3D (vectors)
-//   RECTILINEAR_GRID    RectilinearScalarField3D / RectilinearVectorField3D
-//   STRUCTURED_GRID     CurvilinearScalarField3D / CurvilinearVectorField3D
-//   UNSTRUCTURED_GRID   UnstructuredScalarField3D / UnstructuredVectorField3D (tetrahedra, type
-//                       10, hexahedra, 12, wedges, 13, and pyramids, 14, in VTK's corner order,
-//                       which is viz's, and voxels, 11, as hexahedra; the
-//                       classic CELLS list and the 5.1 OFFSETS / CONNECTIVITY form)
-//
-// The first SCALARS (one component) and the first VECTORS of the POINT_DATA are read; either
-// may be missing. Written: Volume3D, VectorField3D and the unstructured scalar field, with
-// missing samples as NaN. A Volume3D's or VectorField3D's quantity is its array's name, both ways
-// (the format has nowhere to put a unit).
+// Legacy VTK files (ASCII or big-endian BINARY) to and from viz's grid types: STRUCTURED_POINTS,
+// RECTILINEAR_GRID, STRUCTURED_GRID and UNSTRUCTURED_GRID (tet/hex/wedge/pyramid, voxels as hex).
+// Reads the first one-component SCALARS and first VECTORS of POINT_DATA; missing samples are NaN.
 //
 #pragma once
 
@@ -36,7 +24,6 @@ namespace vis::io
 {
     namespace detail_vtk
     {
-        // What the XML reader and writer (vtkXml.cpp) share with these.
 
         /// A field's quantity from its array name: the name as the file has it, or nothing for
         /// the placeholders the writers here give an unnamed field, which say nothing about it.

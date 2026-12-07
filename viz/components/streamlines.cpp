@@ -47,8 +47,7 @@ namespace vis
         params.minPoints = 2;
         params.closeLoops = true;    // an orbit ends where it started, not after maxSteps of going round
 
-        // Even steps: the direction of the field, its length dropped. A sample with no number
-        // (missing data) or no length stops the line.
+        // Steps follow the field's direction only; a missing or zero sample stops the line.
         const VelocitySampler3D sampler = [&field](const Vec3f& p) -> Vec3f {
             const Vec3f v = field.sampleTrilinear(p);
             const float l = magnitude(v);

@@ -3,15 +3,9 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
-// Glyphs of a field, as a component of an entity: a small shape at every `stride`-th sample that
-// shows the field there. Of a vector field, arrows along the vectors, as long as the field is
-// fast (or all of one length) and coloured by speed. Of a symmetric tensor field, ellipsoids
-// along the tensors' eigenvectors, as wide each way as that eigenvalue is large, coloured by the
-// von Mises equivalent. The field given last is the one drawn.
-//
-// `scale` is the size of the largest glyph, as a fraction of the box's longest side. Built on the
-// CPU (algorithms/glyphGenerator3d.h), in parallel, and only when the field or the look change.
-// Registered as "glyphs".
+// A glyphs component ("glyphs"): at every `stride`-th sample, arrows for a vector field (coloured by
+// speed) or eigenvector-aligned ellipsoids for a symmetric tensor field (coloured by von Mises).
+// The field given last is drawn. Built on the CPU in parallel, only when the field or look change.
 //
 #pragma once
 
@@ -40,29 +34,24 @@ namespace vis
         Glyphs();
         ~Glyphs() override;
 
-        /// A vector field to draw arrows of; null (with no tensor field) draws nothing. Takes the
-        /// tensor field's place. Changing its values in place must be followed by touch().
+        /// Null (with no tensor field) draws nothing. Replaces the tensor field. Call touch() after in-place edits.
         void setField(std::shared_ptr<const VectorField3D> field);
         [[nodiscard]] const std::shared_ptr<const VectorField3D>& field() const { return _field; }
-        /// A tensor field to draw ellipsoids of. Takes the vector field's place. Changing its
-        /// values in place must be followed by a change of its `version`.
+        /// Replaces the vector field. Bump its `version` after in-place edits.
         void setTensorField(std::shared_ptr<const TensorField3D> field);
         [[nodiscard]] const std::shared_ptr<const TensorField3D>& tensorField() const { return _tensors; }
 
-        /// A glyph at every this-many-th sample along each axis.
+        /// Glyph every this-many samples along each axis.
         [[nodiscard]] int stride() const { return _stride; }
         void setStride(int value) { _stride = std::clamp(value, 1, 256); }
-        /// The largest glyph's size (an arrow's length, an ellipsoid's longest half-axis), as a
-        /// fraction of the box's longest side.
+        /// The largest glyph's size (arrow length, longest ellipsoid half-axis) as a fraction of the box's longest side.
         [[nodiscard]] float scale() const { return _scale; }
         void setScale(float value) { _scale = std::clamp(value, 1.0e-4f, 1.0f); }
-        /// Glyphs are sized by the field's magnitude (an arrow from 30% of the scale at the
-        /// slowest to all of it at the fastest; an ellipsoid's axes by its eigenvalues); off,
-        /// all are of one size and show direction alone.
+        /// Size by magnitude (arrows from 30% to 100% of scale; ellipsoids by eigenvalue); off, all one size.
         [[nodiscard]] bool scaleByMagnitude() const { return _scaleByMagnitude; }
         void setScaleByMagnitude(bool value) { _scaleByMagnitude = value; }
 
-        /// The colours: an index into presets::names().
+        /// Index into presets::names().
         [[nodiscard]] int transferFunction() const { return _transferFunction; }
         void setTransferFunction(int value);
         [[nodiscard]] float opacity() const;
@@ -70,12 +59,12 @@ namespace vis
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
 
-        /// What the colours mean now: speed, or the von Mises equivalent. Not valid with no field.
+        /// Speed or von Mises; invalid with no field.
         [[nodiscard]] ColorScale colorScale() const;
 
         [[nodiscard]] int glyphCount() const { return _glyphCount; }
         [[nodiscard]] int triangleCount() const { return _triangleCount; }
-        /// The range the colours span: the field's speeds, or 0 to its largest eigenvalue.
+        /// The field's speeds, or 0 to its largest eigenvalue.
         [[nodiscard]] float valueMin() const { return _valueMin; }
         [[nodiscard]] float valueMax() const { return _valueMax; }
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }

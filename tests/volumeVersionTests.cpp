@@ -3,13 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Volume3D::version names a volume's contents for the caches built from it (the GPU volume
-// texture, an extracted surface), which compare nothing else. So no two volumes may share
-// one: a counter per volume that every producer bumps from 0 to 1 hands the second volume
-// the first one's cached texture. The versions come from one process-wide counter
-// (Volume3D::touch), 0 meaning a volume never stamped. The loaders, the temporal blends and
-// the in-situ decoder stamp the same way; they need files, a cache thread or a message, so
-// only the generators are run here (the decoder is covered by snapshotSerializationTests).
+// Volume3D::version keys caches (GPU texture, extracted surface), so no two volumes may share one:
+// versions come from one process-wide counter via Volume3D::touch (0 = never stamped). Only the
+// generators are checked here; the in-situ decoder is covered by snapshotSerializationTests.
 
 #include <iostream>
 #include <memory>

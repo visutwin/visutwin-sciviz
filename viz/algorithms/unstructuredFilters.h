@@ -3,28 +3,9 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Filters over the cells of an unstructured grid (tetrahedra, pyramids, wedges and hexahedra with
-// a value at every vertex), each giving a grid of the same kind:
-//
-//   thresholdCells    the cells whose vertex values lie in a range
-//   thresholdVolume   the same of a uniform volume's cells, as hexahedra
-//   clipCells         the part where a level at the vertices is not negative: cells wholly in it
-//                     as they are, the crossed ones cut, as tetrahedra
-//   clipByPlane       ... the part on a plane's normal side
-//   clipByScalar      ... the part where the field is above (or below) a value
-//   boundarySurface   the outer faces, as triangles with the field's value at each vertex: what
-//                     is drawn of a thresholded or clipped grid, the cut closed by the cells' own
-//                     faces
-//
-// A crossed cell is split into tetrahedra first (cellTetrahedra), and what a cut leaves of a
-// tetrahedron (a tetrahedron or a prism) into tetrahedra again, every diagonal across a
-// quadrilateral from its lowest-numbered vertex, so neighbouring cells agree on the faces they
-// share (Dompierre et al., "How to subdivide pyramids, prisms and hexahedra into tetrahedra",
-// 1999).
-//
-// They follow VTK's vtkThreshold, vtkClipDataSet and vtkDataSetSurfaceFilter in what they do; no
-// VTK code is included.
-//
+// Cell filters over unstructured grids (tet/pyramid/wedge/hex with per-vertex values): threshold,
+// clip by level/plane/scalar, and boundary surface. Crossed cells are split into tetrahedra with
+// diagonals from the lowest-numbered vertex so neighbours agree on shared faces (Dompierre et al., 1999).
 #pragma once
 
 #include <algorithm>
@@ -35,19 +16,18 @@
 #include <unordered_map>
 #include <vector>
 
-#include "cuttingPlane3d.h"          // Plane3D
-#include "unstructuredContour3d.h"   // UnstructuredSlice, IsosurfaceMesh
+#include "cuttingPlane3d.h"
+#include "unstructuredContour3d.h"
 #include "../types/gridHelpers3d.h"
 #include "../types/unstructuredGrid3d.h"
 #include "../volume.h"
 
 namespace vis
 {
-    /// Which cells a threshold keeps.
     enum class ThresholdMode
     {
-        AllVertices,   ///< Those with every vertex in the range.
-        AnyVertex      ///< Those with at least one.
+        AllVertices,
+        AnyVertex      ///< At least one vertex in range.
     };
 
     namespace detail_filters
@@ -59,7 +39,6 @@ namespace vis
 
         inline int vertexCountOf(const CellType type) { return cellVertexCount(type); }
 
-        /// Adds vertices of `from` to `to` as they are first used.
         template <class Grid>
         struct VertexCopier
         {
@@ -103,11 +82,8 @@ namespace vis
         }
     }
 
-    // ── Threshold ───────────────────────────────────────────────────────
-
-    /// The cells of `field` whose `scalars` (one for each vertex) lie from `lo` to `hi`, with the
-    /// vertices they use. The scalars need not be the field's own values: a vector field is
-    /// thresholded by its speed, say.
+    /// The cells whose per-vertex `scalars` lie in [lo, hi], with the vertices they use. The scalars
+    /// need not be the field's own values (e.g. a vector field's speed).
     template <class Grid>
     [[nodiscard]] Grid thresholdCells(const Grid& field, const std::span<const float> scalars, const float lo, const float hi,
         const ThresholdMode mode = ThresholdMode::AllVertices)
@@ -137,15 +113,13 @@ namespace vis
         return out;
     }
 
-    /// The cells of a scalar field whose values lie from `lo` to `hi`.
     [[nodiscard]] inline UnstructuredScalarField3D thresholdCells(const UnstructuredScalarField3D& field, const float lo,
         const float hi, const ThresholdMode mode = ThresholdMode::AllVertices)
     {
         return thresholdCells(field, std::span<const float>(field.values), lo, hi, mode);
     }
 
-    /// The cells of a uniform volume whose corner values lie from `lo` to `hi`, as hexahedra.
-    /// A cell that touches a missing sample is left out.
+    /// Uniform-volume cells whose corner values lie in [lo, hi], as hexahedra; cells touching a missing sample are dropped.
     [[nodiscard]] inline UnstructuredScalarField3D thresholdVolume(const Volume3D& volume, const float lo, const float hi,
         const ThresholdMode mode = ThresholdMode::AllVertices)
     {
@@ -193,13 +167,8 @@ namespace vis
         return out;
     }
 
-    // ── Clip ────────────────────────────────────────────────────────────
-
-    /// The part of `field` where `level` (one for each vertex) is not negative. Cells wholly in
-    /// it are kept as they are; a crossed cell is cut where the level, taken as linear along its
-    /// edges, is zero, and what is left of it comes out as tetrahedra. The field's values are
-    /// interpolated to the new vertices. A vertex the cut passes within a millionth of the
-    /// level's range is taken to be on it.
+    /// The part of `field` where `level` (per vertex) is >= 0. Crossed cells are cut where the
+    /// linearly interpolated level is zero and emitted as tetrahedra; field values are interpolated.
     template <class Grid>
     [[nodiscard]] Grid clipCells(const Grid& field, const std::span<const float> levels)
     {
@@ -211,7 +180,6 @@ namespace vis
         const std::vector<float> level = snappedLevel(levels.first(field.positions.size()));
         VertexCopier<Grid> copy(field, out);
         std::unordered_map<uint64_t, uint32_t> cutVertex;
-        // The vertex where the edge from `in` (level >= 0) to `outside` (< 0) crosses zero.
         auto cut = [&](const uint32_t in, const uint32_t outside) {
             if (level[in] == 0.0f) {
                 return copy(in);   // the cut goes through the vertex itself
@@ -234,8 +202,7 @@ namespace vis
             out.cells.push_back({CellType::Tetrahedron, static_cast<uint32_t>(out.connectivity.size())});
             out.connectivity.insert(out.connectivity.end(), {a, b, c, d});
         };
-        // A prism (triangles p0 p1 p2 and p3 p4 p5, p0-p3, p1-p4, p2-p5 its upright edges) as
-        // three tetrahedra.
+        // Prism p0 p1 p2 / p3 p4 p5 (upright edges p0-p3, p1-p4, p2-p5) as three tetrahedra.
         auto prism = [&](const std::array<uint32_t, 6>& p) {
             cellTetrahedra(CellType::Wedge, p.data(), [&](const std::array<uint32_t, 4>& t) { tetrahedron(t[0], t[1], t[2], t[3]); });
         };
@@ -291,7 +258,6 @@ namespace vis
         return out;
     }
 
-    /// The part of a grid on the side of `plane` its normal points to.
     template <class Grid>
     [[nodiscard]] Grid clipByPlane(const Grid& field, const Plane3D& plane)
     {
@@ -304,8 +270,7 @@ namespace vis
         return clipCells(field, std::span<const float>(level));
     }
 
-    /// The part of a scalar field where it is at least `value`, or at most it with keepAbove
-    /// false: unlike a threshold, cut along the isosurface.
+    /// Where the field is >= `value` (<= with keepAbove false), cut along the isosurface.
     [[nodiscard]] inline UnstructuredScalarField3D clipByScalar(const UnstructuredScalarField3D& field, const float value,
         const bool keepAbove = true)
     {
@@ -316,12 +281,8 @@ namespace vis
         return clipCells(field, std::span<const float>(level));
     }
 
-    // ── Boundary surface ────────────────────────────────────────────────
-
-    /// The faces of a grid that belong to one cell only, as triangles facing out of it: flat
-    /// (each face with vertices of its own, its normal theirs), with the field's value at every
-    /// vertex (a vector field's magnitude). A quadrilateral face against the two triangles of
-    /// tetrahedra that fill it counts as shared.
+    /// Faces belonging to one cell only, as outward flat-shaded triangles with the field's value
+    /// (a vector's magnitude) per vertex. A quad face against two tet triangles counts as shared.
     template <class Value>
     [[nodiscard]] UnstructuredSlice boundarySurface(const detail_unstructured::UnstructuredGrid3D<Value>& field)
     {
@@ -404,7 +365,6 @@ namespace vis
                 continue;
             }
             const int n = f.ring[3] == UINT32_MAX ? 3 : 4;
-            // Out of the cell: away from its centre.
             const auto& cell = field.cells[f.cell];
             Vec3f cellCentre{0, 0, 0}, faceCentre{0, 0, 0};
             for (int i = 0; i < vertexCountOf(cell.type); ++i) {

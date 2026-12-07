@@ -38,8 +38,7 @@ namespace vis
 {
     using namespace visutwin::canvas;
 
-    /// The raymarch material: its uniform block is the template's VolumeData (Data below), then
-    /// the float4s the shader's components added.
+    /// Uniform block = the template's VolumeData (Data below), then the components' float4s.
     class VolumeRenderMaterial final : public ShaderMaterial
     {
     public:
@@ -73,8 +72,7 @@ namespace vis
             return _components;
         }
 
-        /// A texture a component of the shader reads, under the material slot the composed
-        /// shader gave it; null takes it away.
+        /// Binds under the slot the composed shader gave it; null unbinds.
         void setComponentTexture(const int slot, Texture* texture)
         {
             const auto it = std::find_if(_textures.begin(), _textures.end(), [slot](const TextureSlot& t) { return t.slot == slot; });
@@ -129,15 +127,14 @@ namespace vis
 
     namespace
     {
-        /// The transfer function a preset or stops given by hand come to, as a table from 0 to 1.
+        /// Preset or hand-given stops as a 0..1 table.
         TransferFunction1D transferOf(const int preset, const std::vector<TFStop>& stops, const VolumeRender::StopSpace space)
         {
             if (stops.empty()) {
                 const auto names = presets::names();
                 return presets::byName(names[static_cast<size_t>(std::clamp(preset, 0, static_cast<int>(names.size()) - 1))]);
             }
-            // The table runs from 0 to 1: stops across the window as they are, stops at data values
-            // over their own span (which is then the window).
+            // Window-space stops are used as-is; value-space stops are spread over their own span.
             std::vector<TFStop> placed = stops;
             const float lo = stops.front().position;
             const float span = stops.back().position - lo;
@@ -156,7 +153,7 @@ namespace vis
 
         constexpr int kTransferTexels = 256;
 
-        /// A lookup texture of float4 texels, `width` by `height`, read between its entries.
+        /// float4 lookup texture, linearly filtered.
         std::shared_ptr<Texture> lookupTexture(GraphicsDevice* device, const std::vector<float>& texels, const uint32_t width,
             const uint32_t height, const char* name)
         {
@@ -178,8 +175,6 @@ namespace vis
             return texture;
         }
     }
-
-    // ── Channels ────────────────────────────────────────────────────────
 
     float VolumeRender::Channel::windowMin() const
     {
@@ -233,7 +228,7 @@ namespace vis
         next.threshold = std::clamp(look.threshold, 0.0f, 0.999f);
         next.isoColor[3] = std::clamp(look.isoColor[3], 0.0f, 1.0f);
         if (next.transferFunction != c.look.transferFunction) {
-            c.stops.clear();   // a preset chosen: the stops given by hand go
+            c.stops.clear();
             ++_channelsTransferVersion;
         }
         c.look = next;
@@ -353,7 +348,7 @@ namespace vis
         , _detailComponent(std::make_shared<VolumeDetailComponent>())
         , _skipComponent(std::make_shared<VolumeSkipComponent>())
     {
-        // viridis
+        // Default to viridis.
         const auto names = presets::names();
         _transferFunction = 0;
         for (size_t i = 0; i < names.size(); ++i) {
@@ -381,7 +376,7 @@ namespace vis
     {
         const int count = static_cast<int>(presets::names().size());
         _transferFunction = std::clamp(index, 0, count - 1);
-        _stops.clear();   // a preset chosen: the stops given by hand go
+        _stops.clear();
         ++_transferVersion;
     }
 
@@ -507,9 +502,7 @@ namespace vis
         if (!engine || !engine->graphicsDevice()) {
             return;
         }
-        // Drawn already, with the shader what is asked for needs: nothing to do. Else (the first
-        // time, or the mode, the lighting or the isosurface changed) the shader is composed for
-        // it and the material made over.
+        // Recompose the shader only when the wanted variant (mode, lighting, isosurface) changed.
         const std::string wanted = wantedVariant();
         if (_drawn && wanted == _shaderKey) {
             return;
@@ -522,7 +515,7 @@ namespace vis
 
         std::vector<std::shared_ptr<VolumeShaderComponent>> components;
         _channelsComponent.reset();
-        _channelsTransferUploaded = 0;   // a material made over is given the channels' textures anew
+        _channelsTransferUploaded = 0;   // a new material needs the textures re-bound
         if (_mode == Mode::Maximum) {
             components.push_back(std::make_shared<VolumeMaximumComponent>());
         } else {
@@ -539,10 +532,10 @@ namespace vis
             if (_lighting && channels == 0) components.push_back(std::make_shared<VolumeLitComponent>());
             if (_gradientOpacity) components.push_back(_gradientComponent);
             if (_lighting || _isosurface || shaded || _gradientOpacity) components.push_back(_shadingComponent);
-            // Last, so the textures of the others keep the slots they had without it.
+            // Last, so the other components keep their texture slots.
             if (_skipEmpty) components.push_back(_skipComponent);
         }
-        _occupancyTexture.reset();   // a material made over is given it anew
+        _occupancyTexture.reset();
         _occupancyKey.clear();
         _gradientUploaded = 0;
         _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
@@ -573,7 +566,6 @@ namespace vis
         _material->setBlendState(blend);
         _material->setTransparent(true);
 
-        // A material made over takes the textures already uploaded.
         if (_volumeTexture && _volumeTexture->texture) _material->setBaseColorTexture(_volumeTexture->texture.get());
         if (_transferTexture) _material->setEmissiveTexture(_transferTexture.get());
 
@@ -599,7 +591,7 @@ namespace vis
         render->setType("asset");
         render->clearMeshInstances();
         auto instance = std::make_unique<MeshInstance>(_quad, _material, e);
-        instance->setCull(false);   // it covers the screen; the shader finds the box
+        instance->setCull(false);   // full-screen quad; the shader finds the box
         instance->setCastShadows(false);
         instance->setReceiveShadows(false);
         render->addMeshInstance(std::move(instance));
@@ -626,7 +618,7 @@ namespace vis
             _uploadedVersion = _volume->version;
             std::tie(_valueMin, _valueMax) = _volume->valueRange();
         }
-        // An opacity function at data values is laid across the window: made over when that moves.
+        // Value-space opacity stops are laid across the window, so rebuild when it moves.
         const float window[2] = {effectiveWindowMin(), effectiveWindowMax()};
         const bool windowMoved = _opacityFrom == OpacityFrom::Function && !_opacity.empty() && _opacitySpace == StopSpace::Values &&
                                  (window[0] != _uploadedWindow[0] || window[1] != _uploadedWindow[1]);
@@ -638,8 +630,7 @@ namespace vis
             _uploadedWindow[1] = window[1];
         }
 
-        // Gradient opacity's function, when the shader was composed with it: across the volume's
-        // gradients, or to the last stop given as a magnitude.
+        // Gradient opacity: across the volume's gradients, or up to the last stop's magnitude.
         if (const int slot = _composed ? _composed->textureSlot(VolumeGradientOpacityComponent::textureName()) : -1; slot >= 0) {
             if (_volume && _volume->valid() && (_gradientOf != _volume.get() || _gradientOfVersion != _volume->version)) {
                 _gradientMax = volumeGradientMax(*_volume);
@@ -665,7 +656,6 @@ namespace vis
             _material->setComponentTexture(slot, _gradientTexture.get());
         }
 
-        // The detail volume, when the shader was composed with one.
         if (const int slot = _composed ? _composed->textureSlot(VolumeDetailComponent::textureName()) : -1; slot >= 0) {
             if (hasDetail() && (_detailUploaded != _detailVolume.get() || _detailUploadedVersion != _detailVolume->version ||
                                    !_detailTexture)) {
@@ -683,8 +673,7 @@ namespace vis
             _material->setComponentTexture(slot, _detailTexture ? _detailTexture->texture.get() : nullptr);
         }
 
-        // The channels the shader was composed for: each one's volume, and one lookup texture
-        // with a row for each one's transfer function.
+        // One volume per channel plus a lookup texture with one transfer-function row each.
         if (!_channelsComponent || !_composed) {
             return;
         }
@@ -702,7 +691,7 @@ namespace vis
                     fresh->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
                     fresh->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
                 }
-                c.texture = std::move(fresh);   // the one before lived until here: never its address again at once
+                c.texture = std::move(fresh);   // keep the old one alive until now so its address isn't reused at once
                 c.uploaded = c.volume.get();
                 c.uploadedVersion = c.volume->version;
                 std::tie(c.valueMin, c.valueMax) = c.volume->valueRange();
@@ -753,13 +742,13 @@ namespace vis
         const Vec3i cells = haveVolume ? occupancyCells(_volume->dims) : Vec3i{1, 1, 1};
         const std::vector<int> drawn = drawnChannels();
 
-        // What each drawn volume shows, as the shader classifies it, and all the marks depend on.
+        // Everything the occupancy marks depend on, per drawn volume.
         struct Marked
         {
             size_t ranges;
             const Volume3D* volume;
             VolumeVisibility look;
-            uint64_t transfer;      // moves when its transfer function does
+            uint64_t transfer;
         };
         std::vector<Marked> marked;
         if (haveVolume) {
@@ -788,7 +777,7 @@ namespace vis
         std::vector<float> key{static_cast<float>(cells[0]), static_cast<float>(cells[1]), static_cast<float>(cells[2])};
         for (const Marked& m : marked) {
             const VolumeVisibility& look = m.look;
-            // The versions as two floats each: enough to tell one from the next.
+            // Each 64-bit version as two 24-bit floats (exact in float).
             for (const uint64_t n : {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(m.volume)), m.volume->version, m.transfer}) {
                 key.push_back(static_cast<float>(n & 0xffffff));
                 key.push_back(static_cast<float>((n >> 24) & 0xffffff));
@@ -834,7 +823,7 @@ namespace vis
                 fresh->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
                 fresh->setLevelData(0, reinterpret_cast<const uint8_t*>(texels.data()), texels.size() * sizeof(float));
                 fresh->upload();
-                _occupancyTexture = std::move(fresh);   // the one before lived until here: never its address again at once
+                _occupancyTexture = std::move(fresh);   // keep the old one alive until now so its address isn't reused at once
                 _occupancy = std::move(occupied);
                 _occupancyCells = cells;
                 const auto empty = std::count(_occupancy.begin(), _occupancy.end(), uint8_t{0});
@@ -908,7 +897,7 @@ namespace vis
         invViewProjection.store(d.invViewProjection);
         entity()->worldTransform().inverse().store(d.worldToLocal);
 
-        // Fewer samples while the view moves, all of them once it has stood still a moment.
+        // Fewer samples while the view moves; full quality once it has settled.
         constexpr float kSettleSeconds = 0.15f;
         std::array<float, 32> view{};
         std::copy(std::begin(d.invViewProjection), std::end(d.invViewProjection), view.begin());
@@ -933,9 +922,7 @@ namespace vis
             d.clipMin[a] = clipped.min[a];
             d.clipMax[a] = clipped.max[a];
         }
-        // The quad covers the screen, so its own bounds say nothing: it reports the volume's box
-        // (in the entity's space, carried to the world every frame as the entity moves), which is
-        // what framing and the C API's bounds should see.
+        // The quad covers the screen, so report the volume's box instead (for framing and C API bounds).
         if (auto* render = entity()->findComponent<RenderComponent>()) {
             BoundingBox local;
             local.setCenter(Vector3((clipped.min[0] + clipped.max[0]) * 0.5f, (clipped.min[1] + clipped.max[1]) * 0.5f,
@@ -960,7 +947,6 @@ namespace vis
         forward.store(d.cameraForward);
         d.cameraForward[3] = _threshold;
         d.volumeDims[3] = opacityFromTable() ? 1.0f : 0.0f;
-        // The components' own numbers, as they are now.
         _shadingComponent->ambient = _ambient;
         _shadingComponent->specular = _specular;
         _shadingComponent->shininess = _shininess;

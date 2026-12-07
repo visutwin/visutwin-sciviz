@@ -1,21 +1,5 @@
-//
-// Bridge utilities for connecting in-situ data to the visualization pipeline.
-//
-// Provides:
-//   - InSituChannelInfo: introspection of available data channels
-//   - InSituTimestepInfo: summary of current simulation state
-//   - Convenience factories for creating InSituSourceNodes from a store
-//   - Value range computation for auto-scaling transfer functions
-//
-// Usage:
-//   auto info = queryInSituChannels(store);
-//   for (const auto& ch : info.channels) {
-//       std::cout << ch.name << " (" << channelTypeName(ch.type) << ")\n";
-//   }
-//
-//   auto nodes = createSourceNodes(store);
-//   // nodes["temperature"] → InSituSourceNode for volume channel
-//
+// Helpers connecting an in-situ data store to the pipeline: channel introspection, source-node
+// factories and value ranges for auto-scaling transfer functions.
 
 #pragma once
 
@@ -31,16 +15,12 @@
 
 namespace vis
 {
-    // ── Channel descriptor ──────────────────────────────────────────
-
-    /// Description of a single data channel in the store.
     struct InSituChannelDesc
     {
         std::string name;
         InSituChannelType type = InSituChannelType::Volume;
     };
 
-    /// Summary of all available channels in the data store.
     struct InSituChannelInfo
     {
         std::vector<InSituChannelDesc> channels;
@@ -71,7 +51,6 @@ namespace vis
         }
     };
 
-    /// Snapshot of the current simulation timestep state.
     struct InSituTimestepSummary
     {
         double time = 0.0;
@@ -81,9 +60,6 @@ namespace vis
         InSituChannelInfo channels;
     };
 
-    // ── Utility functions ───────────────────────────────────────────
-
-    /// Get a human-readable name for a channel type.
     [[nodiscard]] inline const char* channelTypeName(InSituChannelType type)
     {
         switch (type) {
@@ -95,7 +71,6 @@ namespace vis
         return "Unknown";
     }
 
-    /// Query all available channels from the live snapshot.
     [[nodiscard]] inline InSituChannelInfo queryInSituChannels(
         const InSituDataStore& store)
     {
@@ -117,7 +92,6 @@ namespace vis
         return info;
     }
 
-    /// Get a summary of the current simulation state including channels.
     [[nodiscard]] inline InSituTimestepSummary queryInSituState(
         const InSituDataStore& store)
     {
@@ -131,10 +105,7 @@ namespace vis
         return summary;
     }
 
-    // ── Source node factories ────────────────────────────────────────
-
-    /// Create an InSituSourceNode for every channel in the live snapshot.
-    /// Returns a map from channel name to source node.
+    /// Creates an InSituSourceNode per channel in the live snapshot, keyed by channel name.
     [[nodiscard]] inline std::unordered_map<std::string, std::shared_ptr<InSituSourceNode>>
     createSourceNodes(const std::shared_ptr<InSituDataStore>& store)
     {
@@ -147,8 +118,7 @@ namespace vis
         return nodes;
     }
 
-    /// Create source nodes for specific channel names.
-    /// Skips channels that don't exist in the store.
+    /// Creates source nodes for the named channels, skipping missing ones.
     [[nodiscard]] inline std::unordered_map<std::string, std::shared_ptr<InSituSourceNode>>
     createSourceNodes(const std::shared_ptr<InSituDataStore>& store,
                       const std::vector<std::pair<std::string, InSituChannelType>>& requests)
@@ -160,10 +130,7 @@ namespace vis
         return nodes;
     }
 
-    // ── Value range helpers ─────────────────────────────────────────
-
-    /// Compute the min/max scalar range of a volume in the store.
-    /// Returns {0, 1} if the channel doesn't exist or is empty.
+    /// Min/max of a volume channel; {0, 1} when missing or empty.
     [[nodiscard]] inline std::pair<float, float> volumeRange(
         const InSituDataStore& store,
         const std::string& channelName)
@@ -182,7 +149,6 @@ namespace vis
         return {mn, mx};
     }
 
-    /// Compute the min/max velocity magnitude range of a vector field.
     [[nodiscard]] inline std::pair<float, float> fieldMagnitudeRange(
         const InSituDataStore& store,
         const std::string& channelName)
@@ -202,7 +168,6 @@ namespace vis
         return {mn, mx};
     }
 
-    /// Compute the vertex count and triangle count of a mesh in the store.
     struct MeshStats
     {
         size_t vertexCount = 0;
@@ -226,5 +191,4 @@ namespace vis
             mesh->hasColors()
         };
     }
-
 }  // namespace vis

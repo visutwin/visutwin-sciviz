@@ -12,11 +12,9 @@ namespace vis
     {
         if (!volume.valid()) return {};
 
-        // Build orthonormal frame on the plane
         Vec3f uAxis, vAxis;
         buildPlaneFrame(plane.normal, uAxis, vAxis);
 
-        // Find the extent of the domain projection onto the plane
         const auto& dom = volume.domain;
         float uMin, uMax, vMin, vMax;
         computePlaneExtent(dom, plane, uAxis, vAxis, uMin, uMax, vMin, vMax);
@@ -25,7 +23,7 @@ namespace vis
         const float vExt = vMax - vMin;
         if (uExt < 1.0e-10f || vExt < 1.0e-10f) return {};
 
-        // Compute resolution maintaining aspect ratio
+        // v resolution keeps the aspect ratio
         const int nu = std::max(2, params.resolution);
         const int nv = std::max(2, static_cast<int>(
             std::ceil(static_cast<float>(nu) * vExt / uExt)));
@@ -83,7 +81,6 @@ namespace vis
 
         SliceMesh mesh;
 
-        // Auto-detect range
         if (std::abs(rangeMax - rangeMin) < 1.0e-10f) {
             rangeMin = slice.minValue;
             rangeMax = slice.maxValue;
@@ -94,10 +91,8 @@ namespace vis
         const int nu = slice.width;
         const int nv = slice.height;
 
-        // Generate vertices
         mesh.vertices.reserve(static_cast<size_t>(nu) * nv);
 
-        // Compute plane normal from u × v
         Vec3f normal = cross(slice.uAxis, slice.vAxis);
         const float nLen = std::sqrt(normal[0]*normal[0] +
                                      normal[1]*normal[1] +
@@ -124,7 +119,6 @@ namespace vis
             }
         }
 
-        // Generate triangle indices (two triangles per quad cell)
         mesh.indices.reserve(static_cast<size_t>(nu - 1) * (nv - 1) * 6);
 
         for (int iy = 0; iy < nv - 1; ++iy) {
@@ -134,11 +128,9 @@ namespace vis
                 const auto i01 = static_cast<uint32_t>((iy + 1) * nu + ix);
                 const auto i11 = static_cast<uint32_t>((iy + 1) * nu + ix + 1);
 
-                // First triangle
                 mesh.indices.push_back(i00);
                 mesh.indices.push_back(i10);
                 mesh.indices.push_back(i11);
-                // Second triangle
                 mesh.indices.push_back(i00);
                 mesh.indices.push_back(i11);
                 mesh.indices.push_back(i01);
@@ -167,14 +159,12 @@ namespace vis
             up = {0.0f, 0.0f, 1.0f};
         }
 
-        // u = normalize(up × normal)
         uAxis = cross(up, normal);
         float len = std::sqrt(uAxis[0]*uAxis[0] + uAxis[1]*uAxis[1] + uAxis[2]*uAxis[2]);
         if (len > 1.0e-10f) {
             uAxis[0] /= len;  uAxis[1] /= len;  uAxis[2] /= len;
         }
 
-        // v = normal × u
         vAxis = cross(normal, uAxis);
         len = std::sqrt(vAxis[0]*vAxis[0] + vAxis[1]*vAxis[1] + vAxis[2]*vAxis[2]);
         if (len > 1.0e-10f) {
@@ -188,7 +178,6 @@ namespace vis
         const Vec3f& uAxis, const Vec3f& vAxis,
         float& uMin, float& uMax, float& vMin, float& vMax)
     {
-        // Project all 8 corners of the domain AABB onto the plane frame
         uMin = std::numeric_limits<float>::max();
         uMax = std::numeric_limits<float>::lowest();
         vMin = std::numeric_limits<float>::max();
@@ -203,7 +192,6 @@ namespace vis
                         iz ? dom.max[2] : dom.min[2]
                     };
 
-                    // Project onto plane: relative to plane.point, then dot with axes
                     const float dx = corner[0] - plane.point[0];
                     const float dy = corner[1] - plane.point[1];
                     const float dz = corner[2] - plane.point[2];

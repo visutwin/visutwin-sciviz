@@ -3,15 +3,10 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Isosurfaces and plane slices of unstructured scalar fields (UnstructuredScalarField3D), by
-// marching tetrahedra. A pyramid, a wedge and a hexahedron are split into tetrahedra first
-// (cellTetrahedra), the diagonal across each quadrilateral face from its lowest-numbered vertex,
-// so that cells of any kind split the faces they share alike and the surface closes across them.
-// Vertices on a grid edge are shared, so the result is one connected mesh.
-//
-// The isosurface faces as the uniform-grid extractors' do (MarchingCubesParams::flipNormals):
-// triangles and normals toward lower values by default. A slice faces along the plane's normal,
-// and carries the field's value at every vertex, for colouring.
+// Isosurfaces and plane slices of unstructured scalar fields by marching tetrahedra. Non-tet cells
+// are split with the quad-face diagonal from the lowest-numbered vertex, so neighbours split shared
+// faces alike and the surface closes; edge vertices are shared. Isosurfaces face lower values by
+// default (as MarchingCubesParams::flipNormals); slices face along the plane normal.
 //
 #pragma once
 
@@ -27,11 +22,11 @@
 
 namespace vis
 {
-    /// A plane slice of an unstructured field: triangles, and the field's value at each vertex.
+    /// Triangles plus the field value at each vertex, for colouring.
     struct UnstructuredSlice
     {
         std::vector<Vec3f> positions;
-        std::vector<Vec3f> normals;      ///< All the plane's normal.
+        std::vector<Vec3f> normals;      ///< All equal to the plane's normal.
         std::vector<float> values;
         std::vector<uint32_t> indices;
 
@@ -42,7 +37,7 @@ namespace vis
     class UnstructuredContour3D
     {
     public:
-        /// The isosurface at params.isovalue (computeNormals: area-weighted vertex normals).
+        /// computeNormals gives area-weighted vertex normals.
         [[nodiscard]] static IsosurfaceMesh isosurface(const UnstructuredScalarField3D& field,
             const MarchingCubesParams& params = MarchingCubesParams{})
         {
@@ -69,7 +64,6 @@ namespace vis
             return mesh;
         }
 
-        /// The slice by the plane through `point` with `normal`.
         [[nodiscard]] static UnstructuredSlice slice(const UnstructuredScalarField3D& field, const Vec3f& point,
             const Vec3f& normal)
         {
@@ -79,12 +73,12 @@ namespace vis
                 return out;
             }
             const Vec3f n = vecmath::normalize(normal);
-            // The signed distance from the plane is the level the slice is the zero set of.
+            // The slice is the zero set of signed distance to the plane.
             auto level = [&](const uint32_t v) { return dot(sub(field.positions[v], point), n); };
             std::unordered_map<uint64_t, uint32_t> edgeVertex;
             march(field, level, 0.0f, [&](const std::array<uint32_t, 4>& tet, const std::array<int, 4>& order,
                                           const int inside, const std::array<std::array<int, 2>, 4>& edges, const int edgeCount) {
-                // Faces toward lower distance by default: flipped, so they face along the normal.
+                // Default faces toward lower distance; flip so slices face along the normal.
                 emitPolygon(field, level, 0.0f, tet, order, inside, edges, edgeCount, true, edgeVertex,
                     [&](const Vec3f& p, const float value) {
                         out.positions.push_back(p);
@@ -98,8 +92,8 @@ namespace vis
         }
 
     private:
-        /// For every tetrahedron the level set crosses: its vertices, them reordered with the
-        /// `inside` ones (level >= iso) first, and the crossed edges as pairs into that order.
+        /// For each crossed tetrahedron: vertices reordered inside-first (level >= iso), and the
+        /// crossed edges as index pairs into that order.
         template <class Level, class Emit>
         static void march(const UnstructuredScalarField3D& field, Level&& level, const float iso, Emit&& emit)
         {
@@ -120,7 +114,7 @@ namespace vis
                         order[outsideAt++] = i;
                     }
                 }
-                // Every inside-outside pair is a crossed edge: 3 (a triangle) or 4 (a quad).
+                // Each inside-outside pair is a crossed edge: 3 (triangle) or 4 (quad).
                 std::array<std::array<int, 2>, 4> edges{};
                 int edgeCount = 0;
                 for (int a = 0; a < inside; ++a) {
@@ -135,8 +129,7 @@ namespace vis
             }
         }
 
-        /// The polygon on the crossed edges as one or two triangles, wound to face toward lower
-        /// levels (from the inside vertices to the outside ones), or toward higher when flipped.
+        /// Triangulates the crossed-edge polygon, facing lower levels (higher when flipped).
         template <class Level, class NewVertex>
         static void emitPolygon(const UnstructuredScalarField3D& field, Level&& level, const float iso,
             const std::array<uint32_t, 4>& tet, const std::array<int, 4>& order, const int inside,
@@ -160,7 +153,6 @@ namespace vis
                     edgeVertex.emplace(key, ids[e]);
                 }
             }
-            // Which way is "toward lower": from the inside corners' centre to the outside ones'.
             Vec3f inC{0, 0, 0}, outC{0, 0, 0};
             for (int i = 0; i < 4; ++i) {
                 const Vec3f& p = field.positions[tet[order[i]]];
@@ -181,14 +173,12 @@ namespace vis
             if (edgeCount == 3) {
                 triangle(0, 1, 2);
             } else {
-                // Two inside (a, b), two outside (c, d): the edges in order a-c, a-d, b-c, b-d. Going
-                // a-c, a-d, b-d, b-c walks the quad's boundary.
+                // Edges are a-c, a-d, b-c, b-d; walking a-c, a-d, b-d, b-c traces the quad boundary.
                 triangle(0, 1, 3);
                 triangle(0, 3, 2);
             }
         }
 
-        /// Area-weighted vertex normals from the (already facing) triangles.
         static void smoothNormals(IsosurfaceMesh& mesh)
         {
             using namespace vecmath;

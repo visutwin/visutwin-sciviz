@@ -1,34 +1,7 @@
 //
-// Image-space Line Integral Convolution (LIC) for flow visualization.
-//
-// Convolves a noise texture along streamlines of a 2D velocity field
-// to produce a dense flow-direction texture.  Unlike tube-based methods,
-// LIC shows flow direction at every pixel of the image.
-//
-// This is a CPU implementation suitable for offline computation or
-// real-time preview at moderate resolutions (~512×512).  A GPU Metal
-// compute shader implementation exists in MetalLICPass for full-resolution
-// real-time rendering.
-//
-// Algorithm (Cabral & Leedom, 1993):
-//   For each pixel:
-//     1. Trace a streamline forward and backward through the velocity field
-//     2. Accumulate noise texture values along the streamline
-//     3. Divide by total arc length → smoothed gray value
-//
-// Features:
-//   - Configurable integration length (L steps forward + L backward)
-//   - Animated LIC via noise phase offset (OLIC)
-//   - Contrast enhancement (histogram stretching)
-//   - Handles zero-velocity regions (stagnation points)
-//
-// References:
-//   - Cabral & Leedom, "Imaging vector fields using line integral
-//     convolution" (SIGGRAPH 1993)
-//   - Stalling & Hege, "Fast and resolution independent line integral
-//     convolution" (1995)
-//   - Laramee et al., "ISA and IBFVS: Image space based visualization
-//     of flow on surfaces" (2003)
+// CPU image-space Line Integral Convolution: noise convolved along streamlines of a 2D velocity
+// image (the GPU path is MetalLICPass). Supports animated LIC and contrast stretching.
+// After Cabral & Leedom, "Imaging vector fields using line integral convolution" (SIGGRAPH 1993).
 //
 
 #pragma once
@@ -48,9 +21,7 @@
 
 namespace vis
 {
-    // ── LIC image types ─────────────────────────────────────────────────
-
-    /// 2D image of Vec2f — stores screen-space projected velocity per pixel.
+    /// Screen-space velocity per pixel.
     struct VelocityImage2D
     {
         int width  = 0;
@@ -80,7 +51,7 @@ namespace vis
             return data[static_cast<size_t>(y) * width + x];
         }
 
-        /// Bilinear interpolation of velocity at fractional pixel coords.
+        /// Bilinear, in fractional pixel coordinates.
         [[nodiscard]] Vec2f sample(float fx, float fy) const
         {
             const float cx = std::clamp(fx, 0.0f, static_cast<float>(width - 1));
@@ -106,12 +77,11 @@ namespace vis
         }
     };
 
-    /// Grayscale image for noise and LIC output.
     struct GrayImage2D
     {
         int width  = 0;
         int height = 0;
-        std::vector<float> data;  ///< Row-major: data[y * width + x], values in [0, 1]
+        std::vector<float> data;  ///< Row-major, values in [0, 1].
 
         void resize(int w, int h)
         {
@@ -136,11 +106,9 @@ namespace vis
             return data[static_cast<size_t>(y) * width + x];
         }
 
-        /// Bilinear interpolation at fractional pixel coords.
-        /// Wraps (tiles) the noise texture for seamless tiling.
+        /// Bilinear, wrapping so the noise tiles seamlessly.
         [[nodiscard]] float sampleWrapped(float fx, float fy) const
         {
-            // Tile/wrap
             fx = std::fmod(fx, static_cast<float>(width));
             fy = std::fmod(fy, static_cast<float>(height));
             if (fx < 0.0f) fx += static_cast<float>(width);
@@ -159,81 +127,51 @@ namespace vis
         }
     };
 
-    // ── Parameters ──────────────────────────────────────────────────────
-
     struct LICParams
     {
-        /// Number of integration steps in each direction (forward + backward).
-        /// Total kernel length = 2 * integrationSteps + 1.
-        /// VTK default: L=40.  Good range: 20–50.
+        /// Steps each way; kernel length is 2 * integrationSteps + 1.
         int integrationSteps = 30;
 
-        /// Step size in pixel units.
-        /// VTK default: 0.01 (normalized), which is ~1 pixel.
+        /// In pixels.
         float stepSize = 1.0f;
 
-        /// Noise texture size (tiled across the image).
-        /// VTK default: 200×200.  Smaller = less memory, LIC hides tiling.
+        /// Side of the tiled noise texture.
         int noiseSize = 200;
 
-        /// Apply contrast enhancement after LIC.
         bool contrastEnhance = true;
 
-        /// Target range for contrast enhancement [lo, hi].
+        /// Contrast enhancement target range.
         float contrastLo = 0.1f;
         float contrastHi = 0.9f;
 
-        /// Phase offset for animated LIC (0 to 1, wraps).
-        /// Advance by ~0.02 per frame for smooth animation.
+        /// Phase for animated LIC (OLIC), wraps at 1; ~0.02 per frame animates smoothly.
         float animationPhase = 0.0f;
 
-        /// Minimum velocity magnitude to consider a pixel as "flowing".
-        /// Below this, output is flat gray (stagnation).
+        /// Pixels slower than this are flat gray (stagnation).
         float minVelocity = 1.0e-6f;
 
-        /// Random seed for noise generation (0 = use default).
         uint32_t noiseSeed = 42;
     };
-
-    // ── LIC engine ──────────────────────────────────────────────────────
 
     class SurfaceLIC
     {
     public:
-        // ── Noise generation ─────────────────────────────────────────
-
-        /// Generate white noise texture (uniform random in [0, 1]).
+        /// White noise, uniform in [0, 1].
         [[nodiscard]] static GrayImage2D generateNoise(int size, uint32_t seed = 42);
 
-        // ── LIC convolution ──────────────────────────────────────────
-
-        /// Compute LIC image from a velocity field and noise texture.
-        ///
-        /// @param velocity  Screen-space velocity per pixel (Vec2f, pixel units/step).
-        /// @param noise     Tiled noise texture (auto-generated if empty).
-        /// @param params    LIC parameters.
-        /// @return          Grayscale LIC image at velocity image resolution.
+        /// LIC image at the velocity image's resolution; velocity is in pixels per step and
+        /// `noise` is tiled (generated when empty).
         [[nodiscard]] static GrayImage2D compute(
             const VelocityImage2D& velocity,
             const GrayImage2D& noise,
             const LICParams& params = {});
 
-        // ── Velocity field projection ────────────────────────────────
-
-        /// Project a 3D VectorField3D onto a 2D image plane.
-        ///
-        /// For each pixel, sample the 3D velocity at the corresponding
-        /// world position (using view-projection inverse + depth), then
-        /// project to screen-space 2D direction.
-        ///
-        /// Simplified version: project velocity at volume surface by
-        /// sampling at a horizontal slice and projecting XZ → screen XY.
+        /// Samples the field on the horizontal slice y = sliceY and maps XZ to screen XY.
         [[nodiscard]] static VelocityImage2D projectVelocityField(
             const VectorField3D& field,
             int imageWidth, int imageHeight,
             float sliceY = 0.0f);
 
-        /// Project an AnalyticVectorField3D onto a 2D image plane.
         [[nodiscard]] static VelocityImage2D projectAnalyticField(
             const AnalyticVectorField3D& field,
             int imageWidth, int imageHeight,
@@ -241,8 +179,7 @@ namespace vis
             float time = 0.0f);
 
     private:
-        /// Histogram-based contrast enhancement.
-        /// Stretches the value distribution to fill [lo, hi].
+        /// Stretches the value histogram to fill [lo, hi].
         static void enhanceContrast(GrayImage2D& img, float lo, float hi);
     };
 } // namespace vis

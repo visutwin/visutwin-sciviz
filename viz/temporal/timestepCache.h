@@ -1,15 +1,7 @@
 //
-// Thread-safe timestep cache with background loading.
-//
-// Hybrid sliding-window + LRU cache for time-varying scientific data.
-// Manages N slots of Volume3D or VectorField3D, loading timesteps on
-// demand via a background thread and prefetching based on playback
-// direction.
-//
-// Threading model:
-//   - Main thread: getTimestep() (shared read lock), updatePrefetch()
-//   - Loader thread: background I/O, writes to Loading slots (exclusive lock)
-//   - No contention: render reads Ready slots, loader writes Loading slots
+// Thread-safe sliding-window + LRU cache of time-varying data, loaded and prefetched on a
+// background thread. The render thread reads Ready slots under a shared lock; the loader only
+// writes Loading slots, so they don't contend.
 //
 
 #pragma once
@@ -36,18 +28,15 @@
 
 namespace vis
 {
-    // ── Configuration ────────────────────────────────────────────────
-
     struct TimestepCacheConfig
     {
         int capacity = 12;           ///< Max cached timesteps.
-        int totalTimesteps = 48;     ///< Total timesteps in the dataset.
-        int prefetchAhead = 3;       ///< Prefetch N timesteps in playback direction.
-        int prefetchBehind = 1;      ///< Prefetch N timesteps behind current position.
+        int totalTimesteps = 48;
+        int prefetchAhead = 3;       ///< In playback direction.
+        int prefetchBehind = 1;
         bool enablePrefetch = true;
     };
 
-    /// Memory budget calculator.
     struct MemoryBudget
     {
         size_t bytesPerTimestep = 0;
@@ -69,8 +58,6 @@ namespace vis
         b.totalGB = b.totalMB / 1024.0;
         return b;
     }
-
-    // ── Cache slot ───────────────────────────────────────────────────
 
     enum class SlotState : uint8_t
     {
@@ -98,14 +85,9 @@ namespace vis
         }
     };
 
-    // ── Loader function type ─────────────────────────────────────────
-
-    /// User-supplied function that loads one timestep from disk.
-    /// Called on the background loader thread.
+    /// Loads one timestep; called on the background loader thread.
     template <typename T>
     using TimestepLoader = std::function<std::shared_ptr<T>(int timestepIndex)>;
-
-    // ── TimestepCache ────────────────────────────────────────────────
 
     template <typename T>
     class TimestepCache
@@ -137,13 +119,11 @@ namespace vis
         TimestepCache(const TimestepCache&) = delete;
         TimestepCache& operator=(const TimestepCache&) = delete;
 
-        /// Request a timestep to be loaded (non-blocking).
-        /// If already cached or loading, this is a no-op.
+        /// Non-blocking; no-op if already cached or loading.
         void requestTimestep(int index)
         {
             if (index < 0 || index >= config_.totalTimesteps) return;
 
-            // Check if already cached
             {
                 std::shared_lock lock(mapMutex_);
                 auto it = indexToSlot_.find(index);
@@ -155,11 +135,9 @@ namespace vis
                 }
             }
 
-            // Enqueue load request
             {
                 std::lock_guard lock(queueMutex_);
 
-                // Avoid duplicates in the queue
                 for (const auto& req : loadQueue_) {
                     if (req == index) return;
                 }
@@ -169,7 +147,7 @@ namespace vis
             queueCV_.notify_one();
         }
 
-        /// Get a cached timestep. Returns nullptr if not yet loaded.
+        /// nullptr if not yet loaded.
         [[nodiscard]] std::shared_ptr<T> getTimestep(int index) const
         {
             if (index < 0 || index >= config_.totalTimesteps) return nullptr;
@@ -187,7 +165,6 @@ namespace vis
             return slot.data;
         }
 
-        /// Check if a timestep is loaded and ready.
         [[nodiscard]] bool isReady(int index) const
         {
             std::shared_lock lock(mapMutex_);
@@ -196,7 +173,6 @@ namespace vis
             return slots_[it->second]->state == SlotState::Ready;
         }
 
-        /// Check if a timestep is currently being loaded.
         [[nodiscard]] bool isLoading(int index) const
         {
             std::shared_lock lock(mapMutex_);
@@ -205,7 +181,7 @@ namespace vis
             return slots_[it->second]->state == SlotState::Loading;
         }
 
-        /// Block until a timestep is ready or timeout expires.
+        /// Blocks until the timestep is ready or the timeout expires.
         bool waitForReady(int index, std::chrono::milliseconds timeout) const
         {
             requestTimestep_const(index);
@@ -225,7 +201,6 @@ namespace vis
 
             if (!config_.enablePrefetch) return;
 
-            // Prefetch ahead in playback direction
             const int ahead = (direction >= 0) ? config_.prefetchAhead : config_.prefetchBehind;
             const int behind = (direction >= 0) ? config_.prefetchBehind : config_.prefetchAhead;
 
@@ -243,7 +218,6 @@ namespace vis
                 }
             }
 
-            // Also ensure current is requested
             requestTimestep(currentIndex);
         }
 
@@ -272,24 +246,20 @@ namespace vis
         }
 
     private:
-        /// Const-friendly version for waitForReady.
         void requestTimestep_const(int index) const
         {
             const_cast<TimestepCache*>(this)->requestTimestep(index);
         }
 
-        /// Find an empty slot or evict the LRU slot.
         /// Caller must hold exclusive mapMutex_.
         size_t findOrEvictSlot()
         {
-            // First pass: look for an empty slot
             for (size_t i = 0; i < slots_.size(); ++i) {
                 if (slots_[i]->state == SlotState::Empty) {
                     return i;
                 }
             }
 
-            // Second pass: evict least-recently-used Ready slot
             size_t lruIdx = 0;
             uint64_t lruFrame = std::numeric_limits<uint64_t>::max();
             bool found = false;
@@ -316,12 +286,11 @@ namespace vis
                 return lruIdx;
             }
 
-            // All slots are Loading — shouldn't happen normally
+            // All slots Loading: should not happen normally.
             VIS_TEMPORAL_LOG_WARN("[TimestepCache] All slots busy, cannot evict");
             return 0;
         }
 
-        /// Background loader thread main loop.
         void loaderLoop()
         {
             VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Loader thread started");
@@ -329,7 +298,6 @@ namespace vis
             while (!shutdownRequested_.load()) {
                 int timestepToLoad = -1;
 
-                // Wait for a load request
                 {
                     std::unique_lock lock(queueMutex_);
                     queueCV_.wait(lock, [this] {
@@ -343,7 +311,6 @@ namespace vis
                     loadQueue_.pop_front();
                 }
 
-                // Skip if already cached
                 {
                     std::shared_lock lock(mapMutex_);
                     auto it = indexToSlot_.find(timestepToLoad);
@@ -356,7 +323,6 @@ namespace vis
                     }
                 }
 
-                // Allocate a slot
                 size_t slotIdx;
                 {
                     std::unique_lock lock(mapMutex_);
@@ -367,13 +333,11 @@ namespace vis
                     indexToSlot_[timestepToLoad] = slotIdx;
                 }
 
-                // Load data (this is the expensive I/O operation)
                 VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Loading timestep {} into slot {}",
                     timestepToLoad, slotIdx);
 
                 auto data = loader_(timestepToLoad);
 
-                // Store result
                 {
                     auto& slot = *slots_[slotIdx];
                     std::unique_lock slotLock(slot.rwMutex);
@@ -386,7 +350,6 @@ namespace vis
                             std::memory_order_relaxed);
                         VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Timestep {} ready", timestepToLoad);
                     } else {
-                        // Load failed — reset slot
                         VIS_TEMPORAL_LOG_WARN("[TimestepCache] Failed to load timestep {}",
                             timestepToLoad);
                         std::unique_lock mapLock(mapMutex_);
@@ -399,25 +362,22 @@ namespace vis
             VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Loader thread exiting");
         }
 
-        // Loader callback
         TimestepLoader<T> loader_;
         TimestepCacheConfig config_;
 
-        // Slot storage (unique_ptr because CacheSlot has non-movable members)
+        // unique_ptr because CacheSlot has non-movable members.
         mutable std::vector<std::unique_ptr<CacheSlot<T>>> slots_;
-        mutable std::unordered_map<int, size_t> indexToSlot_;  // timestep → slot index
+        mutable std::unordered_map<int, size_t> indexToSlot_;
         mutable std::shared_mutex mapMutex_;
 
-        // Load queue
         std::deque<int> loadQueue_;
         std::mutex queueMutex_;
         std::condition_variable queueCV_;
 
-        // Background thread
         std::thread loaderThread_;
         std::atomic<bool> shutdownRequested_{false};
 
-        // Frame counter for LRU
+        // Frame counter for LRU.
         std::atomic<uint64_t> currentFrame_{0};
     };
 

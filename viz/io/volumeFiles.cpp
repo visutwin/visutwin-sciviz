@@ -224,8 +224,7 @@ namespace vis::io
         const auto count = product(sizes[0], sizes[1], sizes[2], kMaxSamples);
         if (!count) return R::fail("Inviwo .dat resolution must be positive (and under 2^31 samples)");
 
-        // The box: the basis vectors, else the spacing times the resolution, else a unit cube;
-        // centred on the origin unless an offset says where its corner is.
+        // Box from basis vectors, else spacing * resolution, else a unit cube; centred unless offset.
         const Vec3i dims{int(sizes[0]), int(sizes[1]), int(sizes[2])};
         Vec3f extent{1, 1, 1};
         if (basis[0] && basis[1] && basis[2]) {
@@ -262,7 +261,7 @@ namespace vis::io
         v->data.resize(*count);
         if (auto why = fill(*v, *raw, size_t(byteOffset), *type, bigEndian, false); !why.empty()) return R::fail(why);
 
-        // Stored numbers to real values: the data range onto the value range.
+        // Map the stored data range onto the value range.
         if (dataRange && valueRange && dataRange->second != dataRange->first) {
             const double scale = (valueRange->second - valueRange->first) / (dataRange->second - dataRange->first);
             for (float& x : v->data) {
@@ -285,7 +284,7 @@ namespace vis::io
         if (!file) return R::fail("cannot read " + path);
         const std::vector<uint8_t>& bytes = *file;
 
-        // The header: lines up to the first empty one (or the end, for a detached .nhdr).
+        // Header ends at the first empty line (or EOF for a detached .nhdr).
         size_t pos = 0;
         auto nextLine = [&](std::string& line) {
             if (pos >= bytes.size()) return false;
@@ -307,7 +306,7 @@ namespace vis::io
         size_t byteSkip = 0;
         std::string content, sampleUnits;
         while (nextLine(line)) {
-            if (line.empty()) break;              // the data follows
+            if (line.empty()) break;
             if (line[0] == '#') continue;
             const size_t colon = line.find(':');
             if (colon == std::string::npos) return R::fail("malformed NRRD header line: " + line);

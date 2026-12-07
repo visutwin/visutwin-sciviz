@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 12.11.2026
 //
-// Where the loaders look for sample data (the Isabel hurricane, Inviwo's PVM volumes), without a
-// path baked into the build: every directory in VISUTWIN_DATA_PATH (':'-separated, ';' on
-// Windows), and in each its `kind` subfolder, then data/<kind> below the working directory and
-// its parent.
+// Sample data search: each VISUTWIN_DATA_PATH directory (':'-separated, ';' on Windows) and its
+// `kind` subfolder, then data/<kind> below the working directory and its parent.
 //
 //   export VISUTWIN_DATA_PATH=~/sources/visualization/inviwo/data:~/data
 //

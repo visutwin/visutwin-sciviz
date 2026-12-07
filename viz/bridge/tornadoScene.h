@@ -1,19 +1,9 @@
 //
-// Tornado streamline visualization scene.
+// Tornado streamline scene: tornado field -> Halton seeds -> RK4 streamlines -> StreamlineScene.
 //
-//   Tornado field -> Halton seeds -> RK4 streamlines -> StreamlineScene
-//
-// The drawing half — tubes, wide lines, and the switch between them — lives in
-// streamlineScene.h and is shared with the other field scenes.
-//
-// Usage — both representations, tubes shown first:
 //   auto scene = vis::buildTornadoScene(engine.get(), graphicsDevice, params);
 //   scene->setRepresentation(vis::LineRepresentation::WideLines);
 //   ... every frame:  scene->update();
-//
-// Usage — tubes only, caller owns the entity (the original entry point):
-//   auto* tornadoEntity = vis::createTornadoScene(graphicsDevice.get());
-//   engine->root()->addChild(tornadoEntity);
 //
 
 #pragma once
@@ -42,31 +32,20 @@ namespace vis
     using TornadoRepresentation = LineRepresentation;
     using TornadoScene = StreamlineScene;
 
-    /// Parameters controlling the tornado visualization: the field and the trace
-    /// here, everything about drawing the result in the base.
     struct TornadoSceneParams : StreamlineSceneParams
     {
-        // Seed domain — seeds are placed within this box
         float domainMinX = -1.0f, domainMinY = -1.0f, domainMinZ = -1.0f;
         float domainMaxX =  1.0f, domainMaxY =  1.0f, domainMaxZ =  1.0f;
 
-        // Trace domain expansion factor.
-        // The tracing domain is expanded by this factor beyond the seed domain so that
-        // streamlines aren't clipped at the seed boundary. For analytic fields (like the
-        // tornado) that can be evaluated everywhere, a larger trace domain lets streamlines
-        // develop naturally instead of terminating at the domain wall.
-        // 1.0 = same as seed domain, 2.0 = twice the extent in each direction, etc.
+        // Trace domain = seed domain scaled by this (>= 1), so lines aren't clipped at the seed box.
         float traceDomainExpand = 3.0f;
 
-        // Tornado parameters
         fieldGenerators3d::TornadoParams tornadoParams{};
 
-        // Seed generation
         int seedCountX = 6;
         int seedCountY = 6;
         int seedCountZ = 6;
 
-        // Integration
         IntegralLineTrace3DParams traceParams{
             .steps = 600,
             .stepSize = 0.005f,
@@ -77,25 +56,17 @@ namespace vis
         };
     };
 
-    /// Trace the tornado field and return the streamlines, in field coordinates
-    /// (before the entity transform). Tracing is the expensive half of building a
-    /// scene, so anything that wants a second representation, glyphs or a readout
-    /// takes the lines from here rather than tracing again.
+    /// Trace the streamlines in field coordinates. Tracing is the expensive half, so
+    /// reuse these lines rather than tracing again.
     inline LineSet3D traceTornadoLines(const TornadoSceneParams& params = TornadoSceneParams{})
     {
         using namespace visutwin::canvas;
 
-        // ── 1. Create tornado vector field ──
-        // Seed domain: where seeds are placed
         const Domain3D seedDomain{
             {params.domainMinX, params.domainMinY, params.domainMinZ},
             {params.domainMaxX, params.domainMaxY, params.domainMaxZ}
         };
 
-        // Trace domain: expanded so streamlines aren't clipped at the seed boundary.
-        // For analytic fields the function can be evaluated anywhere, but the tracer
-        // checks domain.contains() and terminates lines that exit the domain box.
-        // Expanding the trace domain lets streamlines develop naturally.
         const float expand = std::max(params.traceDomainExpand, 1.0f);
         const float cx = (params.domainMinX + params.domainMaxX) * 0.5f;
         const float cy = (params.domainMinY + params.domainMaxY) * 0.5f;
@@ -119,13 +90,12 @@ namespace vis
             traceDomain.min[0], traceDomain.min[1], traceDomain.min[2],
             traceDomain.max[0], traceDomain.max[1], traceDomain.max[2]);
 
-        // ── 2. Generate seed points (Halton) ──
         const int totalSeeds = params.seedCountX * params.seedCountY * params.seedCountZ;
         SeedSet3D seeds;
         seeds.space = SeedSpace3D::World;
         seeds.positions.reserve(static_cast<size_t>(totalSeeds));
 
-        // Halton sequence with primes 2, 3, 5 — seeds placed within the seed domain
+        // Halton bases 2, 3, 5 over the seed domain.
         for (int i = 1; i <= totalSeeds; ++i) {
             const float x = seedDomain.min[0] + halton(i, 2) * seedDomain.extentX();
             const float y = seedDomain.min[1] + halton(i, 3) * seedDomain.extentY();
@@ -135,7 +105,6 @@ namespace vis
 
         spdlog::info("[TornadoScene] Seeds: {}", seeds.positions.size());
 
-        // ── 3. Trace streamlines ──
         IntegralLineTracer3D tracer;
         const LineSet3D lines = tracer.trace(field, seeds, params.traceParams);
 
@@ -149,16 +118,9 @@ namespace vis
         return lines;
     }
 
-    /// Create a tornado streamtube visualization entity.
-    /// The entity has a RenderComponent with MeshInstances for the tube geometry.
-    /// Caller is responsible for adding the entity to the scene graph and managing its lifetime.
-    ///
-    /// `tracedLines`, when given, receives the streamlines the tubes were built
-    /// from, in the same unscaled coordinates.
-    ///
-    /// This is the tubes-only entry point and it keeps its GPU resources alive for
-    /// the life of the process. Prefer buildTornadoScene when you want both
-    /// representations, or want the resources released with the scene.
+    /// Tubes-only entity; the caller adds it to the scene graph. Its GPU resources live for
+    /// the process; prefer buildTornadoScene to release them with the scene.
+    /// `tracedLines`, when given, receives the streamlines in the same unscaled coordinates.
     inline visutwin::canvas::Entity* createTornadoScene(
         visutwin::canvas::GraphicsDevice* device,
         const TornadoSceneParams& params = TornadoSceneParams{},
@@ -185,8 +147,7 @@ namespace vis
             return nullptr;
         }
 
-        // The entity's RenderComponent only stores raw pointers to Mesh/Material,
-        // and this entry point hands back a bare entity with nowhere to keep them.
+        // RenderComponent stores raw Mesh/Material pointers and the bare entity cannot own them.
         static std::vector<TubeMeshBridgeResult> s_ownedResources;
         s_ownedResources.push_back(std::move(tubes.resources));
 

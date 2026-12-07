@@ -3,14 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Isosurfaces and slices of unstructured fields (marching tetrahedra, hexahedra split six ways).
-//
-// A sphere inside the grid must come out closed and consistently wound: every edge shared by
-// exactly two triangles, once in each direction. That holds only if neighbouring hexahedra split
-// their shared faces the same way, which is what splitting from the lowest-numbered vertex is for
-// (and holds for cells of every kind, however the vertices are numbered). The same grid given as
-// hexahedra and as their tetrahedra must give the same surface. A slice of a linear field lies on
-// its plane, covers the cross-section and carries the field's exact values.
+// Unstructured isosurfaces and slices. A sphere must come out closed and consistently wound,
+// which requires neighbouring hexahedra to split shared faces the same way (lowest-vertex split);
+// hexahedra and their tetrahedra must give the same surface.
 
 #include <cmath>
 #include <iostream>

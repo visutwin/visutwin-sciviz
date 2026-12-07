@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// Abstract 2D ODE integrator — steady-field sibling of odeIntegrator3d.h.
-// Only Euler and classical RK4 are provided; no 2D call site currently needs
-// adaptive step control. Add DormandPrince45Integrator2D when one does.
+// 2D ODE integrators (steady fields): Euler and RK4. Add an adaptive
+// DormandPrince45Integrator2D when a caller needs one.
 //
 
 #pragma once
@@ -12,13 +11,11 @@
 
 #include "../types/vectorTypes.h"
 #include "integralLineCore.h"
-#include "odeIntegrator3d.h"  // for OdeStepParams3D reuse
+#include "odeIntegrator3d.h"   // OdeStepParams3D
 
 namespace vis
 {
-    /// Steady 2D velocity sampler: v = f(x).
-    /// 2D has no time-dependent callers yet, so we keep the sampler steady
-    /// and skip the time argument from the 3D interface.
+    /// Steady 2D velocity sampler v = f(x); no 2D caller needs time yet.
     using Sampler2D = std::function<Vec2f(const Vec2f&)>;
 
     struct OdeStepResult2D
@@ -28,7 +25,6 @@ namespace vis
         bool  accepted = true;
     };
 
-    /// 2D ODE integrator (Strategy).
     class IOdeIntegrator2D
     {
     public:

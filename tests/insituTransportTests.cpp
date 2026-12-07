@@ -3,14 +3,8 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// The in-situ transports and their JSON-RPC control channel, in one process: TCP over loopback
-// (an ephemeral port), POSIX shared memory, and the simulation and visualization ends on two
-// threads. The bytes on these channels come from another process, maybe another machine, so
-// the hostile cases are tested as carefully as the happy ones: a wrong token, a frame over the
-// size limit, bytes that are not a frame, a peer that stalls in the middle of one, a peer that
-// is gone when written to (which must not raise SIGPIPE), and a peer of the old protocol. Raw
-// sockets play some of those peers, speaking the protocol by hand as a client in another
-// language would.
+// In-situ transports (TCP loopback, POSIX shared memory) and their JSON-RPC channel, including
+// hostile peers: bad tokens, oversized or malformed frames, stalls, vanished peers, protocol 1.
 
 #include <chrono>
 #include <cstring>
@@ -51,7 +45,6 @@ namespace
         return c;
     }
 
-    /// A raw TCP socket to the port, blocking.
     int rawConnect(const uint16_t port)
     {
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -101,7 +94,6 @@ namespace
         return rpc::request("vtsn.hello", params, 0).dump();
     }
 
-    /// A small snapshot to publish.
     std::shared_ptr<Volume3D> smallVolume(const float value)
     {
         auto v = std::make_shared<Volume3D>();
@@ -203,8 +195,7 @@ namespace
         }
         check(got == TransportStatus::Ok && m.kind == MessageKind::Json && m.asText().find("ping") != std::string::npos,
             "and arrives as JSON");
-        // 3 MB is more than the kernel buffers: the far end reads while it is sent, as a
-        // receive thread would (with nobody reading, the send would stall and time out).
+        // 3 MB exceeds the kernel buffers, so the far end must read while it is sent.
         auto reading = std::async(std::launch::async, [&] {
             TransportMessage in;
             auto s = TransportStatus::WouldBlock;
@@ -280,8 +271,7 @@ namespace
             check(accepted.get(), "a third hand-written client is accepted");
             ::close(fd);
             std::this_thread::sleep_for(50ms);
-            // The first writes may still land in the kernel's buffer before the peer's reset
-            // comes back; the next ones fail.
+            // The first writes may still land in the kernel buffer before the reset arrives.
             auto s = TransportStatus::Ok;
             for (int i = 0; i < 200 && s == TransportStatus::Ok; ++i) {
                 s = server.send(TransportMessage::text(std::string(1000, ' ')));

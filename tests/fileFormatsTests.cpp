@@ -3,12 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The file readers and writers: round trips through every writer (ASCII and binary), files
-// written by hand for what the writers do not produce (other sample types and byte orders,
-// detached data, the 5.1 cell layout, rectilinear and curvilinear grids, the ways VTK's XML
-// files store an array), and hostile or broken files, which must give an error, not a crash or a
-// huge allocation. The zlib-compressed XML files are support/vtkXmlFixtures.h, made with
-// Python's zlib (support/makeVtkXmlFixtures.py).
+// File readers and writers: round trips, hand-written files for what the writers don't produce,
+// and broken files that must fail cleanly. The zlib XML fixtures come from support/makeVtkXmlFixtures.py.
 
 #include <algorithm>
 #include <array>

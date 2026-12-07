@@ -3,14 +3,9 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// What integral-line tracing is in any dimension, written once: the explicit Runge-Kutta steps,
-// the loop that traces one direction from a seed (and the reason it stops, a LineEnd), and the joining of
-// a backward and a forward half into one line. The 2D and 3D tracers (integralLineTracer2d.h,
-// integralLineTracer3d.h) and integrators (odeIntegrator2d.h, odeIntegrator3d.h) are thin
-// wrappers over it, so a fix to the loop reaches both.
-//
-// Vectors are std::array<float, N> (Vec2f, Vec3f). A sampler is f(x, t) -> v; a steady field
-// ignores t.
+// Dimension-generic integral-line tracing shared by the 2D and 3D tracers and integrators:
+// explicit Runge-Kutta steps, the one-direction trace loop (with its LineEnd reason) and joining
+// backward/forward halves. Vectors are std::array<float, N>; a sampler is f(x, t) -> v.
 //
 #pragma once
 
@@ -98,14 +93,9 @@ namespace vis::lines
         bool closeLoops = false;
     };
 
-    /// One direction from a seed. `sample(x)` gives the velocity at x, `step(x, h)` the next
-    /// point, `inside(x)` whether x is in the field's domain. Vertex has position, velocity,
-    /// speed and time; time is the arc length (h a step). `end`, when given, says why the line
-    /// ended (LineEnd::Closed: it closed on its seed).
-    ///
-    /// `stepScale(x)`, when given, scales the step taken from x: the size of the grid's cell
-    /// there, for a step that is a fraction of a cell wherever cells are small or large. Where
-    /// it gives nothing (0: no cell) the scale before is kept.
+    /// One direction from a seed. `sample(x)` gives the velocity, `step(x, h)` the next point,
+    /// `inside(x)` the domain test; vertex time is arc length. `end` receives why the line ended.
+    /// `stepScale(x)`, when given, scales the step by the local cell size (0 keeps the previous scale).
     template <class Vertex, size_t N, class Sample, class Step, class Inside, class StepScale = std::nullptr_t>
     [[nodiscard]] std::vector<Vertex> traceOneDirection(Sample&& sample, Step&& step, Inside&& inside,
         const Vec<N>& seed, const LoopParams& params, const float sign, LineEnd* end = nullptr, StepScale&& stepScale = nullptr)

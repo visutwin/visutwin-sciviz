@@ -1,7 +1,4 @@
-//
-// 3D seed point collections for integral line tracing.
-// Direct 3D extension of seedSet2d.h.
-//
+// 3D seed points for integral line tracing.
 
 #pragma once
 

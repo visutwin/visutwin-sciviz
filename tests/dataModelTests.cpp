@@ -3,11 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Missing values in a Volume3D and the time-varying scalar samplers.
-//
-// A missing sample (land in an atmosphere model, outside a scan) used to be stored as a value,
-// often 0, which lies inside the data's range: sampling blended it in, the range counted it, and
-// an isosurface wrapped around the hole. Marked missing, it is left out of all three.
+// Missing values in Volume3D and the time-varying scalar samplers: a missing sample must be left
+// out of interpolation, the value range and isosurfaces, even when its sentinel lies in range.
 
 #include <chrono>
 #include <cmath>
@@ -43,8 +40,8 @@ namespace
         return v;
     }
 
-    /// The largest x of a vertex some triangle uses (flying edges makes edge vertices before it
-    /// knows a cell is skipped, so a masked mesh can hold a few that nothing draws).
+    /// The largest x of a vertex some triangle uses (flying edges may emit unused edge vertices in
+    /// skipped cells).
     float maxX(const IsosurfaceMesh& m)
     {
         float hi = -1e9f;
@@ -100,7 +97,7 @@ int main()
         params.isovalue = 0.75f;
         auto extract = [&](const Volume3D& v) { return flyingEdges ? FlyingEdges::extract(v, params) : MarchingCubes::extract(v, params); };
 
-        Volume3D v = distanceWithSentinel(0.0f);   // a sentinel inside the data's range: the old Isabel case
+        Volume3D v = distanceWithSentinel(0.0f);   // a sentinel inside the data range
         const auto unmasked = extract(v);
         v.markMissing([](const float) { return false; });   // no-op, to start clean
         for (int z = 0; z < 33; ++z)

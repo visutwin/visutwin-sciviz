@@ -1,22 +1,7 @@
 //
-// Rectilinear 3D grids: structured (i,j,k) topology with non-uniform axis spacing.
-//
-// Unlike VectorField3D which maps a uniform grid to a Domain3D bounding box,
-// rectilinear grids store explicit monotonically increasing coordinate arrays
-// per axis.  This handles stretched/refined meshes common in CFD simulations.
-//
-// Sampling uses binary search (O(log N) per axis) to locate the containing cell,
-// then standard trilinear interpolation with non-uniform weights.
-//
-// Coordinate spaces:
-//   Index space:  integer (i,j,k) in [0, dimX) x [0, dimY) x [0, dimZ)
-//   World space:  xCoords[i], yCoords[j], zCoords[k]
-//
-// Storage is row-major: x varies fastest, then y, then z.
-//   index(i, j, k) = k * (dimY * dimX) + j * dimX + i
-//
-// The vector and the scalar field are one implementation
-// (detail_rectilinear::RectilinearGrid3D) over their value type.
+// Rectilinear 3D grids: structured (i,j,k) topology with explicit, monotonically increasing
+// per-axis coordinates (stretched CFD meshes). Sampling binary-searches each axis, then
+// interpolates trilinearly. Storage is x fastest: index = k*dimY*dimX + j*dimX + i.
 //
 
 #pragma once
@@ -37,8 +22,7 @@ namespace vis
 {
     namespace detail_rectilinear
     {
-        /// The cell along one axis holding `value` and the weight within it: (i, t) with
-        /// coords[i] <= value <= coords[i+1] and t = (value - coords[i]) / (coords[i+1] - coords[i]).
+        /// (i, t) with coords[i] <= value <= coords[i+1] and t the weight within the cell.
         /// Values outside the axis clamp to its ends.
         inline std::pair<int, float> findCell(const std::vector<float>& coords, const float value)
         {
@@ -49,7 +33,6 @@ namespace vis
             if (value >= coords.back()) {
                 return {n - 2, 1.0f};
             }
-            // The first coordinate above the value closes the cell.
             const auto above = std::upper_bound(coords.begin(), coords.end(), value);
             const int lo = std::clamp(static_cast<int>(std::distance(coords.begin(), above)) - 1, 0, n - 2);
             const float span = coords[static_cast<size_t>(lo) + 1] - coords[static_cast<size_t>(lo)];
@@ -57,7 +40,7 @@ namespace vis
             return {lo, std::clamp(t, 0.0f, 1.0f)};
         }
 
-        /// The index of the coordinate nearest to `value` (clamped to the axis).
+        /// Index of the nearest coordinate (clamped to the axis).
         inline int findNearest(const std::vector<float>& coords, const float value)
         {
             const int n = static_cast<int>(coords.size());
@@ -75,15 +58,15 @@ namespace vis
             return value - coords[static_cast<size_t>(lo)] <= coords[static_cast<size_t>(hi)] - value ? lo : hi;
         }
 
-        /// A rectilinear grid with a `Value` (float or Vec3f) at every node.
+        /// Shared implementation over `Value` (float or Vec3f).
         template <class Value>
         struct RectilinearGrid3D
         {
             std::vector<float> xCoords;   ///< Monotonically increasing, size = dimX
             std::vector<float> yCoords;   ///< Monotonically increasing, size = dimY
             std::vector<float> zCoords;   ///< Monotonically increasing, size = dimZ
-            std::vector<Value> values;    ///< Row-major (x fastest), size = dimX * dimY * dimZ
-            Domain3D domain{};            ///< Cached bounding box from axis extents
+            std::vector<Value> values;    ///< Row-major (x fastest)
+            Domain3D domain{};            ///< Cached; see updateDomain
             uint64_t version = 0;
 
             [[nodiscard]] Vec3i dims() const
@@ -101,7 +84,6 @@ namespace vis
 
             [[nodiscard]] size_t size() const { return values.size(); }
 
-            /// Recompute the cached bounding box from the axis extents.
             void updateDomain()
             {
                 if (xCoords.empty() || yCoords.empty() || zCoords.empty()) {
@@ -122,7 +104,7 @@ namespace vis
             [[nodiscard]] const Value& at(const int i, const int j, const int k) const { return values[index(i, j, k)]; }
             [[nodiscard]] Value& at(const int i, const int j, const int k) { return values[index(i, j, k)]; }
 
-            /// Trilinear in the cell holding the point (points outside clamp to the boundary).
+            /// Points outside clamp to the boundary.
             [[nodiscard]] Value sampleTrilinear(const Vec3f& worldPos) const
             {
                 if (!valid()) {
@@ -139,7 +121,7 @@ namespace vis
                 return lerp(c0, c1, tz);
             }
 
-            /// The diagonal of the cell holding the point; 0 outside the grid.
+            /// 0 outside the grid.
             [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
             {
                 if (!valid() || !domain.contains(worldPos)) {
@@ -153,7 +135,6 @@ namespace vis
                 return std::sqrt(hx * hx + hy * hy + hz * hz);
             }
 
-            /// The value at the node nearest to the point.
             [[nodiscard]] Value sampleNearest(const Vec3f& worldPos) const
             {
                 if (!valid()) {
@@ -165,7 +146,6 @@ namespace vis
         };
     }
 
-    /// Rectilinear 3D vector field: non-uniform axis spacing with Vec3f data.
     struct RectilinearVectorField3D : public IVectorField3D, public detail_rectilinear::RectilinearGrid3D<Vec3f>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }
@@ -174,7 +154,6 @@ namespace vis
         [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override { return RectilinearGrid3D::cellLengthAt(worldPos); }
     };
 
-    /// Rectilinear 3D scalar field: non-uniform axis spacing with float data.
     struct RectilinearScalarField3D : public IScalarField3D, public detail_rectilinear::RectilinearGrid3D<float>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }

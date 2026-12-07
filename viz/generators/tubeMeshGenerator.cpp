@@ -32,7 +32,6 @@ namespace vis
             return mesh;
         }
 
-        // Pre-estimate capacity
         size_t totalVerts = 0;
         size_t totalTris = 0;
         const int segs = std::max(3, params.segments);
@@ -49,8 +48,7 @@ namespace vis
         mesh.vertices.reserve(totalVerts);
         mesh.indices.reserve(totalTris * 3);
 
-        // The scalar range spans the whole set, so one line's extremes do not
-        // give it a different colour scale from its neighbours.
+        // Range spans the whole set so lines share one colour scale.
         const ScalarMapping mapping = params.scalarFn
             ? resolveScalarMapping(lineSet, params.scalarFn, params.scalarRange)
             : ScalarMapping{};
@@ -92,21 +90,14 @@ namespace vis
         const float speedRange = std::max(params.speedMax - params.speedMin, 1.0e-8f);
         const uint32_t baseIndex = static_cast<uint32_t>(mesh.vertices.size());
 
-        // Flat per-line color overrides the speed ramp when a line color
-        // function is provided (pastel/per-neuron palette mode).
+        // A line colour function overrides the scalar ramp.
         const bool useFlatColor = (params.lineColorFn != nullptr);
         const Vec4f flatColor = useFlatColor
             ? params.lineColorFn(lineIndex)
             : Vec4f{1.0f, 1.0f, 1.0f, 1.0f};
 
-        // Compute per-ring tangent and a stable reference frame
-        // using parallel transport to avoid twisting.
-        //
-        // Coincident consecutive points give a zero-length difference. A
-        // blind normalize() would turn those into the {0,1,0} fallback,
-        // injecting a fake right-angle kink into the frame. Instead, mark
-        // degenerate tangents and carry the nearest real one across them,
-        // which keeps the tube straight through the duplicate span.
+        // Parallel-transport frames avoid twisting. Zero-length tangents (coincident points)
+        // are carried over from the nearest real one rather than normalized to a fake kink.
         constexpr float kMinTangent = 1.0e-12f;
         std::vector<Vec3f> tangents(n);
         std::vector<bool> degenerate(n, false);
@@ -126,9 +117,7 @@ namespace vis
             }
         }
 
-        // Forward-fill from the last good tangent, then back-fill any
-        // leading run. A line that is degenerate end to end keeps the
-        // {0,1,0} default — it collapses to a point either way.
+        // A line degenerate end to end keeps the {0,1,0} default.
         bool anyValid = false;
         for (size_t i = 0; i < n; ++i) {
             if (!degenerate[i]) { anyValid = true; continue; }
@@ -146,11 +135,9 @@ namespace vis
             }
         }
 
-        // Build initial reference frame at the first ring
         Vec3f prevNormal = findPerpendicular(tangents[0]);
         Vec3f prevBinormal = normalize(cross(tangents[0], prevNormal));
 
-        // Generate ring vertices with parallel transport
         for (size_t i = 0; i < n; ++i) {
             Vec3f ringNormal, ringBinormal;
 
@@ -172,9 +159,7 @@ namespace vis
             const Vec4f color = useFlatColor ? flatColor : params.sampleColor(t);
             const float aux = params.auxScalarFn ? params.auxScalarFn(line, i) : 0.0f;
 
-            // Taper towards whichever end is nearer. Radius proportional to the
-            // square root of the distance from the tip rounds the very end
-            // instead of drawing it out into a needle.
+            // Taper toward the nearer end; sqrt falloff rounds the tip instead of a needle.
             float ringRadius = params.radius;
             if (params.radiusScalarGain != 1.0f) {
                 ringRadius *= 1.0f + (params.radiusScalarGain - 1.0f) * t;
@@ -189,7 +174,6 @@ namespace vis
                 const float cosA = std::cos(angle);
                 const float sinA = std::sin(angle);
 
-                // Point on circle: center + radius * (cos * normal + sin * binormal)
                 const Vec3f circleDir = add(scale(ringNormal, cosA), scale(ringBinormal, sinA));
                 const Vec3f pos = add(verts[i].position, scale(circleDir, ringRadius));
                 const Vec3f norm = normalize(circleDir);
@@ -205,7 +189,6 @@ namespace vis
             }
         }
 
-        // Generate triangle indices connecting adjacent rings
         for (size_t i = 0; i < n - 1; ++i) {
             const uint32_t ringA = baseIndex + static_cast<uint32_t>(i) * static_cast<uint32_t>(segs);
             const uint32_t ringB = ringA + static_cast<uint32_t>(segs);
@@ -214,7 +197,6 @@ namespace vis
                 const uint32_t s0 = static_cast<uint32_t>(s);
                 const uint32_t s1 = static_cast<uint32_t>((s + 1) % segs);
 
-                // Two triangles per quad
                 mesh.indices.push_back(ringA + s0);
                 mesh.indices.push_back(ringB + s0);
                 mesh.indices.push_back(ringA + s1);
@@ -227,7 +209,6 @@ namespace vis
 
         // Cap ends. A tapered tube already closes at a point.
         if (params.capEnds && params.endTaper <= 0.0f) {
-            // Start cap
             {
                 const uint32_t centerIdx = static_cast<uint32_t>(mesh.vertices.size());
                 const float speedNorm = std::clamp((verts[0].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
@@ -252,7 +233,6 @@ namespace vis
                 }
             }
 
-            // End cap
             {
                 const uint32_t centerIdx = static_cast<uint32_t>(mesh.vertices.size());
                 const float speedNorm = std::clamp((verts[n - 1].speed - params.speedMin) / speedRange, 0.0f, 1.0f);
@@ -324,7 +304,6 @@ namespace vis
 
     Vec3f TubeMeshGenerator::findPerpendicular(const Vec3f& tangent)
     {
-        // Choose the axis least aligned with tangent
         const float ax = std::abs(tangent[0]);
         const float ay = std::abs(tangent[1]);
         const float az = std::abs(tangent[2]);

@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// What viz's file readers and writers share: the result type, sample types and their byte
-// order, and reading a whole file. A file is untrusted input: every reader checks the sizes a
-// header declares against the bytes that are really there BEFORE allocating, so a short or
-// hostile file is an error message, never a huge allocation or a read past the end.
+// What viz's file readers and writers share. Files are untrusted: readers check header-declared
+// sizes against the real byte count BEFORE allocating.
 //
 #pragma once
 

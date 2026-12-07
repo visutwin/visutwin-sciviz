@@ -3,13 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The unit tests' one check and their exit code, in the shape of visutwin-engine's
-// tests/support/check.h (which is not installed, so viz keeps its own).
-//
-// check() counts every call and prints "  ok   <what>" or "  FAIL <what>"; a suite whose
-// checks run in loops calls quietPasses() first, and then only failures print. finish()
-// prints one summary line ("<suite>: <n> passed, <m> failed") and returns the process
-// exit code, so every suite reports the same way.
+// The unit tests' check() and exit code, mirroring visutwin-engine's (uninstalled) tests/support/check.h.
+// finish() prints "<suite>: <n> passed, <m> failed" and returns the exit code.
 
 #pragma once
 
@@ -29,8 +24,7 @@ namespace vis::test
     /// Print failures only, from here on.
     inline void quietPasses() { detail::printPasses = false; }
 
-    /// Counts the check; prints it (passes only unless quietPasses() was called).
-    /// Returns `condition`, so a caller can stop when what follows depends on it.
+    /// Counts and prints the check (failures only after quietPasses()); returns `condition`.
     inline bool check(const bool condition, const std::string_view what)
     {
         ++detail::checks;
@@ -49,8 +43,7 @@ namespace vis::test
         return std::abs(a - b) <= tolerance;
     }
 
-    /// Prints "<suite>: <n> passed, <m> failed" and returns the exit code (0 when nothing
-    /// failed, 1 otherwise).
+    /// Prints the summary and returns the exit code (1 if anything failed).
     inline int finish(const std::string_view suite)
     {
         std::cout << suite << ": " << (detail::checks - detail::failures) << " passed, "

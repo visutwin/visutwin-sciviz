@@ -3,14 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The Metal marching cubes (the engine's MetalMarchingCubesPass, behind GpuMarchingCubes) on this
-// machine's GPU, in a hidden window: it must extract the surface the CPU extractors do, facing
-// the same way. Its output buffer is shared memory, so the vertices are read back as written.
-//
-// The volume is the distance from the origin over [-1, 1]^3, whose surface at 0.5 is the sphere
-// of radius 0.5. By default a surface faces toward lower values (MarchingCubesParams::
-// flipNormals), here into the sphere; flipped, out of it. Faces and normals must agree: a
-// triangle's counter-clockwise front on the side its normals point.
+// Metal marching cubes (GpuMarchingCubes) must match the CPU extractors on the sphere |p| = 0.5,
+// including orientation: by default surfaces face lower values (inward here), and each triangle's
+// CCW front must agree with its normals.
 
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION

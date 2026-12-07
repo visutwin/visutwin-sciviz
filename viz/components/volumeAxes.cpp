@@ -269,7 +269,6 @@ namespace vis
         Entity* e = entity();
         Engine* engine = e->findEngine();
 
-        // The numbers and the words, which need nothing of the screen.
         static constexpr const char* kNames[3] = {"x", "y", "z"};
         for (int a = 0; a < 3; ++a) {
             _axes[a].scale = niceTicks(_box.min[a], _box.max[a], _tickCount);
@@ -312,8 +311,7 @@ namespace vis
             return made;
         };
 
-        // Everything is below one group covering the screen; its children are placed from the
-        // screen's bottom left corner, y up, by their centres.
+        // Children of one full-screen group, placed by centre from the bottom-left, y up.
         ElementComponent* group = element(e, "volumeAxes", {.type = ElementType::Group,
             .anchor = Vector4(0.0f, 0.0f, 1.0f, 1.0f), .pivot = Vector2(0.5f, 0.5f)});
         if (!group) {
@@ -371,8 +369,6 @@ namespace vis
             return Vector3(a == 0 ? sign : 0.0f, a == 1 ? sign : 0.0f, a == 2 ? sign : 0.0f);
         };
 
-        // The view: where the eye is in the box's own coordinates, and where points fall on the
-        // screen.
         Entity* eyeEntity = camera ? camera->entity() : nullptr;
         const bool view = eyeEntity != nullptr;
         Vector3 eye, forward, eyeLocal;
@@ -397,8 +393,7 @@ namespace vis
         const float longest = std::max({hi.getX() - lo.getX(), hi.getY() - lo.getY(), hi.getZ() - lo.getZ()});
         const float tick = _tickLength * longest;
         const bool text = _hasText && view;
-        // The text is placed from the screen's bottom left corner, y up; the camera's points are
-        // counted from its top.
+        // Text is placed from the screen's bottom-left, y up; camera points count from the top.
         float screenHeight = 0.0f;
         if (const auto* screen = entity()->findComponent<ScreenComponent>(); screen && screen->scale() > 0.0f) {
             screenHeight = screen->resolution().y / screen->scale();
@@ -409,7 +404,7 @@ namespace vis
             const int b = (a + 1) % 3, c = (a + 2) % 3;
             const float mid = 0.5f * (_box.min[a] + _box.max[a]);
 
-            // The edge: the low corner's, or the one of the outline lowest on the screen.
+            // Prefer the silhouette edge lowest on screen.
             int sb = 0, sc = 0;
             if (_placement == Placement::Outside && view) {
                 float best = -std::numeric_limits<float>::max();
@@ -419,8 +414,7 @@ namespace vis
                     if (!inFront(middle)) {
                         continue;
                     }
-                    // An edge of the outline lies between a face turned to the eye and one turned away.
-                    const bool outline = faces(b, cb) != faces(c, cc);
+                            const bool outline = faces(b, cb) != faces(c, cc);
                     const float score = onScreen(middle).y + (outline ? 1.0e6f : 0.0f);
                     if (score > best) {
                         best = score;
@@ -431,8 +425,7 @@ namespace vis
             }
             _edges[a] = sb | (sc << 1);
 
-            // Away from the box: along the face turned from the eye, so the ticks continue the
-            // face that is seen; across the corner when that says nothing.
+            // Ticks point along the back face so they continue the visible one.
             const float signB = sb ? 1.0f : -1.0f, signC = sc ? 1.0f : -1.0f;
             Vector3 away;
             if (view && faces(b, sb) != faces(c, sc)) {
@@ -450,8 +443,6 @@ namespace vis
                 }
             }
 
-            // Where a point of the axis and its tick's end fall on the screen, and from them the
-            // way out of the box there.
             struct Placed { float x, y, width, height; };
             std::vector<Placed> placed;     // this axis's tick labels, in the camera's points
             const auto place = [&](const Label& label, const float along, const bool title) {
@@ -473,12 +464,10 @@ namespace vis
                     ux = 0.0f;
                     uy = 1.0f;
                 }
-                // The label's centre: far enough along the way out for its box to clear the tick.
                 float distance = kLabelGap + 0.5f * (std::abs(ux) * label.width + std::abs(uy) * label.height);
                 float x = end.x + ux * distance, y = end.y + uy * distance;
                 if (title) {
-                    // And the title further, until it is clear of every tick label: on an axis
-                    // that slants across the screen they do not sit in one row.
+                    // Push the title out until it clears every tick label (slanted axes stagger them).
                     const auto clear = [&] {
                         return std::none_of(placed.begin(), placed.end(), [&](const Placed& other) {
                             return std::abs(x - other.x) < 0.5f * (label.width + other.width) + kLabelGap &&

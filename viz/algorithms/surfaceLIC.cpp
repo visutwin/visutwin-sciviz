@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
-//
 #include "surfaceLIC.h"
 
 namespace vis
@@ -30,7 +29,6 @@ namespace vis
         const int w = velocity.width;
         const int h = velocity.height;
 
-        // Generate noise if not provided
         GrayImage2D noiseImg = noise;
         if (!noiseImg.valid()) {
             noiseImg = generateNoise(params.noiseSize, params.noiseSeed);
@@ -52,21 +50,19 @@ namespace vis
                 const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1]);
 
                 if (speed < params.minVelocity) {
-                    result.at(px, py) = 0.5f;  // Stagnation → neutral gray
+                    result.at(px, py) = 0.5f;  // stagnation
                     continue;
                 }
 
                 float sum = 0.0f;
                 float weightSum = 0.0f;
 
-                // Sample at the center pixel
                 const float centerNoise = noiseImg.sampleWrapped(
                     static_cast<float>(px) + phaseOffset,
                     static_cast<float>(py));
                 sum += centerNoise;
                 weightSum += 1.0f;
 
-                // Trace forward
                 float fx = static_cast<float>(px);
                 float fy = static_cast<float>(py);
 
@@ -75,21 +71,18 @@ namespace vis
                     const float s = std::sqrt(v[0]*v[0] + v[1]*v[1]);
                     if (s < params.minVelocity) break;
 
-                    // Normalize and step
                     fx += (v[0] / s) * dt;
                     fy += (v[1] / s) * dt;
 
-                    // Bounds check
                     if (fx < 0.0f || fx >= static_cast<float>(w) ||
                         fy < 0.0f || fy >= static_cast<float>(h)) break;
 
                     const float n = noiseImg.sampleWrapped(fx + phaseOffset, fy);
-                    const float weight = 1.0f;  // Uniform kernel (box filter)
+                    const float weight = 1.0f;  // box kernel
                     sum += n * weight;
                     weightSum += weight;
                 }
 
-                // Trace backward
                 fx = static_cast<float>(px);
                 fy = static_cast<float>(py);
 
@@ -114,7 +107,6 @@ namespace vis
             }
         });
 
-        // Contrast enhancement
         if (params.contrastEnhance) {
             enhanceContrast(result, params.contrastLo, params.contrastHi);
         }
@@ -143,9 +135,7 @@ namespace vis
                 const Vec3f worldPos = {wx, sliceY, wz};
                 const Vec3f vel = field.sampleTrilinear(worldPos);
 
-                // Project 3D velocity to 2D screen:
-                // X axis → screen X, Z axis → screen Y (top-down view)
-                // Scale to pixel units
+                // Top-down view: world X → screen X, world Z → screen Y, in pixels.
                 const float scaleX = static_cast<float>(imageWidth) / dom.extentX();
                 const float scaleZ = static_cast<float>(imageHeight) / dom.extentZ();
 
@@ -192,7 +182,6 @@ namespace vis
     {
         if (img.data.empty()) return;
 
-        // Find actual range
         float minVal = img.data[0];
         float maxVal = img.data[0];
         for (const float v : img.data) {

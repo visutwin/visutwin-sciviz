@@ -1,16 +1,6 @@
 //
-// Dataflow nodes for glyph-based field visualization.
-//
-// Three node types:
-//
-//   ArrowGlyphNode     — Vector field → arrow glyphs (batched triangles)
-//   TensorGlyphNode    — Tensor field → ellipsoid glyphs (batched triangles)
-//   HedgehogNode       — Vector field → hedgehog line segments
-//
-// Each node takes a field input and produces a GlyphMesh or GlyphLineMesh
-// that can be fed to the GlyphFieldBridge for GPU upload.
-//
-// Outputs are cached and invalidated when the input field version changes.
+// Dataflow nodes turning fields into glyph meshes for GlyphFieldBridge: arrows, tensor ellipsoids
+// and hedgehog lines. Outputs are cached until the input field's version changes.
 //
 #pragma once
 
@@ -25,11 +15,6 @@
 namespace vis
 {
 
-// ═══════════════════════════════════════════════════════════════════════
-// Arrow Glyph Node
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Dataflow node: VectorField3D → GlyphMesh (arrow glyphs).
 class ArrowGlyphNode final : public DataflowNode
 {
 public:
@@ -68,7 +53,6 @@ public:
         auto fieldPtr = fieldAny.get<VectorField3D>();
         if (!fieldPtr || !fieldPtr->valid()) return {};
 
-        // Cache check
         if (fieldPtr->version == lastFieldVersion_ && !cachedMesh_.empty()) {
             return AnyData::make(std::make_shared<GlyphMesh>(cachedMesh_));
         }
@@ -92,11 +76,6 @@ private:
     PortDesc out_[1]{{"glyphMesh", type_id<GlyphMesh>()}};
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// Tensor Glyph Node
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Dataflow node: TensorField3D → GlyphMesh (ellipsoid glyphs).
 class TensorGlyphNode final : public DataflowNode
 {
 public:
@@ -158,11 +137,6 @@ private:
     PortDesc out_[1]{{"glyphMesh", type_id<GlyphMesh>()}};
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// Hedgehog Node
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Dataflow node: VectorField3D → GlyphLineMesh (hedgehog plot).
 class HedgehogNode final : public DataflowNode
 {
 public:

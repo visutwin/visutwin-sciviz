@@ -3,9 +3,7 @@
 //
 // Created by Arnis Lektauers on 07.12.2026
 //
-// Logging for viz/temporal, which is engine-free and so cannot require a logging library: through
-// spdlog where the build has it (with visutwin-engine, always), and nowhere otherwise.
-//
+// Logging for the engine-free viz/temporal: through spdlog when the build has it, otherwise nothing.
 #pragma once
 
 #if __has_include(<spdlog/spdlog.h>)

@@ -3,9 +3,7 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// Where an axis is ticked and what the ticks say (viz/data/axisTicks.h): round numbers inside
-// the range, labelled with as many digits as the step needs, a common power of a thousand taken
-// out into the caption.
+// Axis ticks (axisTicks.h): round numbers in range, just enough digits, common power of 1000 in the caption.
 
 #include <iostream>
 #include <limits>

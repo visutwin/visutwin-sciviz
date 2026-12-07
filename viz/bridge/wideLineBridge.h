@@ -1,21 +1,10 @@
+// LineSet3D as engine wide lines: flat strips with per-point colour and width, the whole set in one
+// instanced draw. The cheap alternative to the tube bridge; pixel widths keep thin lines visible.
 //
-// Bridge: vis::LineSet3D -> VisuTwin Engine WideLine / WideLineRenderer.
-//
-// The tube bridge turns each polyline into a swept surface: real geometry, lit by
-// the standard material, and the right choice when the line has to read as a solid
-// object. This bridge is the flat alternative. Every polyline becomes one WideLine
-// with a colour and a width PER POINT, and the whole set is drawn in a single
-// instanced call, one instance per segment. A field of a few thousand streamlines
-// costs one draw instead of one mesh each, and a screen-space width keeps thin
-// lines visible when the camera pulls back.
-//
-// Usage:
 //   vis::WideLineSet lines(engine.get(), graphicsDevice);
 //   lines.setScreenSize(windowWidth, windowHeight);
 //   lines.build(traced, {.minWidth = 1.5f, .maxWidth = 5.0f});
-//   ... every frame:
-//   lines.update();
-//
+//   lines.update();   // every frame
 
 #pragma once
 
@@ -48,7 +37,7 @@ namespace vis
     /// Maps a normalised scalar in [0, 1] to a colour.
     using LineColorMap = std::function<visutwin::canvas::Color(float)>;
 
-    /// Ready-made colour ramps. Each takes a normalised scalar and returns a colour.
+    /// Ready-made colour ramps over a normalised scalar.
     namespace lineColorMaps
     {
         inline visutwin::canvas::Color lerp(const visutwin::canvas::Color& a,
@@ -61,8 +50,7 @@ namespace vis
                                            1.0f);
         }
 
-        /// Teal for low, orange for high, through a desaturated midpoint. Diverging
-        /// ramps read as "slower here, faster there" without implying a zero point.
+        /// Teal to orange through a desaturated midpoint (diverging).
         inline LineColorMap tealOrange()
         {
             return [](const float t) {
@@ -73,7 +61,7 @@ namespace vis
             };
         }
 
-        /// Blue through white to red: the standard cool-warm diverging ramp.
+        /// Blue-white-red cool-warm diverging ramp.
         inline LineColorMap coolWarm()
         {
             return [](const float t) {
@@ -84,9 +72,7 @@ namespace vis
             };
         }
 
-        /// Rotation rate in a vortex: deep blue through turquoise to amber, the
-        /// ramp the tubes use. Shared stops, so the two representations of the
-        /// same field agree.
+        /// Vortex rotation rate, blue to amber; same stops as the tubes so both representations agree.
         inline LineColorMap vortexRate()
         {
             return [](const float t) {
@@ -96,8 +82,7 @@ namespace vis
             };
         }
 
-        /// Axial escape from the dividing plane: teal where the fluid arrives,
-        /// orange where it leaves along the axis. Shared stops with the tubes.
+        /// Axial escape: teal arriving, orange leaving along the axis; same stops as the tubes.
         inline LineColorMap axialEscape()
         {
             return [](const float t) {
@@ -107,8 +92,7 @@ namespace vis
             };
         }
 
-        /// Dark blue to yellow through green, the same sequence the tube bridge uses
-        /// for speed. Sequential, so it carries magnitude rather than deviation.
+        /// Dark blue to yellow via green, the tube bridge's sequential speed ramp.
         inline LineColorMap speedRamp()
         {
             return [](const float t) {
@@ -125,11 +109,9 @@ namespace vis
         }
     }
 
-    /// How a LineSet3D is turned into wide lines.
     struct WideLineStyle
     {
-        /// Width at the low and high end of the scalar range. Pixels by default;
-        /// world units follow the geometry and shrink with distance.
+        /// Width at the low and high end of the scalar range; pixels by default, or world units.
         float minWidth = 1.5f;
         float maxWidth = 5.0f;
         visutwin::canvas::LineWidthUnits widthUnits = visutwin::canvas::LineWidthUnits::Pixels;
@@ -137,26 +119,21 @@ namespace vis
         visutwin::canvas::LineCap cap = visutwin::canvas::LineCap::Round;
         visutwin::canvas::LineJoin join = visutwin::canvas::LineJoin::Round;
 
-        /// Dash and gap in world units along the line. Both zero draws it solid.
+        /// Dash and gap in world units; both zero draws solid.
         float dashLength = 0.0f;
         float gapLength = 0.0f;
 
-        /// How the scalar range is chosen: explicit bounds, a log ramp, and how
-        /// much of each tail to trim when the range comes from the set.
+        /// Scalar range: explicit bounds, log ramp, and tail trimming when taken from the set.
         ScalarRangeParams range{};
 
-        /// Keep every Nth point. Traced lines are often far denser than the screen
-        /// can show, and every dropped point is one fewer segment instance.
+        /// Keep every Nth point; each dropped point saves a segment instance.
         int pointStride = 1;
 
-        /// Drop lines shorter than this after striding. Two points is the minimum a
-        /// WideLine accepts.
+        /// Drop lines shorter than this after striding (a WideLine needs at least 2 points).
         size_t minPointCount = 2;
 
-        /// Placement, applied to every point as scale then translation. The wide-line
-        /// shader works from world-space points and ignores the renderer entity's
-        /// transform, so a set that has to sit where a scaled tube mesh sits must
-        /// carry the same placement here.
+        /// Placement (scale then translation) applied to every point: the shader ignores the entity
+        /// transform, so this must match any scaled tube mesh it should overlay.
         float scale = 1.0f;
         Vec3f translation{0.0f, 0.0f, 0.0f};
 
@@ -165,13 +142,8 @@ namespace vis
         LineScalarFn scalar{};
     };
 
-    /**
-     * Owns the WideLine storage for one LineSet3D plus the renderer that draws it.
-     *
-     * The renderer attaches its own entity to the engine root on construction and
-     * detaches on destruction, so this object is the whole lifetime: keep it alive
-     * for as long as the lines should be on screen.
-     */
+    /// Owns the WideLine storage for one LineSet3D and its renderer. The renderer attaches to the
+    /// engine root on construction and detaches on destruction: keep this alive while visible.
     class WideLineSet
     {
     public:
@@ -181,15 +153,13 @@ namespace vis
         {
         }
 
-        /// Pixel widths need the render target size, and it has to be re-sent when
-        /// the window resizes. World widths ignore it.
+        /// Pixel widths need the render target size; re-send on resize.
         void setScreenSize(const float width, const float height)
         {
             _renderer->setScreenSize(width, height);
         }
 
-        /// Replace every line with the contents of `set`. Returns the number of
-        /// lines that survived the stride and length filters.
+        /// Replaces every line with `set`; returns the number surviving the stride and length filters.
         size_t build(const LineSet3D& set, const WideLineStyle& style = {})
         {
             clear();
@@ -214,8 +184,7 @@ namespace vis
             return _lines.size();
         }
 
-        /// Uploads anything that changed. Cheap when nothing did, so calling it
-        /// every frame is the intended use.
+        /// Uploads anything that changed; cheap, meant to be called every frame.
         void update() { _renderer->update(); }
 
         void clear()
@@ -226,7 +195,7 @@ namespace vis
             _lines.clear();
         }
 
-        /// Show or hide every line at once, keeping the uploaded instance data.
+        /// Shows or hides every line, keeping the uploaded instance data.
         void setVisible(const bool visible) const
         {
             if (auto* entity = _renderer->entity()) {
@@ -236,8 +205,7 @@ namespace vis
 
         [[nodiscard]] size_t lineCount() const { return _lines.size(); }
 
-        /// Direct access for anything the style struct does not cover, such as
-        /// closing a line or retiring one on its own.
+        /// Direct access for what the style does not cover, e.g. closing or retiring one line.
         [[nodiscard]] visutwin::canvas::WideLineRenderer* renderer() const { return _renderer.get(); }
         [[nodiscard]] const std::vector<std::unique_ptr<visutwin::canvas::WideLine>>& lines() const
         {

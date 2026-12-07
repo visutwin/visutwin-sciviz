@@ -3,27 +3,13 @@
 //
 // Shared-memory transport for in-situ coupling on one machine (POSIX shm_open + mmap).
 //
-// One writer (the simulation) and one reader (the visualization) share a named region:
-//   [ShmControlBlock    : 256 bytes]       atomics both sides coordinate through
-//   [mailbox to writer  : mailboxCapacity] JSON-RPC text, visualization to simulation
-//   [mailbox to reader  : mailboxCapacity] JSON-RPC text, simulation to visualization
-//   [buffer 0           : bufferCapacity]  snapshots, double-buffered
-//   [buffer 1           : bufferCapacity]
-// The reader takes every size from the control block, not from its own configuration, and
-// checks the region is as large as they say.
+// Layout: [ShmControlBlock 256 B][mailbox to writer][mailbox to reader][snapshot buffer 0][buffer 1].
+// The reader takes all sizes from the control block and checks them against the region size.
+// Snapshots are latest-only and double-buffered; each buffer has a seqlock count (odd while
+// written) so a reader slower than two snapshots discards torn copies. The writer never waits.
+// JSON-RPC uses one-slot mailboxes each way: send() returns WouldBlock until the last is taken.
+// The region is mode 0600; the writer unlinks it on close (a crashed writer's is reused).
 //
-// Snapshots (latest only): the writer fills the buffer the reader was not last pointed at, then
-// points it there. A reader slower than two snapshots could still be copying a buffer the writer
-// is filling again, so each buffer has a sequence count, odd while it is being written: the
-// reader notes it before copying and checks it after; a change means the copy may be torn, and
-// it is thrown away and tried again on the next receive (a seqlock). The writer never waits.
-//
-// JSON-RPC (both ways): each direction is a one-slot mailbox. A sender may write only once the
-// previous message has been taken (else send() returns WouldBlock), and the receiver takes a
-// message only once it is complete, so neither side ever reads a half-written one.
-//
-// The region is created readable and writable by its owner only (mode 0600). The writer removes
-// the name when it closes; a writer that crashed leaves it, and the next writer reuses it.
 //
 
 #pragma once
@@ -61,8 +47,7 @@ namespace vis
         std::atomic<uint64_t> bufferSize[2];     ///< Bytes of the snapshot in each buffer.
         std::atomic<uint32_t> readerPid;
         std::atomic<uint32_t> reserved0;
-        // One-slot mailboxes: [0] to the writer, [1] to the reader. A message is waiting while
-        // posted != taken.
+        // One-slot mailboxes: [0] to the writer, [1] to the reader; waiting while posted != taken.
         std::atomic<uint64_t> mailPosted[2];
         std::atomic<uint64_t> mailTaken[2];
         std::atomic<uint64_t> mailSize[2];
@@ -110,8 +95,7 @@ namespace vis
 
         [[nodiscard]] bool isOpen() const override { return isOpen_.load(); }
 
-        /// Writer: a snapshot into the buffers (Binary), or a JSON message to the reader. Reader:
-        /// a JSON message to the writer (it sends no snapshots).
+        /// Writer: a snapshot (Binary) or JSON to the reader. Reader: JSON to the writer only.
         TransportStatus send(TransportMessage message) override
         {
             if (!isOpen_.load()) return fail("not open");
@@ -137,9 +121,8 @@ namespace vis
             return TransportStatus::Ok;
         }
 
-        /// Writer: the next JSON message from the reader. Reader: the next JSON message from the
-        /// writer, else the latest snapshot not yet taken. WouldBlock when there is nothing (or
-        /// when the snapshot was being rewritten as it was copied: the next call tries again).
+        /// Writer: next JSON message from the reader. Reader: next JSON message, else the latest
+        /// untaken snapshot. WouldBlock when there is nothing or the snapshot copy was torn.
         TransportStatus receive(TransportMessage& out) override
         {
             if (!isOpen_.load()) return TransportStatus::Disconnected;
@@ -158,8 +141,7 @@ namespace vis
             }
             out.kind = MessageKind::Binary;
             out.data.resize(static_cast<size_t>(size));
-            // A seqlock read: the writer may overwrite this buffer while it is copied; the counts
-            // before and after tell, and a torn copy is discarded.
+            // Seqlock read: a changed count after the copy means it was torn; discard it.
             std::memcpy(out.data.data(), buffer(which), static_cast<size_t>(size));
             std::atomic_thread_fence(std::memory_order_acquire);
             if (seq.load(std::memory_order_relaxed) != before) {

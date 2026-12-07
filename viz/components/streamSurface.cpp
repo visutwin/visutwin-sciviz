@@ -38,9 +38,7 @@ namespace vis
             return {std::clamp(v[0], 0.0f, 1.0f), std::clamp(v[1], 0.0f, 1.0f), std::clamp(v[2], 0.0f, 1.0f)};
         }
 
-        /// The field's direction, its length dropped: the front then advances by the step's length
-        /// whatever the speed, and grows evenly. No number (missing data) reads as zero, which
-        /// stops the point.
+        /// The unit direction, so the front advances evenly; non-finite data reads as zero, stopping the point.
         class UnitField final : public IVectorField3D
         {
         public:
@@ -66,7 +64,7 @@ namespace vis
         : _material(std::make_shared<StandardMaterial>())
     {
         _material->setName("streamSurface");
-        _material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));   // the vertex colours carry the colour
+        _material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));   // vertex colours carry the colour
         _material->setMetalness(0.0f);
         _material->setUseMetalness(true);
         _material->setGloss(0.35f);
@@ -181,7 +179,7 @@ namespace vis
             return;
         }
 
-        // Through the tube bridge's vertex layout, which carries vertex colours.
+        // The tube bridge's vertex layout carries vertex colours.
         float tMax = 0.0f;
         for (const float t : surface.times) tMax = std::max(tMax, t);
         TransferFunction1D tf;

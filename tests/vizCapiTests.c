@@ -4,14 +4,8 @@
  *
  * Created by Arnis Lektauers on 10.11.2026
  *
- * The viz C API with the engine C API, from C99 on the null backend (no window, no GPU), as a
- * frontend in another language drives them: the header must stay C.
- *
- * The point of two libraries over one shared engine is that the types viz registers are the
- * engine calls' types too, so the engine schema, component and property calls are what reach the
- * isosurface here; vtv_* only uploads volumes and attaches them. The volume is the distance from
- * the origin over [-1, 1]^3, so the isosurface at r is the sphere of radius r and the entity's
- * bounds (vt_entity_bounds) say what was extracted without reading the mesh.
+ * C99 tests of the viz C API with the engine C API on the null backend; the header must stay C.
+ * The test volume is |p| over [-1, 1]^3, so the isosurface at r is a sphere of radius r.
  */
 #include <math.h>
 #include <stdio.h>

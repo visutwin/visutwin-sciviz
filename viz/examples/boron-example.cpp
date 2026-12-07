@@ -3,23 +3,11 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Boron Charge Density
+// Boron charge density (Inviwo's boron.dat): lit DVR with a hand-made transfer function, an
+// in-march isosurface, colour legend, ticked axes and per-axis cropping.
 //
-// The charge density of a boron crystal's unit cell (Inviwo's boron.dat, 150^3 samples in
-// e/Angstrom^3), drawn the way Inviwo's boron and volume-axis workspaces do: a lit direct volume
-// rendering through a transfer function given by hand, an isosurface drawn inside the same march,
-// a colour legend whose title and unit come from the file, and ticked axes along the box in the
-// file's own lengths. The volume is cropped along each axis, as in Inviwo's crop_volume workspace:
-// the rays march only through the part kept, whose box is drawn.
-//
-//   boron.dat -> Volume3D (values, quantity, unit, axes) -> volumeRender -> colorLegend, volumeAxes
-//
-// The file is the first argument, else boron.dat in a `volumes` folder of VISUTWIN_DATA_PATH
-// (loaders/dataPaths.h):
-//
-//   export VISUTWIN_DATA_PATH=~/sources/visualization/inviwo/data
-//
-// With no file a procedural electron-shell volume stands in.
+// The file is the first argument, else boron.dat under VISUTWIN_DATA_PATH/volumes; with no file a
+// procedural electron-shell volume stands in.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -54,7 +42,6 @@ using namespace visutwin::canvas;
 
 namespace
 {
-    /// The volume to show, and where it came from.
     std::shared_ptr<vis::Volume3D> loadVolume(const int argc, char** argv)
     {
         const std::string path = argc > 1 ? argv[1] : vis::findDataFile("volumes", "boron.dat");
@@ -101,8 +88,6 @@ int main(int argc, char** argv)
     }
     app->setLook({.ambient = Color(0.3f, 0.3f, 0.35f, 1.0f), .exposure = 1.0f, .skyboxMip = 3, .skyboxIntensity = 0.08f});
 
-    // ── The volume ──────────────────────────────────────────────────────
-
     const std::shared_ptr<vis::Volume3D> volume = loadVolume(argc, argv);
     const auto [low, high] = vis::volumeGenerators3d::valueRange(*volume);
     spdlog::info("{} x {} x {} samples of {} [{}], {} to {}", volume->dims[0], volume->dims[1], volume->dims[2],
@@ -120,8 +105,7 @@ int main(int argc, char** argv)
     render->setLighting(true);
     render->setSteps(320);
 
-    // The box is a few Angstrom across; the density is per unit of distance, so it is set for
-    // the box's size.
+    // Density is per unit distance, so set it for the box's size (a few Angstrom).
     const vis::Vec3f& lo = volume->domain.min;
     const vis::Vec3f& hi = volume->domain.max;
     const Vector3 size(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
@@ -134,8 +118,6 @@ int main(int argc, char** argv)
     render->setIsoColor(Color(0.92f, 0.94f, 1.0f, 0.9f));
     render->setIsosurface(true);
 
-    // ── The legend ──────────────────────────────────────────────────────
-
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
         legend->setSource(volumeEntity->id());
@@ -145,9 +127,7 @@ int main(int argc, char** argv)
         legend->setMargin(60.0f);
     }
 
-    // ── The axes ────────────────────────────────────────────────────────
-
-    // Along the box's edges, in the file's own coordinates and unit (Angstrom).
+    // In the file's own coordinates and unit (Angstrom).
     auto* axes = vis::example::addScriptEntity<vis::VolumeAxes>(app->engine(), "Axes");
     if (axes) {
         axes->setSource(volumeEntity->id());
@@ -156,21 +136,17 @@ int main(int argc, char** argv)
         axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
     }
 
-    // ── Camera ──────────────────────────────────────────────────────────
-
     const Vector3 centre((lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f);
     const BoundingBox box(centre, size * 0.5f);
     auto& camera = app->addOrbitCamera(box, centre + Vector3(across * 1.1f, across * 0.8f, across * 1.6f), across * 1.2f, 2.2f);
     camera.focusDistance = across * 2.0f;
-
-    // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("Volume: M mode, L lighting, I isosurface, - = isovalue, C transfer function, 1 2 3 + arrows crop (0 all), B axes, P their placement");
 
     const std::vector<std::string> presets = vis::presets::names();
     int transfer = -1;      // -1: the stops given by hand; else a preset
-    // The part kept, as fractions of the box on each axis, and the axis the arrows move.
+    // Kept part as box fractions per axis.
     float cropLow[3] = {0.0f, 0.0f, 0.0f}, cropHigh[3] = {1.0f, 1.0f, 1.0f};
     int cropAxis = 0;
     constexpr float kCropStep = 0.02f, kCropLeast = 0.04f;   // a move, and the thinnest slab left
@@ -179,7 +155,6 @@ int main(int argc, char** argv)
         render->setClipMin(Vector3(cropLow[0], cropLow[1], cropLow[2]));
         render->setClipMax(Vector3(cropHigh[0], cropHigh[1], cropHigh[2]));
     };
-    // The kept part along the chosen axis, in the volume's own lengths.
     const auto sayCrop = [&] {
         const int a = cropAxis;
         const std::string& unit = volume->axisUnits[static_cast<size_t>(a)];
@@ -273,9 +248,8 @@ int main(int argc, char** argv)
             }
         },
         [&](float) {
-            // The kept part's box, once anything is cut away: the chosen axis's two faces
-            // brighter, since they are what the arrows move. The volume's entity is not moved, so
-            // the volume's coordinates are the world's.
+            // Draw the kept box once cropped, the chosen axis's faces brighter. The volume entity
+            // is not moved, so volume coordinates are world coordinates.
             const bool cropped = std::any_of(cropLow, cropLow + 3, [](const float f) { return f > 0.0f; }) ||
                                  std::any_of(cropHigh, cropHigh + 3, [](const float f) { return f < 1.0f; });
             if (const auto& scene = app->engine().scene(); cropped && scene) {

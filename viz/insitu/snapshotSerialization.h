@@ -1,32 +1,6 @@
-//
-// Binary serialization for InSituDataStore::Snapshot (inter-process transport).
-//
-// Wire format: "vtss" (VisuTwin Snapshot Stream)
-//
-//   [SnapshotHeader  : 32 bytes]          — magic, version, time, step, chunkCount
-//   [ChunkDescriptor : N × 32 bytes]      — one per named data channel
-//   [Chunk 0 data    : variable bytes]     — raw binary for first channel
-//   [Chunk 1 data    : variable bytes]     — raw binary for second channel
-//   ...
-//
-// Each chunk is self-describing (type + name + offset + length).  The format
-// uses native little-endian floats/ints (same assumption as the vtfc format
-// in tiles3dSimContent.h) and length-prefixed strings.
-//
-// Control between the two processes is JSON-RPC (rpc.h, transportAdaptor.h), not this format;
-// a transport tells the two kinds of message apart (TransportMessage::kind).
-//
-// Usage:
-//   // Encode
-//   auto msg = serializeSnapshot(snapshot);
-//   transport->send(std::move(msg));
-//
-//   // Decode
-//   TransportMessage msg;
-//   transport->receive(msg);
-//   auto snap = deserializeSnapshot(msg);
-//   if (snap) { /* use snap->volumes, snap->fields, etc. */ }
-//
+// Binary "vtss" serialization of InSituDataStore::Snapshot for inter-process transport:
+// a 32-byte header, a directory of 32-byte chunk descriptors, then the chunk data.
+// Native little-endian numbers, length-prefixed strings.
 
 #pragma once
 
@@ -42,16 +16,10 @@
 
 namespace vis
 {
-    // ── Wire format constants ────────────────────────────────────────
-
-    /// Magic bytes for snapshot messages: "vtss" (little-endian).
-    constexpr uint32_t kVtssMagic   = 0x73737476;  // 'v'=76 't'=74 's'=73 's'=73
-    /// Current wire format version.
+    /// "vtss" read as a little-endian uint32.
+    constexpr uint32_t kVtssMagic   = 0x73737476;
     constexpr uint32_t kVtssVersion = 1;
 
-    // ── Chunk types ──────────────────────────────────────────────────
-
-    /// Data type identifier within the wire format.
     enum class ChunkType : uint8_t
     {
         Volume      = 0,
@@ -61,42 +29,37 @@ namespace vis
         Annotations = 4,
     };
 
-    // ── Packed header structs ────────────────────────────────────────
-
     #pragma pack(push, 1)
 
     /// Wire header for a complete snapshot message (32 bytes).
     struct SnapshotHeader
     {
-        uint32_t magic;           ///< kVtssMagic
-        uint32_t version;         ///< kVtssVersion
-        double   time;            ///< Simulation time
-        int32_t  step;            ///< Timestep number
-        uint32_t chunkCount;      ///< Number of data chunks that follow
-        uint32_t totalByteLength; ///< Total message size in bytes
-        uint32_t reserved;        ///< Future use (must be 0)
+        uint32_t magic;
+        uint32_t version;
+        double   time;
+        int32_t  step;
+        uint32_t chunkCount;
+        uint32_t totalByteLength;
+        uint32_t reserved;        ///< Must be 0.
     };
     static_assert(sizeof(SnapshotHeader) == 32);
 
     /// Directory entry describing one data chunk (32 bytes).
     struct ChunkDescriptor
     {
-        ChunkType type;           ///< Volume, VectorField, Sensors, or Mesh
-        uint8_t   reserved[3];    ///< Alignment padding
-        uint32_t  nameLength;     ///< Byte length of channel name (UTF-8)
-        uint64_t  dataOffset;     ///< Byte offset from message start
-        uint64_t  dataLength;     ///< Byte length of chunk data (including name)
-        uint64_t  version;        ///< Data version counter
+        ChunkType type;
+        uint8_t   reserved[3];
+        uint32_t  nameLength;     ///< UTF-8 bytes.
+        uint64_t  dataOffset;     ///< From message start.
+        uint64_t  dataLength;     ///< Includes the name.
+        uint64_t  version;
     };
     static_assert(sizeof(ChunkDescriptor) == 32);
 
     #pragma pack(pop)
 
-    // ── Serialization helpers (internal) ─────────────────────────────
-
     namespace detail
     {
-        /// Append raw bytes from a trivially copyable value.
         template <typename T>
         inline void appendRaw(std::vector<uint8_t>& buf, const T& value)
         {
@@ -105,7 +68,6 @@ namespace vis
             buf.insert(buf.end(), ptr, ptr + sizeof(T));
         }
 
-        /// Append a contiguous span of trivially copyable elements.
         template <typename T>
         inline void appendSpan(std::vector<uint8_t>& buf,
                                const T* data, size_t count)
@@ -114,7 +76,6 @@ namespace vis
             buf.insert(buf.end(), ptr, ptr + count * sizeof(T));
         }
 
-        /// Append a length-prefixed string.
         inline void appendString(std::vector<uint8_t>& buf, const std::string& str)
         {
             const auto len = static_cast<uint32_t>(str.size());
@@ -122,14 +83,13 @@ namespace vis
             buf.insert(buf.end(), str.begin(), str.end());
         }
 
-        /// Whether `bytes` bytes starting at `offset` lie inside a buffer of `dataLen` bytes,
-        /// written so that no sum can wrap (offsets and lengths come off the wire).
+        /// Whether [offset, offset + bytes) lies within dataLen; overflow-safe for wire values.
         inline bool fits(const uint64_t offset, const uint64_t bytes, const uint64_t dataLen)
         {
             return offset <= dataLen && bytes <= dataLen - offset;
         }
 
-        /// Read raw bytes into a trivially copyable value. Advances offset.
+        /// Advances offset.
         template <typename T>
         inline bool readRaw(const uint8_t* data, size_t dataLen,
                             size_t& offset, T& out)
@@ -140,7 +100,7 @@ namespace vis
             return true;
         }
 
-        /// Read a span of trivially copyable elements. Advances offset.
+        /// Advances offset.
         template <typename T>
         inline bool readSpan(const uint8_t* data, size_t dataLen,
                              size_t& offset, T* out, size_t count)
@@ -152,7 +112,7 @@ namespace vis
             return true;
         }
 
-        /// Read a length-prefixed string. Advances offset.
+        /// Advances offset.
         inline bool readString(const uint8_t* data, size_t dataLen,
                                size_t& offset, std::string& out)
         {
@@ -164,15 +124,8 @@ namespace vis
             return true;
         }
 
-        // ── What follows the samples ─────────────────────────────────
-        //
-        // After a volume's or a field's samples a chunk may go on with sections, each a tag (one
-        // byte), its length (four) and that many bytes: what the data measures, which samples
-        // hold no value. A section is written only when there is something to say, so data that
-        // says nothing is written as it always was, its chunk ending at its samples; that is
-        // also what a sender that knows nothing of sections writes. A receiver that knows
-        // nothing of them stops at the samples, and one that meets a tag it does not know passes
-        // that section by: more can be added without either end having to change.
+        // Optional sections after a volume's/field's samples: tag (u8), length (u32), payload.
+        // Written only when non-empty; unknown tags are skipped, so old and new ends interoperate.
 
         enum class Section : uint8_t
         {
@@ -222,16 +175,14 @@ namespace vis
             appendSection(buf, Section::Missing, payload);
         }
 
-        /// What a chunk's sections said.
         struct Sections
         {
             std::string quantity, unit;
             std::array<std::string, 3> axisNames, axisUnits;
-            std::vector<uint8_t> missing;   ///< One entry a sample (0 or 1); empty when not sent.
+            std::vector<uint8_t> missing;   ///< One entry per sample; empty when not sent.
         };
 
-        /// Reads the sections from `offset` to `chunkEnd`; false when one does not fit the chunk
-        /// or cannot be read. `sampleCount` is how many samples the missing mask must cover.
+        /// False when a section overruns the chunk or is malformed; the mask must cover sampleCount.
         inline bool readSections(const uint8_t* data, const size_t chunkEnd, size_t& offset, const size_t sampleCount,
                                  Sections& out)
         {
@@ -256,20 +207,17 @@ namespace vis
                         out.missing[i] = (data[offset + i / 8] >> (i % 8)) & 1u;
                         any = any || out.missing[i] != 0;
                     }
-                    if (!any) out.missing.clear();   // a mask of nothing is no mask
+                    if (!any) out.missing.clear();
                 }
-                offset = end;   // past this section, whatever of it was read: a tag not known is passed by
+                offset = end;   // also skips unknown tags
             }
             return true;
         }
-
-        // ── Per-type chunk encoders ──────────────────────────────────
 
         inline std::vector<uint8_t> encodeVolumeChunk(
             const std::string& name, const Volume3D& vol)
         {
             std::vector<uint8_t> buf;
-            // Estimate: name + header fields + data
             buf.reserve(4 + name.size() + 52 + vol.data.size() * sizeof(float));
 
             appendString(buf, name);
@@ -282,7 +230,7 @@ namespace vis
             appendSpan(buf, vol.data.data(), vol.data.size());
             appendQuantity(buf, vol.quantity, vol.unit);
             appendAxes(buf, vol.axisNames, vol.axisUnits);
-            // The mask only when it fits the samples: one that does not says nothing a receiver could use.
+            // A mask that does not match the sample count is useless to a receiver.
             if (vol.missing.size() == vol.data.size()) appendMissing(buf, vol.missing);
             return buf;
         }
@@ -505,20 +453,15 @@ namespace vis
 
     }  // namespace detail
 
-    // ── Public API ───────────────────────────────────────────────────
-
-    /// Serialize a complete Snapshot into a TransportMessage.
     [[nodiscard]] inline TransportMessage serializeSnapshot(
         const InSituDataStore::Snapshot& snapshot)
     {
-        // Collect chunk data + descriptors
         struct ChunkEntry {
             ChunkDescriptor desc;
             std::vector<uint8_t> data;
         };
         std::vector<ChunkEntry> chunks;
 
-        // Volumes
         for (const auto& [name, vol] : snapshot.volumes) {
             if (!vol) continue;
             ChunkEntry entry;
@@ -530,7 +473,6 @@ namespace vis
             chunks.push_back(std::move(entry));
         }
 
-        // Vector fields
         for (const auto& [name, field] : snapshot.fields) {
             if (!field) continue;
             ChunkEntry entry;
@@ -542,7 +484,6 @@ namespace vis
             chunks.push_back(std::move(entry));
         }
 
-        // Sensors
         for (const auto& [name, sensors] : snapshot.sensors) {
             if (!sensors) continue;
             ChunkEntry entry;
@@ -554,7 +495,6 @@ namespace vis
             chunks.push_back(std::move(entry));
         }
 
-        // Meshes
         for (const auto& [name, mesh] : snapshot.meshes) {
             if (!mesh) continue;
             ChunkEntry entry;
@@ -566,7 +506,6 @@ namespace vis
             chunks.push_back(std::move(entry));
         }
 
-        // Annotations
         for (const auto& [name, annotations] : snapshot.annotations) {
             if (!annotations) continue;
             ChunkEntry entry;
@@ -578,7 +517,6 @@ namespace vis
             chunks.push_back(std::move(entry));
         }
 
-        // Compute offsets
         const size_t headerSize = sizeof(SnapshotHeader);
         const size_t directorySize = chunks.size() * sizeof(ChunkDescriptor);
         size_t dataOffset = headerSize + directorySize;
@@ -590,11 +528,9 @@ namespace vis
 
         const auto totalSize = static_cast<uint32_t>(dataOffset);
 
-        // Build message
         TransportMessage msg;
         msg.data.reserve(totalSize);
 
-        // Write header
         SnapshotHeader header{};
         header.magic = kVtssMagic;
         header.version = kVtssVersion;
@@ -605,12 +541,10 @@ namespace vis
         header.reserved = 0;
         detail::appendRaw(msg.data, header);
 
-        // Write chunk directory
         for (const auto& chunk : chunks) {
             detail::appendRaw(msg.data, chunk.desc);
         }
 
-        // Write chunk data
         for (const auto& chunk : chunks) {
             msg.data.insert(msg.data.end(), chunk.data.begin(), chunk.data.end());
         }
@@ -618,15 +552,13 @@ namespace vis
         return msg;
     }
 
-    /// Deserialize a TransportMessage back into a Snapshot.
-    /// Returns std::nullopt on format errors or version mismatch.
+    /// std::nullopt on format errors or version mismatch.
     [[nodiscard]] inline std::optional<InSituDataStore::Snapshot>
     deserializeSnapshot(const TransportMessage& message)
     {
         const auto* data = message.data.data();
         const size_t len = message.data.size();
 
-        // Read header
         if (len < sizeof(SnapshotHeader)) return std::nullopt;
         SnapshotHeader header{};
         std::memcpy(&header, data, sizeof(SnapshotHeader));
@@ -635,7 +567,6 @@ namespace vis
         if (header.version != kVtssVersion) return std::nullopt;
         if (header.totalByteLength != len) return std::nullopt;
 
-        // Read chunk directory
         const size_t directoryStart = sizeof(SnapshotHeader);
         const size_t directorySize = header.chunkCount * sizeof(ChunkDescriptor);
         if (!detail::fits(directoryStart, directorySize, len)) return std::nullopt;
@@ -643,7 +574,6 @@ namespace vis
         std::vector<ChunkDescriptor> descriptors(header.chunkCount);
         std::memcpy(descriptors.data(), data + directoryStart, directorySize);
 
-        // Build snapshot
         InSituDataStore::Snapshot snap;
         snap.time = header.time;
         snap.step = header.step;
@@ -651,7 +581,6 @@ namespace vis
         for (const auto& desc : descriptors) {
             if (!detail::fits(desc.dataOffset, desc.dataLength, len)) return std::nullopt;
 
-            // Read channel name from chunk data
             size_t offset = desc.dataOffset;
             std::string name;
             if (!detail::readString(data, len, offset, name)) return std::nullopt;
@@ -669,8 +598,7 @@ namespace vis
                     vol->axisNames = std::move(sections.axisNames);
                     vol->axisUnits = std::move(sections.axisUnits);
                     vol->missing = std::move(sections.missing);
-                    // The sender's version comes from another process's counter and could
-                    // equal a stamp of a volume here, so the decoded volume gets its own.
+                    // The sender's version is another process's counter; restamp locally to avoid collisions.
                     vol->touch();
                     snap.volumes[name] = std::move(vol);
                     break;
@@ -712,7 +640,7 @@ namespace vis
                     break;
                 }
                 default:
-                    return std::nullopt;  // Unknown chunk type
+                    return std::nullopt;
             }
         }
 

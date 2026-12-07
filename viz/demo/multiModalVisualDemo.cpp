@@ -1,27 +1,7 @@
 //
-// Hurricane Isabel Multi-Modal Visual Demo — Implementation
-//
-// SDL3 + Metal GPU-rendered interactive application.
-// Follows the tornado-example.cpp pattern: SDL window → Metal layer →
-// Engine init → scene setup → main loop.
-//
-// Five visualization modes, switchable at runtime via keyboard (1-5):
-//
-// Mode 1: Tornado streamtubes (velocity-colored via turbo TF)
-//         + thermal plume isosurface (translucent)
-//
-// Mode 2: Tangle algebraic isosurface (dual-layer at two isovalues)
-//
-// Mode 3: Nucleon electron density (multi-shell isosurfaces)
-//         + sensor glyphs (colored spheres at probe locations)
-//
-// Mode 4: Metaball + tangle combined (static multi-volume showcase)
-//
-// Mode 5: Temporal navigation — Isabel cloud density over 48 timesteps
-//         with playback, interpolation, and temporal statistics
-//
-// If real Isabel data files are found (PVM or raw binary), they replace the
-// procedural generators for Mode 1 (cloud density instead of thermal plume).
+// Hurricane Isabel multi-modal demo: five scenes switchable with keys 1-5 (tornado streamtubes +
+// plume, tangle isosurface, nucleon shells + sensor glyphs, metaball + tangle, temporal Isabel cloud).
+// Real Isabel data, when found, replaces the procedural Mode 1 field.
 //
 
 #include "multiModalVisualDemo.h"
@@ -43,7 +23,6 @@
 #include "framework/engine.h"
 #include "core/log.h"
 
-// Engine includes
 #include "framework/appOptions.h"
 #include "platform/input/keyboard.h"
 #include "platform/input/mouse.h"
@@ -62,7 +41,6 @@
 #include "core/shape/boundingBox.h"
 #include "scene/materials/standardMaterial.h"
 
-// Viz pipeline
 #include "../algorithms/integralLineTracer3d.h"
 #include "../algorithms/halton.h"
 #include "../algorithms/flyingEdges3d.h"
@@ -112,24 +90,15 @@ namespace vis
 {
     using namespace visutwin::canvas;
 
-    // ── Constants ────────────────────────────────────────────────────────
 
 
-
-    // ── Globals (owned resources kept alive for the scene graph) ─────────
-
-    // The engine stores raw pointers to Mesh/Material in MeshInstance.
-    // We keep shared_ptr ownership here to prevent dangling pointers.
+    // MeshInstance stores raw Mesh/Material pointers; these keep them alive.
     static std::vector<TubeMeshBridgeResult> s_tubeResources;
     static std::vector<IsosurfaceBridgeResult> s_isoResources;
     static std::vector<SensorGlyphResult> s_glyphResources;
     static std::vector<IsosurfaceBridgeResult> s_mode5Resources;  // Mode 5 temporal
     static std::shared_ptr<visutwin::canvas::StandardMaterial> s_groundMaterial;  // legacy, kept for compat
 
-    // ── Helper: compute entity AABB ─────────────────────────────────────
-
-
-    // ── Helper: create entity with mesh instances ───────────────────────
 
     static Entity* createEntityWithMeshInstance(
         Engine* engine,
@@ -155,14 +124,7 @@ namespace vis
         return entity;
     }
 
-    // ── Helper: spherical cap mesh (top portion of a sphere) ──────────
-    //
-    // Creates a sphere cap as an engine Mesh directly (bypasses IsosurfaceMesh).
-    // thetaMax controls how much of the sphere to emit:
-    //   PI/6  = 30° cap (small, gentle curve)
-    //   PI/4  = 45° cap
-    //   PI/2  = hemisphere
-    //   PI    = full sphere
+    // Sphere cap built directly as an engine Mesh; thetaMax = PI/2 is a hemisphere, PI a full sphere.
     [[maybe_unused]] static std::shared_ptr<Mesh> createSphericalCapMesh(
         GraphicsDevice* device,
         float radius,
@@ -198,7 +160,6 @@ namespace vis
                 const float u = static_cast<float>(lon) / static_cast<float>(lonBands);
                 const float v = static_cast<float>(lat) / static_cast<float>(latBands);
 
-                // Tangent: derivative w.r.t. phi
                 const float tx = -sinP;
                 const float ty = 0.0f;
                 const float tz = cosP;
@@ -265,17 +226,10 @@ namespace vis
         return mesh;
     }
 
-    // Persistent storage for ground mesh resources
     static std::shared_ptr<Mesh> s_groundMesh;
     static std::shared_ptr<StandardMaterial> s_groundMat;
 
-    // ── Mode builders ───────────────────────────────────────────────────
-
-    /// Mode 1: Isabel cloud isosurface (if data available) OR tornado streamtubes + plume.
-    ///
-    /// When Isabel data is loaded, Mode 1 shows only the hurricane cloud density
-    /// isosurface — no procedural tornado geometry. When Isabel is unavailable,
-    /// falls back to the original tornado streamtubes + thermal plume.
+    /// Mode 1: Isabel cloud isosurfaces if data is loaded, otherwise tornado streamtubes + plume.
     static Entity* buildMode1(GraphicsDevice* device, Engine* engine,
                               std::shared_ptr<Volume3D> isabelVolume = nullptr)
     {
@@ -285,13 +239,9 @@ namespace vis
         root->setEngine(engine);
 
         if (useIsabel) {
-            // ── Isabel cloud density — multiple isosurface layers ────────
             spdlog::info("[Mode1] Building Isabel cloud isosurfaces...");
 
-            // Remap PVM volume axes for engine Y-up convention.
-            // PVM loads Isabel as dims {500, 500, 100} = (lon, lat, alt).
-            // Engine Y is up, so remap: grid-Z (altitude) → dim 1 (Y up).
-            // New dims: {lon, alt, lat} = {500, 100, 500}.
+            // Remap PVM axes (lon, lat, alt) to engine Y-up (lon, alt, lat).
             {
                 const int w = isabelVolume->dims[0];  // longitude
                 const int h = isabelVolume->dims[1];  // latitude
@@ -317,7 +267,6 @@ namespace vis
                 isabelVolume->data = std::move(remapped);
                 isabelVolume->dims = newDims;
 
-                // Rebuild domain with swapped extents
                 const float spX = isabelVolume->spacing[0];  // 4.0
                 const float spY = isabelVolume->spacing[2];  // 3.0 (was Z, now Y)
                 const float spZ = isabelVolume->spacing[1];  // 4.0 (was Y, now Z)
@@ -339,8 +288,7 @@ namespace vis
                     isabelVolume->domain.max[2]);
             }
 
-            // Normalize the volume domain to a reasonable visualization scale.
-            // Rescale so the longest domain axis maps to ±10 units.
+            // Rescale so the longest domain axis spans 20 units.
             {
                 const float maxExtent = std::max({
                     isabelVolume->domain.extentX(),
@@ -371,8 +319,6 @@ namespace vis
                 isabelVolume->dims[0], isabelVolume->dims[1], isabelVolume->dims[2],
                 vMin, vMax);
 
-            // Extract multiple isosurface layers to reveal the full cloud
-            // structure. Lower thresholds = outer wispy edges, higher = dense core.
             struct IsoLayer {
                 float threshold;   // fraction of value range
                 Color  color;
@@ -389,12 +335,10 @@ namespace vis
             int totalTris = 0;
             const int numLayers = static_cast<int>(sizeof(layers) / sizeof(layers[0]));
 
-            // Try GPU Marching Cubes first
             GpuMarchingCubes gpuMC(device);
             const bool useGpu = gpuMC.isAvailable();
 
             if (useGpu) {
-                // ── GPU batch path: extract all layers in one call ──────
                 spdlog::info("[Mode1] Using GPU Marching Cubes (batch extraction)");
 
                 std::vector<MarchingCubesParams> paramsList;
@@ -435,7 +379,6 @@ namespace vis
                     s_isoResources.push_back(std::move(isoResult));
                 }
             } else {
-                // ── CPU fallback: per-layer sequential extraction ───────
                 spdlog::info("[Mode1] GPU MC unavailable, using CPU fallback");
 
                 for (const auto& layer : layers) {
@@ -451,11 +394,7 @@ namespace vis
                     mcParams.isovalue = isoValue;
                     mcParams.computeNormals = true;
 
-                    // Flying Edges is ~3× faster than classic MC on
-                    // Isabel-sized volumes (≥256³) because it
-                    // deduplicates vertices and allocates the output
-                    // exactly once. Output is identical topology
-                    // (same triangle adjacency, same world positions).
+                    // Flying Edges: same topology as classic MC, ~3x faster on large volumes.
                     const auto feStart = std::chrono::high_resolution_clock::now();
                     const auto isoMesh = FlyingEdges::extract(*isabelVolume, mcParams);
                     const auto feEnd = std::chrono::high_resolution_clock::now();
@@ -488,10 +427,8 @@ namespace vis
             spdlog::info("[Mode1] Isabel cloud: {} layers, {} total tris ({})",
                 numLayers, totalTris, useGpu ? "GPU batch" : "CPU");
         } else {
-            // ── Fallback: tornado streamtubes + thermal plume ────────────
             spdlog::info("[Mode1] Building tornado streamtubes + thermal plume...");
 
-            // 1. Tornado vector field + streamlines
             const Domain3D seedDomain{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
             const Domain3D traceDomain{{-3.0f, -3.0f, -3.0f}, {3.0f, 3.0f, 3.0f}};
 
@@ -519,7 +456,6 @@ namespace vis
             const LineSet3D lines = tracer.trace(field, seeds, traceParams);
             spdlog::info("[Mode1] Streamlines: {}, max speed: {:.3f}", lines.size(), lines.maxSpeed());
 
-            // Generate tube mesh with turbo colormap
             TubeMeshParams tubeParams;
             tubeParams.radius = 0.012f;
             tubeParams.segments = 12;
@@ -548,7 +484,6 @@ namespace vis
                 }
             }
 
-            // 2. Thermal plume isosurface — higher resolution, multi-layer
             const Vec3i plumeDims = {96, 128, 96};
             const Domain3D plumeDomain{{-1.5f, -1.0f, -1.5f}, {1.5f, 2.0f, 1.5f}};
             volumeGenerators3d::GaussianPlumeParams pp;
@@ -559,7 +494,6 @@ namespace vis
             auto plumeVolume = volumeGenerators3d::makeGaussianPlume(plumeDims, plumeDomain, 0.0f, pp);
             auto [pMin, pMax] = volumeGenerators3d::valueRange(*plumeVolume);
 
-            // Outer shell — translucent warm glow
             {
                 MarchingCubesParams mc;
                 mc.isovalue = pMax * 0.12f;
@@ -582,7 +516,6 @@ namespace vis
                 }
             }
 
-            // Core — opaque hot center
             MarchingCubesParams mcParams;
             mcParams.isovalue = pMax * 0.35f;
             mcParams.computeNormals = true;
@@ -622,7 +555,6 @@ namespace vis
         const Domain3D domain{{-2.5f, -2.5f, -2.5f}, {2.5f, 2.5f, 2.5f}};
         auto tangleVol = volumeGenerators3d::makeTangle(dims, domain);
 
-        // Outer surface (iso=0.50)
         {
             MarchingCubesParams mc;
             mc.isovalue = 0.50f;
@@ -648,7 +580,6 @@ namespace vis
             }
         }
 
-        // Inner surface (iso=0.45)
         {
             MarchingCubesParams mc;
             mc.isovalue = 0.45f;
@@ -685,7 +616,6 @@ namespace vis
         auto* root = new Entity();
         root->setEngine(engine);
 
-        // Nucleon volume
         const Vec3i dims = {64, 64, 64};
         const Domain3D domain{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
         volumeGenerators3d::NucleonParams np;
@@ -697,7 +627,6 @@ namespace vis
         auto nucleonVol = volumeGenerators3d::makeNucleon(dims, domain, np);
         auto [nMin, nMax] = volumeGenerators3d::valueRange(*nucleonVol);
 
-        // Multi-shell isosurfaces
         struct ShellConfig {
             float isoFraction;
             Color color;
@@ -732,7 +661,6 @@ namespace vis
             }
         }
 
-        // Sensor glyphs
         SensorDataSourceNode sensorNode;
 
         SensorDescriptor tempProbe;
@@ -825,7 +753,6 @@ namespace vis
         auto* root = new Entity();
         root->setEngine(engine);
 
-        // Metaballs isosurface — complex cluster with many balls
         {
             const Vec3i dims = {128, 128, 128};
             const Domain3D domain{{-0.2f, -0.2f, -0.2f}, {1.2f, 1.2f, 1.2f}};
@@ -881,7 +808,6 @@ namespace vis
             }
         }
 
-        // Nucleon — higher detail with more shells
         {
             const Vec3i dims = {80, 80, 80};
             const Domain3D domain{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
@@ -923,8 +849,7 @@ namespace vis
         return root;
     }
 
-    /// Isosurface layer descriptors for Mode 5 temporal visualization.
-    /// Uses 3 nested translucent layers (like Mode 1) so the shape is readable.
+    /// Nested translucent layers for Mode 5 (as in Mode 1).
     struct Mode5Layer {
         float threshold;   ///< Fraction of value range.
         Color  color;
@@ -936,10 +861,7 @@ namespace vis
         { 0.35f, Color(1.00f, 1.00f, 1.0f, 0.75f) },  // dense core
     };
 
-    /// Mode 5: Temporal navigation — Isabel cloud density over 48 timesteps.
-    ///
-    /// Builds multiple nested isosurface layers from the initial timestep.
-    /// The main loop calls rebuildMode5() whenever the displayed timestep changes.
+    /// Mode 5: Isabel cloud density over 48 timesteps; rebuildMode5() runs when the timestep changes.
     static Entity* buildMode5(GraphicsDevice* device, Engine* engine,
                               const std::shared_ptr<Volume3D>& initialVolume)
     {
@@ -988,16 +910,13 @@ namespace vis
         return root;
     }
 
-    /// Rebuild Mode 5 isosurface layers from a new volume.
-    /// Tears down old children and GPU resources, re-extracts via marching cubes.
     static void rebuildMode5(GraphicsDevice* device, Engine* engine,
                              Entity* modeRoot, const Volume3D& volume,
                              float /*isovalue*/)
     {
         if (!modeRoot) return;
 
-        // Remove old children. removeChild hands back the owning pointer, so
-        // letting it fall out of scope is what frees the node.
+        // removeChild returns the owning pointer; dropping it frees the node.
         while (!modeRoot->children().empty()) {
             const auto owned = modeRoot->removeChild(modeRoot->children().back().get());
         }
@@ -1032,8 +951,6 @@ namespace vis
         }
     }
 
-    // ── Main ─────────────────────────────────────────────────────────────
-
     int runMultiModalVisualDemo()
     {
         log::init();
@@ -1050,14 +967,11 @@ namespace vis
         const auto& graphicsDevice = app->device();
 
         auto scene = engine->scene();
-        // The env atlas lights the materials (reflections, IBL); the camera's clear colour is
-        // the sky.
+        // The env atlas lights the materials; the camera's clear colour is the sky.
         app->setLook({.ambient = Color(0.45f, 0.45f, 0.50f, 1.0f), .exposure = 1.4f,
             .envAtlas = "cubemaps/table-mountain-env-atlas.png", .skyboxMip = 2, .skyboxIntensity = 0.3f});
         scene->setDebugNormalMapsEnabled(false);
         scene->setToneMapping(TONEMAP_NEUTRAL);
-
-        // ── Lights ─────────────────────────────────────────────────────
 
         auto* keyLight = new Entity();
         keyLight->setEngine(engine.get());
@@ -1081,7 +995,6 @@ namespace vis
         }
         engine->root()->addChild(fillLight);
 
-        // Rim/back light — lifts dark edges
         auto* rimLight = new Entity();
         rimLight->setEngine(engine.get());
         auto* rimLightComp = static_cast<LightComponent*>(rimLight->addComponent<LightComponent>());
@@ -1092,7 +1005,6 @@ namespace vis
         }
         engine->root()->addChild(rimLight);
 
-        // ── Earth ground (receives shadows, Mode 1 only) ─────────────
         Entity* earthEntity = nullptr;
         {
             earthEntity = new Entity();
@@ -1112,17 +1024,14 @@ namespace vis
                 earthRender->setCastShadows(false);
                 earthRender->setReceiveShadows(true);
             }
-            // Top of sphere at Y = -255 + 250 = -5 (storm ~5 units above)
+            // Sphere top at Y = -5, just under the storm.
             earthEntity->setLocalPosition(0, -255.0f, 0);
             earthEntity->setLocalScale(500, 500, 500);
             engine->root()->addChild(earthEntity);
         }
 
-        // ── Try loading real data ──────────────────────────────────────
-
         std::shared_ptr<Volume3D> isabelCloudVolume;
 
-        // Attempt to find PVM or Isabel data
         {
             const std::string pvmPath = findPvmFile("Isabel-Cloud.pvm");
             if (!pvmPath.empty()) {
@@ -1145,8 +1054,6 @@ namespace vis
                 }
             }
         }
-
-        // ── Temporal navigation setup ────────────────────────────────────
 
         std::shared_ptr<TimestepCache<Volume3D>> temporalCache;
         TimelineState timeline;
@@ -1191,12 +1098,9 @@ namespace vis
 
                 temporalCache = std::make_shared<TimestepCache<Volume3D>>(loader, cacheConfig);
 
-                // Preload first timestep synchronously for initial display
                 temporalCache->requestTimestep(0);
                 temporalCache->waitForReady(0, std::chrono::milliseconds(5000));
 
-                // Kick off prefetch for the first few timesteps so animation
-                // has data available as soon as Mode 5 starts playing.
                 for (int t = 1; t <= std::min(cacheConfig.capacity - 1,
                                                cacheConfig.totalTimesteps - 1); ++t) {
                     temporalCache->requestTimestep(t);
@@ -1210,8 +1114,6 @@ namespace vis
             }
         }
 
-        // ── Build all 5 modes ──────────────────────────────────────────
-
         spdlog::info("");
         spdlog::info("Building visualization modes...");
 
@@ -1221,7 +1123,6 @@ namespace vis
         modes[2] = buildMode3(graphicsDevice.get(), engine.get());
         modes[3] = buildMode4(graphicsDevice.get(), engine.get());
 
-        // Mode 5: temporal — use first cached timestep or procedural fallback
         {
             std::shared_ptr<Volume3D> initialVol;
             if (temporalCache) {
@@ -1237,9 +1138,7 @@ namespace vis
             modes[4] = buildMode5(graphicsDevice.get(), engine.get(), initialVol);
         }
 
-        // Add all modes to the scene, then disable inactive ones.
-        // NOTE: setEnabled(false) must be called AFTER addChild so that
-        // the hierarchy state propagates correctly to child entities.
+        // setEnabled(false) must come AFTER addChild so hierarchy state propagates.
         int currentMode = 0;
         for (int i = 0; i < 5; ++i) {
             if (modes[i]) {
@@ -1251,20 +1150,15 @@ namespace vis
             }
         }
 
-        // ── Camera ─────────────────────────────────────────────────────
-
-        // Compute initial orbit from Mode 1's actual geometry AABB
         const auto initBbox = example::entityBounds(modes[currentMode]);
         const float sceneRadius = std::max(initBbox.halfExtents().length(), 1.0f);
         const float initOrbitDist = std::max(sceneRadius * 2.5f, 30.0f);
         const auto center = initBbox.center();
 
-        // Looking at the scene centre from a little above.
         auto& orbit = app->addOrbitCamera(initBbox,
             Vector3(center.getX(), center.getY() + sceneRadius * 0.3f, center.getZ() + initOrbitDist), 30.0f, 2.5f);
         auto* cameraComp = orbit.camera;
 
-        // Set far clip large enough to see the entire scene
         if (cameraComp && cameraComp->camera()) {
             cameraComp->camera()->setFarClip(std::max(initOrbitDist * 10.0f, 5000.0f));
             cameraComp->camera()->setClearColor(Color(0.53f, 0.72f, 0.92f, 1.0f));
@@ -1272,7 +1166,6 @@ namespace vis
 
         auto* cameraControls = orbit.controls;
 
-        // Scale movement speeds proportionally to scene size
         const float speedScale = std::max(sceneRadius / 10.0f, 1.0f);
         cameraControls->setMoveSpeed(40.0f * speedScale);
         cameraControls->setMoveFastSpeed(80.0f * speedScale);
@@ -1284,25 +1177,21 @@ namespace vis
         spdlog::info("[Camera] Scene radius: {:.1f}, orbit dist: {:.1f}, far clip: {:.0f}",
             sceneRadius, initOrbitDist, std::max(initOrbitDist * 10.0f, 5000.0f));
 
-        // ── Mode switching (defined after camera so we can auto-focus) ──
-
+        // Mode switching (defined after the camera so it can auto-focus).
         auto switchMode = [&](int newMode) {
             if (newMode == currentMode || newMode < 0 || newMode > 4) return;
             if (modes[currentMode]) modes[currentMode]->setEnabled(false);
             currentMode = newMode;
             if (modes[currentMode]) modes[currentMode]->setEnabled(true);
 
-            // Ground sphere only visible in Mode 1
             if (earthEntity) earthEntity->setEnabled(currentMode == 0);
 
-            // Auto-focus camera on the new mode's geometry
             if (modes[currentMode] && cameraControls) {
                 const auto bbox = example::entityBounds(modes[currentMode]);
                 const float radius = std::max(bbox.halfExtents().length(), 1.0f);
                 const float orbitDist = std::max(radius * 2.5f, 10.0f);
                 cameraControls->focus(bbox.center(), orbitDist);
 
-                // Adjust far clip and move speeds for the new scene scale
                 if (cameraComp && cameraComp->camera()) {
                     cameraComp->camera()->setFarClip(std::max(orbitDist * 10.0f, 5000.0f));
                 }
@@ -1336,14 +1225,10 @@ namespace vis
             cameraComp->setSsao(ssao);
 
             auto& rendering = cameraComp->rendering();
-            // Bloom intensity compounds across mip levels after the additive-upsample fix
-            // (visutwin-engine ac18485). A pre-fix 0.3 was equivalent to ~N×0.3 now, which
-            // washed the scene into a foggy haze. Match the PlayCanvas reference default.
+            // Bloom compounds across mips since the additive-upsample fix; 0.03 matches PlayCanvas.
             rendering.bloomIntensity = 0.03f;
             cameraComp->setRendering(rendering);
         }
-
-        // ── Transfer function preset cycling ───────────────────────────
 
         const auto tfNames = presets::names();
         int currentTfIndex = 7; // Start with turbo
@@ -1371,11 +1256,8 @@ namespace vis
         spdlog::info("");
         spdlog::info("Current mode: 1 (Tornado + Plume), TF: {}", tfNames[currentTfIndex]);
 
-        // ── Panels ────────────────────────────────────────────────────
-
         bool showOverlay = true;
 
-        // Mode names for HUD display
         const char* modeNames[] = {
             "Tornado + Plume", "Tangle Isosurface",
             "Nucleon + Sensors", "Metaball Gallery", "Temporal Navigation"
@@ -1386,7 +1268,6 @@ namespace vis
         ui::WidgetKit& kit = *app->kit();
         Entity* uiScreen = app->uiScreen();
 
-        // ── Status bar (top-right) ───────────────────────────────────
         ui::Panel* status = kit.createPanel(uiScreen, {.corner = ui::PanelCorner::TopRight,
             .offset = Vector2(16.0f, 16.0f), .width = 280.0f, .titleBar = false});
         ui::Container* statusHeading = status->row();
@@ -1398,7 +1279,6 @@ namespace vis
         ui::Label* fpsText = status->label("", {.color = muted});
         float smoothDt = 0.016f;
 
-        // ── Mode 5: Temporal control panel (bottom) ──────────────────
         ui::Panel* timelineBar = kit.createPanel(uiScreen, {.corner = ui::PanelCorner::BottomLeft,
             .offset = Vector2(16.0f, 16.0f), .width = app->windowSize().first - 32.0f, .titleBar = false});
         ui::Container* transport = timelineBar->row();
@@ -1410,7 +1290,6 @@ namespace vis
                 timeline.playing = false;
             }, {.format = "t = %.1f"});
 
-        // ── Keyboard shortcut hint (bottom-left) ─────────────────────
         ui::Panel* hints = kit.createPanel(uiScreen, {.corner = ui::PanelCorner::BottomLeft,
             .offset = Vector2(8.0f, 8.0f), .width = 420.0f, .titleBar = false, .opacity = 0.0f});
         hints->label("1-5: Mode  C: TF  T: TAA  F: Focus  R: Reset", {.color = Color(0.58f, 0.64f, 0.72f, 0.6f)});
@@ -1448,18 +1327,13 @@ namespace vis
             }
         };
 
-        // ── Main loop ──────────────────────────────────────────────────
-
         bool running = true;
         uint64_t frameCounter = 0;
         app->frameTime();
 
         while (running) {
-            // Wait for the frame slot and the display BEFORE polling input, so the frame
-            // shows input as fresh as it can be.
+            // Wait for the frame slot before polling input, so input is as fresh as possible.
             engine->waitForNextFrame();
-            // The app hands each event to the panels and the camera first; Escape and the
-            // keys not taken here fall through to its standard ones.
             running = app->pollEvents([&](const SDL_Event& event) -> bool {
                 if (event.type == SDL_EVENT_KEY_DOWN) {
                     const auto key = event.key.key;
@@ -1518,7 +1392,6 @@ namespace vis
                         showOverlay = !showOverlay;
                         spdlog::info("Overlay: {}", showOverlay ? "ON" : "OFF");
                     } else if (key == SDLK_C) {
-                        // Cycle TF preset
                         currentTfIndex = (currentTfIndex + 1) % static_cast<int>(tfNames.size());
                         spdlog::info("Transfer function: {}", tfNames[currentTfIndex]);
                     } else if (key == SDLK_T && cameraComp) {
@@ -1555,7 +1428,6 @@ namespace vis
 
             const double dtSeconds = app->frameTime();
 
-            // ── Mode 5: temporal update ──────────────────────────────
             if (currentMode == 4) {
                 static int lastDisplayedStep = -1;
                 static bool lastShowStats = false;
@@ -1566,9 +1438,8 @@ namespace vis
                     static_cast<int>(std::floor(timeline.currentTime)),
                     0, timeline.totalTimesteps - 1);
 
-                // For data-backed paths, rebuild only when the integer step
-                // changes.  For the procedural fallback, rebuild every frame
-                // while playing so the continuous-time spiral rotation is smooth.
+                // Data paths rebuild on integer step change; the procedural fallback rebuilds
+                // every frame while playing for smooth rotation.
                 const bool isProceduralPath = !temporalCache;
                 const bool stepChanged =
                     (currentStep != lastDisplayedStep) ||
@@ -1581,7 +1452,6 @@ namespace vis
                     std::shared_ptr<Volume3D> displayVol;
 
                     if (timeline.showStats && temporalCache) {
-                        // Compute temporal statistic
                         TemporalStatisticsComputer computer(temporalCache.get());
                         auto result = computer.compute(
                             timeline.statType, currentStep, timeline.statsWindowSize);
@@ -1592,20 +1462,16 @@ namespace vis
                                 currentStep + 1, result.computeTimeMs, result.actualSamples);
                         }
                     } else if (temporalCache) {
-                        // Interpolated volume
                         TemporalInterpolator<Volume3D> interp(
                             temporalCache.get(), timeline.totalTimesteps);
                         interp.setMode(timeline.interpMode);
                         displayVol = interp.interpolate(timeline.currentTime);
 
-                        // Drive prefetching
                         temporalCache->updatePrefetch(
                             currentStep,
                             timeline.playing ? timeline.direction : 0,
                             frameCounter);
                     } else {
-                        // Procedural fallback: regenerate cloud at continuous time
-                        // so the spiral rotation is smooth frame-to-frame.
                         const Vec3i dims = {80, 20, 80};
                         const Domain3D domain{{-10.0f, -1.5f, -10.0f},
                                               {10.0f, 1.5f, 10.0f}};
@@ -1631,17 +1497,12 @@ namespace vis
             ++frameCounter;
         }
 
-        // ── Cleanup ────────────────────────────────────────────────────
-
-        // The temporal cache's loader thread stops before the engine goes. The resources the
-        // modes' entities drew with are owned by the static vectors here; they go once the
-        // engine has destroyed the entities and before the device does (a vertex buffer's
-        // destructor reaches the device), which the app's teardown hook is for.
+        // Stop the cache's loader thread before the engine goes. Mode resources are freed after
+        // the engine destroys entities but before the device (buffer destructors reach it).
         if (temporalCache) {
             temporalCache->shutdown();
         }
         temporalCache.reset();   // CPU volumes only; its thread has stopped
-        // Only statics in here: the locals of this function are gone by the time it runs.
         app->afterEngineDestroyed([]() {
             s_tubeResources.clear();
             s_isoResources.clear();

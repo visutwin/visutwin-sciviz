@@ -3,17 +3,9 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// JSON-RPC 2.0 (https://www.jsonrpc.org/specification) for the in-situ control channel.
-//
-// Snapshots travel as binary frames (snapshotSerialization.h); everything else between the two
-// processes is JSON-RPC: the visualization asks the simulation for a snapshot, pauses or resumes
-// it, reads its status, or calls a method the simulation registered itself (a parameter to
-// steer, say). Being JSON, the channel can be driven from Python, Julia or a browser without
-// this library: a request is one text frame, `{"jsonrpc": "2.0", "id": 1, "method": "status"}`.
-//
-// RpcDispatcher holds the methods one side answers; it turns a request into its response (or
-// nothing, for a notification) and never throws: a handler that throws answers with an error.
-//
+// JSON-RPC 2.0 for the in-situ control channel (snapshots go as binary, snapshotSerialization.h).
+// Any JSON client can drive it: `{"jsonrpc": "2.0", "id": 1, "method": "status"}`.
+// RpcDispatcher never throws: a throwing handler is answered with an error.
 #pragma once
 
 #include <cstdint>
@@ -32,11 +24,10 @@ namespace vis::rpc
 {
     using json = nlohmann::json;
 
-    /// The JSON-RPC 2.0 error codes.
     enum ErrorCode : int
     {
-        ParseError = -32700,      ///< Not JSON.
-        InvalidRequest = -32600,  ///< JSON, but not a request.
+        ParseError = -32700,
+        InvalidRequest = -32600,
         MethodNotFound = -32601,
         InvalidParams = -32602,
         InternalError = -32603,
@@ -79,7 +70,7 @@ namespace vis::rpc
         return {{"jsonrpc", "2.0"}, {"id", id}, {"error", std::move(e)}};
     }
 
-    /// Text into JSON, or nothing when it is not JSON (never throws).
+    /// Never throws.
     [[nodiscard]] inline std::optional<json> parse(const std::string_view text)
     {
         json value = json::parse(text, nullptr, false);
@@ -93,14 +84,12 @@ namespace vis::rpc
         return m.is_object() && m.contains("id") && !m.contains("method") && (m.contains("result") || m.contains("error"));
     }
 
-    /// The methods one side answers.
     class RpcDispatcher
     {
     public:
         /// params (null when the request has none) -> the result. Throw rpc::Error to answer with one.
         using Handler = std::function<json(const json& params)>;
 
-        /// Adds or replaces a method.
         void on(const std::string& method, Handler handler) { _methods[method] = std::move(handler); }
         void remove(const std::string& method) { _methods.erase(method); }
         [[nodiscard]] bool has(const std::string& method) const { return _methods.contains(method); }
@@ -112,8 +101,7 @@ namespace vis::rpc
             return names;
         }
 
-        /// The response to one message (or a batch), or nothing when none is due: a
-        /// notification, or a batch of them. Never throws.
+        /// Nothing when no response is due (notifications). Never throws.
         [[nodiscard]] std::optional<json> handle(const json& message) const
         {
             if (message.is_array()) {
@@ -128,7 +116,7 @@ namespace vis::rpc
             return handleOne(message);
         }
 
-        /// The same from text: a parse error is answered, as the specification asks.
+        /// A parse error is answered, per the specification.
         [[nodiscard]] std::optional<json> handleText(const std::string_view text) const
         {
             const auto message = parse(text);

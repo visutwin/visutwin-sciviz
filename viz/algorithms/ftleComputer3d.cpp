@@ -17,26 +17,20 @@ namespace vis
         const int nz = std::max(2, params.resolution[2]);
         const auto totalParticles = static_cast<size_t>(nx) * ny * nz;
 
-        // ── Stage 1: SEED ───────────────────────────────────────────
-        // Compute grid spacing in world coordinates.
+        // Stage 1: seed grid.
         const float dx = domain.extentX() / static_cast<float>(nx - 1);
         const float dy = domain.extentY() / static_cast<float>(ny - 1);
         const float dz = domain.extentZ() / static_cast<float>(nz - 1);
 
-        // Allocate flow map: final positions of all particles.
         std::vector<Vec3f> flowMap(totalParticles);
 
-        // Integration parameters
         const float T = params.integrationTime;
         const float sign = (params.direction == FTLEDirection::Forward) ? 1.0f : -1.0f;
         const float absT = std::abs(T);
         const int totalSteps = std::max(1, static_cast<int>(absT * params.stepsPerUnitTime));
         const float dt = (sign * absT) / static_cast<float>(totalSteps);
 
-        // ── Stage 2: ADVECT ─────────────────────────────────────────
-        // Integrate each particle via time-coupled RK4 from the shared
-        // odeIntegrator3d.h. Normalization (if requested) is baked into
-        // the sampler wrapper so the integrator stays field-agnostic.
+        // Stage 2: advect. Normalization lives in the sampler wrapper so the integrator stays field-agnostic.
         const bool normalize = params.normalizeSamples;
         const TimedSampler3D f = [&sampler, normalize](const Vec3f& p, float t) -> Vec3f {
             Vec3f v = sampler(p, t);
@@ -66,17 +60,14 @@ namespace vis
                     Vec3f pos = {wx, wy, wz};
                     float t = params.startTime;
 
-                    // RK4 integration loop
                     for (int step = 0; step < totalSteps; ++step) {
                         const OdeStepResult3D r = rk4.step(f, pos, t, dt, stepParams);
 
-                        // Domain boundary check
                         if (!domain.contains(r.xNext)) {
                             break;  // Park particle at last valid position
                         }
 
-                        // Stagnation check (uses raw sampler so
-                        // normalization doesn't mask a true zero).
+                        // Raw sampler, so normalization doesn't mask a true zero.
                         const Vec3f v = sampler(r.xNext, r.tNext);
                         const float speed = vecLength(v);
                         if (speed < params.minVelocity) {
@@ -92,10 +83,7 @@ namespace vis
             }
         });
 
-        // ── Stage 3 & 4: GRADIENT + FTLE ────────────────────────────
-        // For each interior grid point, compute the spatial gradient ∇φ
-        // via central finite differences, form the Cauchy-Green tensor,
-        // compute its maximum eigenvalue, and derive the FTLE.
+        // Stages 3-4: flow-map gradient (central differences) -> Cauchy-Green tensor -> max eigenvalue -> FTLE.
 
         Volume3D vol;
         vol.dims = {nx, ny, nz};
@@ -113,7 +101,6 @@ namespace vis
                     const auto idx = static_cast<size_t>(iz) * (ny * nx)
                                    + static_cast<size_t>(iy) * nx + ix;
 
-                    // Central differences (clamp at boundaries)
                     const int ixm = std::max(ix - 1, 0);
                     const int ixp = std::min(ix + 1, nx - 1);
                     const int iym = std::max(iy - 1, 0);
@@ -121,18 +108,15 @@ namespace vis
                     const int izm = std::max(iz - 1, 0);
                     const int izp = std::min(iz + 1, nz - 1);
 
-                    // Actual spacing for the finite difference stencil
                     const float hx = static_cast<float>(ixp - ixm) * dx;
                     const float hy = static_cast<float>(iyp - iym) * dy;
                     const float hz = static_cast<float>(izp - izm) * dz;
 
-                    // Skip degenerate stencils
                     if (hx < 1.0e-20f || hy < 1.0e-20f || hz < 1.0e-20f) {
                         vol.data[idx] = 0.0f;
                         continue;
                     }
 
-                    // Flow map lookups
                     auto fmIdx = [&](int i, int j, int k) -> size_t {
                         return static_cast<size_t>(k) * (ny * nx)
                              + static_cast<size_t>(j) * nx + i;
@@ -145,8 +129,7 @@ namespace vis
                     const Vec3f& phiZp = flowMap[fmIdx(ix, iy, izp)];
                     const Vec3f& phiZm = flowMap[fmIdx(ix, iy, izm)];
 
-                    // ∇φ = 3×3 Jacobian of the flow map
-                    // Row i = d(phi_i)/d(x_j) for j = x, y, z
+                    // Jacobian of the flow map: row i = d(phi_i)/d(x_j).
                     const float J00 = (phiXp[0] - phiXm[0]) / hx;
                     const float J01 = (phiYp[0] - phiYm[0]) / hy;
                     const float J02 = (phiZp[0] - phiZm[0]) / hz;
@@ -167,8 +150,7 @@ namespace vis
                     const float C12 = J01*J02 + J11*J12 + J21*J22;
                     const float C22 = J02*J02 + J12*J12 + J22*J22;
 
-                    // Maximum eigenvalue of symmetric 3×3 matrix
-                    // using the trigonometric (Cardano) method.
+                    // Trigonometric (Cardano) method for symmetric 3x3.
                     const float lambdaMax = maxEigenvalue3x3Symmetric(
                         C00, C01, C02,
                              C11, C12,
@@ -189,7 +171,6 @@ namespace vis
             }
         });
 
-        // ── Compute statistics ──────────────────────────────────────
         FTLEResult result;
         result.volume = std::move(vol);
 
@@ -199,7 +180,6 @@ namespace vis
             result.maxValue = *std::max_element(
                 result.volume.data.begin(), result.volume.data.end());
 
-            // 95th percentile via partial sort
             std::vector<float> sorted = result.volume.data;
             const auto p95Idx = static_cast<size_t>(
                 0.95f * static_cast<float>(sorted.size()));
@@ -245,38 +225,33 @@ namespace vis
                  float d, float e,
                           float f)
     {
-        // Shift matrix so trace = 0 for better numerical stability
+        // Shift so trace = 0 for numerical stability.
         const float trace = a + d + f;
         const float shift = trace / 3.0f;
         const float a0 = a - shift;
         const float d0 = d - shift;
         const float f0 = f - shift;
 
-        // Invariants of the shifted matrix
-        // q = (1/6) * ||A - (trace/3)*I||²_F  (half of the second invariant)
+        // q = (1/6) * ||A - (trace/3)*I||²_F
         const float q = (a0*a0 + d0*d0 + f0*f0 + 2.0f*(b*b + c*c + e*e)) / 6.0f;
 
         if (q < 1.0e-20f) {
-            // Matrix is approximately a scalar multiple of identity.
-            // All eigenvalues ≈ shift.
+            // Near-scalar multiple of identity: all eigenvalues ≈ shift.
             return shift;
         }
 
-        // Determinant of the shifted matrix
         const float det = a0 * (d0*f0 - e*e)
                         - b * (b*f0 - e*c)
                         + c * (b*e - d0*c);
 
-        // r = det / 2  (half determinant, normalized by q^(3/2))
         const float qCubed = q * q * q;
         const float r = det * 0.5f;
 
-        // Clamp r / sqrt(q³) to [-1, 1] for acos stability
+        // Clamp to [-1, 1] for acos stability.
         const float sqrtQ3 = std::sqrt(qCubed);
         float cosTheta = (sqrtQ3 > 1.0e-20f) ? std::clamp(r / sqrtQ3, -1.0f, 1.0f) : 0.0f;
         const float theta = std::acos(cosTheta) / 3.0f;
 
-        // The three eigenvalues
         const float sqrtQ = std::sqrt(q);
         const float lam1 = shift + 2.0f * sqrtQ * std::cos(theta);
         const float lam2 = shift + 2.0f * sqrtQ * std::cos(theta - 2.09439510239f);  // 2π/3

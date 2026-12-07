@@ -3,9 +3,8 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Line integral convolution through a volume (viz/algorithms/lic3d.h): noise smeared along a
-// field's lines is alike along the flow and unlike across it, the same every time, and a field
-// that goes nowhere leaves the noise as it was.
+// 3D LIC: output correlates along the flow but not across it, is deterministic, and a zero
+// field leaves the noise unchanged.
 
 #include <algorithm>
 #include <cmath>
@@ -32,8 +31,7 @@ namespace
         return field;
     }
 
-    /// The mean absolute difference between neighbours a sample apart along `axis`, away from
-    /// the box's faces.
+    /// Mean absolute neighbour difference along `axis`, excluding the faces.
     double roughness(const Volume3D& v, const int axis)
     {
         double sum = 0.0;

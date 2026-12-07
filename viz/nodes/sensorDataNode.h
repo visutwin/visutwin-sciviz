@@ -1,29 +1,12 @@
 //
-// Sensor data types and dataflow node for digital twin sensor overlays.
-//
-// Provides:
-//   - SensorSample: a single timestamped reading (scalar or vector)
-//   - SensorTimeSeries: ordered samples with linear interpolation
-//   - SensorDescriptor: one sensor with location, metadata, and time series
-//   - SensorDataSet: collection of sensors (the dataflow payload)
-//   - SensorDataSourceNode: DataflowNode that outputs a SensorDataSet
+// Sensor data types (timestamped samples, interpolated time series, located sensors) and
+// SensorDataSourceNode, a dataflow node that outputs a SensorDataSet.
 //
 // Usage:
-//   auto node = std::make_shared<SensorDataSourceNode>();
-//   SensorDescriptor sensor;
-//   sensor.id = "T-01";
-//   sensor.label = "Temperature Probe 1";
-//   sensor.unit = "C";
-//   sensor.type = SensorType::Scalar;
-//   sensor.position = {1.0f, 2.0f, 0.0f};
+//   SensorDescriptor sensor{.id = ..., .position = ...};
 //   sensor.timeSeries.addSample(0.0, {20.5f, 0, 0, 0});
-//   sensor.timeSeries.addSample(1.0, {22.1f, 0, 0, 0});
 //   node->addSensor(std::move(sensor));
-//
-//   EvalContext ctx{0, 0.5};
-//   auto data = node->evaluate(0, ctx);
-//   auto& set = *data.get<SensorDataSet>();
-//   auto values = set.sampleAll(0.5);  // → {21.3, 0, 0, 0}
+//   auto values = node->evaluate(0, ctx).get<SensorDataSet>()->sampleAll(0.5);
 //
 
 #pragma once
@@ -41,37 +24,27 @@
 
 namespace vis
 {
-    /// A single sensor reading at a point in time.
     struct SensorSample
     {
         double timestamp = 0.0;        ///< Seconds (absolute or relative to epoch).
 
-        /// Measurement value.
-        /// For scalar sensors (temperature, pressure): value[0] holds the reading.
-        /// For vector sensors (wind, current): value[0..2] = x,y,z components.
-        /// value[3] is reserved (unused).
+        /// Scalar sensors use value[0]; vector sensors value[0..2]; value[3] is unused.
         Vec4f value{0.0f, 0.0f, 0.0f, 0.0f};
     };
 
-    // ── SensorTimeSeries ─────────────────────────────────────────────
-
-    /// Ordered time series for one sensor with linear interpolation.
-    ///
-    /// Samples must be added in chronological order (or sorted after bulk insertion).
-    /// sampleAt() provides O(log n) lookup via binary search.
+    /// Time series with linear interpolation; samples are kept in chronological order.
     struct SensorTimeSeries
     {
         std::vector<SensorSample> samples;
         uint64_t version = 0;
 
-        /// Add a sample at the given timestamp.  Maintains sorted order.
+        /// Inserts in sorted order.
         void addSample(const double timestamp, const Vec4f& value)
         {
             SensorSample s;
             s.timestamp = timestamp;
             s.value = value;
 
-            // Insert in sorted position (most common case: append at end)
             if (samples.empty() || timestamp >= samples.back().timestamp) {
                 samples.push_back(s);
             } else {
@@ -89,30 +62,25 @@ namespace vis
             ++version;
         }
 
-        /// Linear interpolation at the given time.
-        /// Returns the first/last sample if time is outside the range.
+        /// Linear interpolation; clamps to the first/last sample outside the range.
         [[nodiscard]] Vec4f sampleAt(const double time) const
         {
             if (samples.empty()) {
                 return {0.0f, 0.0f, 0.0f, 0.0f};
             }
 
-            // Before first sample
             if (time <= samples.front().timestamp) {
                 return samples.front().value;
             }
 
-            // After last sample
             if (time >= samples.back().timestamp) {
                 return samples.back().value;
             }
 
-            // Binary search: find first sample with timestamp > time
             auto it = std::upper_bound(
                 samples.begin(), samples.end(), time,
                 [](double t, const SensorSample& s) { return t < s.timestamp; });
 
-            // it points to the first sample after 'time'
             const auto& high = *it;
             const auto& low = *std::prev(it);
 
@@ -143,29 +111,22 @@ namespace vis
         [[nodiscard]] size_t size() const { return samples.size(); }
     };
 
-    // ── SensorDescriptor ─────────────────────────────────────────────
-
-    /// Type of quantity a sensor measures.
     enum class SensorType : uint8_t
     {
-        Scalar,     ///< Temperature, pressure, humidity — uses value[0].
-        Vector      ///< Wind speed, ocean current — uses value[0..2].
+        Scalar,     ///< Uses value[0].
+        Vector      ///< Uses value[0..2].
     };
 
-    /// A single sensor with geographic location, metadata, and time series.
     struct SensorDescriptor
     {
         std::string id;                       ///< Unique identifier (e.g., "T-01").
-        std::string label;                    ///< Human-readable name.
+        std::string label;
         std::string unit;                     ///< Unit string (e.g., "C", "m/s", "hPa").
         SensorType type = SensorType::Scalar;
         Vec3f position{0.0f, 0.0f, 0.0f};    ///< Position in field-local coordinates.
         SensorTimeSeries timeSeries;
     };
 
-    // ── SensorDataSet ────────────────────────────────────────────────
-
-    /// Collection of sensors — the primary data payload for sensor visualization.
     struct SensorDataSet
     {
         std::vector<SensorDescriptor> sensors;
@@ -183,8 +144,7 @@ namespace vis
             ++version;
         }
 
-        /// Snapshot: sample all sensors at the given time.
-        /// Returns one Vec4f per sensor, in the same order as sensors[].
+        /// One value per sensor, in sensors[] order.
         [[nodiscard]] std::vector<Vec4f> sampleAll(const double time) const
         {
             std::vector<Vec4f> result;
@@ -199,13 +159,7 @@ namespace vis
         [[nodiscard]] size_t size() const { return sensors.size(); }
     };
 
-    // ── SensorDataSourceNode ─────────────────────────────────────────
-
-    /// Dataflow node that outputs a SensorDataSet.
-    ///
-    /// The caller populates the dataset via addSensor() / data(), then
-    /// evaluate() returns a shared_ptr to the dataset as AnyData.
-    /// Follows the pattern of VectorFieldGenerator3DNode.
+    /// Dataflow node that outputs the SensorDataSet populated via addSensor() / data().
     class SensorDataSourceNode final : public DataflowNode
     {
     public:
@@ -226,8 +180,6 @@ namespace vis
             }
             return AnyData::make(_data);
         }
-
-        // ── Configuration ────────────────────────────────────────────
 
         void addSensor(SensorDescriptor sensor)
         {

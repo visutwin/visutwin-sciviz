@@ -3,18 +3,9 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// Where an axis is ticked and what the ticks say: for a colour legend, a plot axis, the edges of
-// a volume's box. Given the range an axis covers, the ticks are the round numbers in it (1, 2 or
-// 5 times a power of ten apart, about as many as asked for), each with its label; the range
-// itself is left as it is, so the ticks need not sit on its ends.
-//
-// Numbers too large or too small to read as they are share a power of a thousand, which goes
-// into the caption once instead of into every label: 0 to 250000 Pa is ticked 0, 50, ... 250
-// under "pressure (x10^3 Pa)".
-//
-// The step is Heckbert's "nice numbers" (Graphics Gems, 1990); taking a common exponent out of
-// the labels and into the caption follows Inviwo's axis label scaling. No code of either is
-// included.
+// Axis ticks at "nice" round numbers (1, 2 or 5 x 10^n) with labels; very large or small values
+// share a power of 1000 moved into the caption, e.g. "pressure (x10^3 Pa)".
+// Step choice after Heckbert, "nice numbers" (Graphics Gems, 1990); exponent scaling after Inviwo.
 //
 #pragma once
 
@@ -29,9 +20,9 @@ namespace vis
 {
     struct AxisTick
     {
-        double value = 0.0;     ///< Where it is, in the axis's own numbers.
-        float position = 0.0f;  ///< The same as a fraction of the range: 0 at its start, 1 at its end.
-        std::string label;      ///< The value over ten to the scale's exponent.
+        double value = 0.0;
+        float position = 0.0f;  ///< Fraction of the range: 0 at lo, 1 at hi.
+        std::string label;      ///< value / 10^exponent.
     };
 
     struct AxisScale
@@ -66,9 +57,8 @@ namespace vis
         }
     }
 
-    /// The ticks of an axis from `lo` to `hi`: round numbers, about `targetCount` of them. An
-    /// axis running downward (hi below lo) is ticked the same, its positions counted from `lo`.
-    /// A range of one value has that value as its one tick; one that is not finite has none.
+    /// About `targetCount` round-number ticks from `lo` to `hi` (a descending axis is fine).
+    /// A single-value range gets one tick; a non-finite one gets none.
     [[nodiscard]] inline AxisScale niceTicks(const double lo, const double hi, const int targetCount = 5)
     {
         using namespace detail_axisTicks;
@@ -79,8 +69,7 @@ namespace vis
         const double low = std::min(lo, hi), high = std::max(lo, hi);
         const double largest = std::max(std::abs(low), std::abs(high));
 
-        // Past four digits before the point, or more than two zeros after it, a power of a
-        // thousand comes out of the labels.
+        // Beyond 4 integer digits or 2 leading fractional zeros, factor out a power of 1000.
         if (largest >= 1.0e4 || (largest > 0.0 && largest < 1.0e-2)) {
             scale.exponent = 3 * static_cast<int>(std::floor(std::log10(largest) / 3.0 + 1.0e-9));
         }
@@ -93,8 +82,7 @@ namespace vis
 
         const int count = std::clamp(targetCount, 2, 50);
         scale.step = niceNumber((high - low) / static_cast<double>(count - 1));
-        // The ticks are whole multiples of the step, counted so that no error builds up along
-        // the axis; a hair of slack keeps an end that is itself a round number.
+        // Ticks are whole multiples of the step (no accumulated error); slack keeps round ends.
         const double slack = 1.0e-9 * (high - low) / scale.step;
         const auto first = static_cast<long long>(std::ceil(low / scale.step - slack));
         const auto last = static_cast<long long>(std::floor(high / scale.step + slack));
@@ -107,9 +95,7 @@ namespace vis
         return scale;
     }
 
-    /// What an axis is titled: the quantity, then in brackets the exponent taken out of the
-    /// labels and the unit, whichever of the three there are. "temperature (K)",
-    /// "pressure (x10^3 Pa)", "(x10^-3)", "density".
+    /// Axis title: quantity, then "(x10^e unit)" for whichever parts exist, e.g. "pressure (x10^3 Pa)".
     [[nodiscard]] inline std::string axisCaption(const std::string_view quantity, const std::string_view unit,
                                                  const int exponent = 0)
     {

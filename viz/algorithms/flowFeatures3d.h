@@ -3,17 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Flow features of a vector field on a uniform grid (VectorField3D):
-//
-//   - vortex criteria, as scalar volumes an isosurface shows:
-//       Q       = 1/2 (|Omega|^2 - |S|^2), positive where rotation dominates strain (Hunt et al.);
-//       lambda2 = the middle eigenvalue of S^2 + Omega^2, negative in a vortex core (Jeong &
-//                 Hussain). S and Omega are the symmetric and antisymmetric parts of the
-//                 velocity gradient J, by central differences (one-sided at the boundary).
-//   - critical points, where the velocity vanishes: found in each cell by Newton iteration on
-//     its trilinear interpolant, and classified by the eigenvalues of the Jacobian there
-//     (source, sink, saddle, and their spiralling forms).
-//
+// Flow features of a VectorField3D: Q criterion (Hunt et al.) and lambda2 (Jeong & Hussain)
+// vortex volumes, and critical points found by Newton iteration per cell and classified by
+// the Jacobian's eigenvalues.
 #pragma once
 
 #include <algorithm>
@@ -34,12 +26,12 @@ namespace vis
 
     enum class CriticalPointType : uint8_t
     {
-        Source,          ///< Repelling in every direction.
-        Sink,            ///< Attracting in every direction.
-        Saddle,          ///< Attracting in some directions, repelling in others.
-        SpiralSource,    ///< A source with a rotating (complex) pair.
-        SpiralSink,      ///< A sink with a rotating pair.
-        SpiralSaddle,    ///< A saddle with a rotating pair.
+        Source,
+        Sink,
+        Saddle,
+        SpiralSource,    ///< With a complex eigenvalue pair.
+        SpiralSink,
+        SpiralSaddle,
         Degenerate       ///< An eigenvalue with a vanishing real part.
     };
 
@@ -117,14 +109,11 @@ namespace vis
             return vecmath::symmetricEigen(M[0], M[4], M[8], M[1], M[2], M[5]).values[1];
         }
 
-        /// The Q criterion on the field's grid.
         [[nodiscard]] static Volume3D qCriterion(const VectorField3D& field) { return criterion(field, qOf); }
 
-        /// The lambda2 criterion on the field's grid.
         [[nodiscard]] static Volume3D lambda2(const VectorField3D& field) { return criterion(field, lambda2Of); }
 
-        /// Every point where the field vanishes, one per cell that holds one (a point on a shared
-        /// face is reported once).
+        /// One zero per cell that holds one; zeros on shared faces are reported once.
         [[nodiscard]] static std::vector<CriticalPoint> criticalPoints(const VectorField3D& field)
         {
             std::vector<CriticalPoint> points;
@@ -162,7 +151,6 @@ namespace vis
             return points;
         }
 
-        /// The type of a critical point with Jacobian J.
         [[nodiscard]] static CriticalPointType classify(const VelocityGradient& J, std::array<float, 3>* realParts = nullptr)
         {
             // Characteristic polynomial lambda^3 - t lambda^2 + c lambda - d.
@@ -302,7 +290,6 @@ namespace vis
             }
             out.position = {f.domain.min[0] + (float(x) + u) * h[0], f.domain.min[1] + (float(y) + v) * h[1],
                 f.domain.min[2] + (float(z) + w) * h[2]};
-            // To world derivatives: d/dx = d/du / h.
             for (int i = 0; i < 3; ++i) {
                 for (int j = 0; j < 3; ++j) {
                     out.jacobian[i * 3 + j] = Jp[i * 3 + j] / h[j];

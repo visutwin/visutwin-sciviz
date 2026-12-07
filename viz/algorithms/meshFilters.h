@@ -3,27 +3,13 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Filters over a triangle surface (IsosurfaceMesh, what the isosurface extractors give):
+// Triangle-surface filters on IsosurfaceMesh: welding, connected regions, plane and scalar
+// clipping (with optional cap), Taubin smoothing, quadric decimation and vertex normals. Unwelded
+// meshes (marching cubes' soups) are handled by treating coincident vertices as one.
 //
-//   weldVertices          one vertex for each position (marching cubes repeats them)
-//   meshRegions           the connected pieces, largest first; keepLargestRegions,
-//                         keepRegionNearest and dropSmallRegions pick among them
-//   clipMesh              the part on a plane's normal side, optionally capped where it was cut
-//   clipMeshByScalar      the part where a value at the vertices is above (or below) a threshold
-//   smoothMesh            Taubin's lambda|mu smoothing, which does not shrink the surface
-//   decimateMesh          fewer triangles, by quadric-error edge collapses
-//   computeVertexNormals  area-weighted normals from the triangles
-//
-// None of them needs the mesh welded: vertices at the same position are taken as one (their
-// "class") wherever what a filter does depends on which triangles meet. Clipping and decimation
-// weld a mesh that shares no vertices (marching cubes') first.
-//
-// They follow the corresponding VTK filters in what they do (vtkConnectivityFilter,
-// vtkClipPolyData, vtkWindowedSincPolyDataFilter, vtkQuadricDecimation); no VTK code is included.
-// The smoothing is Taubin, "A signal processing approach to fair surface design" (SIGGRAPH 1995);
-// the decimation Garland & Heckbert, "Surface simplification using quadric error metrics"
-// (SIGGRAPH 1997); the cap's triangulation is ear clipping with the hole bridging of Mapbox's
-// earcut (ISC licence), after Eberly and Held.
+// Behaviour follows the VTK filters; no VTK code is included. Smoothing: Taubin (SIGGRAPH 1995);
+// decimation: Garland & Heckbert (SIGGRAPH 1997); cap triangulation: ear clipping after Mapbox's
+// earcut (ISC licence), Eberly and Held.
 //
 #pragma once
 
@@ -32,48 +18,37 @@
 #include <span>
 #include <vector>
 
-#include "cuttingPlane3d.h"   // Plane3D
-#include "marchingCubes.h"    // IsosurfaceMesh
+#include "cuttingPlane3d.h"
+#include "marchingCubes.h"
 
 namespace vis
 {
     namespace detail_mesh
     {
-        /// The class of every vertex: vertices at one position share one, numbered from 0 in
-        /// the order they first appear.
+        /// Per-vertex class: vertices at one position share one, numbered in order of appearance.
         struct Classes
         {
             std::vector<uint32_t> of;
             uint32_t count = 0;
         };
 
-        /// "At one position" is exactly there for a mesh that shares vertices, and within a few
-        /// units in the last place for a triangle soup (marching cubes'), whose copies of a
-        /// vertex differ in their last bits.
+        /// Positions match exactly for shared-vertex meshes, within a few ulps for triangle soups.
         Classes positionClasses(const IsosurfaceMesh& mesh);
 
-        /// An edge by its two classes, whichever way round.
         inline uint64_t edgeKey(const uint32_t a, const uint32_t b)
         {
             return a < b ? (uint64_t{a} << 32 | b) : (uint64_t{b} << 32 | a);
         }
     }
 
-    // ── Normals and welding ─────────────────────────────────────────────
-
-    /// Gives every vertex the area-weighted normal of the triangles around its position (the
-    /// way their fronts face).
+    /// Area-weighted per-position normals, following the triangles' winding.
     void computeVertexNormals(IsosurfaceMesh& mesh);
 
-    /// The mesh with one vertex for each position (its normal the mean of those merged), and
-    /// without the triangles that have two corners at one position. Positions are matched
-    /// exactly, but with a small tolerance in a mesh that shares no vertices at all (marching
-    /// cubes'), whose copies of a vertex differ in their last bits.
+    /// One vertex per position (normals averaged), dropping degenerate triangles. Soups are
+    /// matched with a small tolerance.
     [[nodiscard]] IsosurfaceMesh weldVertices(const IsosurfaceMesh& mesh);
 
-    // ── Connected regions ───────────────────────────────────────────────
-
-    /// The connected pieces of a mesh: triangles that share a vertex position are in one.
+    /// Triangles sharing a vertex position are in one region.
     struct MeshRegions
     {
         std::vector<uint32_t> ofTriangle;   ///< The region of each triangle.
@@ -85,68 +60,48 @@ namespace vis
 
     [[nodiscard]] MeshRegions meshRegions(const IsosurfaceMesh& mesh);
 
-    /// The `count` largest connected pieces (by area).
+    /// The `count` largest regions by area.
     [[nodiscard]] IsosurfaceMesh keepLargestRegions(const IsosurfaceMesh& mesh, const size_t count = 1);
 
-    /// The connected piece with the vertex nearest to `point` (a seed).
+    /// The region with the vertex nearest `point`.
     [[nodiscard]] IsosurfaceMesh keepRegionNearest(const IsosurfaceMesh& mesh, const Vec3f& point);
 
-    /// The mesh without its connected pieces of fewer than `minTriangles` triangles (the specks
-    /// of a noisy field).
     [[nodiscard]] IsosurfaceMesh dropSmallRegions(const IsosurfaceMesh& mesh, const size_t minTriangles);
 
-    /// The part of a mesh where `values` (one for each vertex) is at least `threshold`, or at
-    /// most it with keepAbove false; the triangles the threshold crosses are cut along it.
+    /// The part where per-vertex `values` >= threshold (<= with keepAbove false), cut along the threshold.
     [[nodiscard]] IsosurfaceMesh clipMeshByScalar(const IsosurfaceMesh& mesh, const std::span<const float> values,
         const float threshold, const bool keepAbove = true);
 
-    /// The part of a mesh on the side of `plane` its normal points to. With `cap`, the cut is
-    /// closed: the region of the plane inside the surface is filled with triangles that face
-    /// against the normal (out of the kept part). A cap needs the cut to make closed loops, as
-    /// that of a closed surface wound one way does (the extractors' are); where the surface has
-    /// an edge of its own on the plane the cut is left open. The cap's triangulation is
-    /// quadratic in the length of a loop: fast for the cuts of surfaces up to millions of
-    /// triangles, slow for one loop of very many points.
+    /// The part on the normal side of `plane`. With `cap`, closed cut loops are filled with triangles
+    /// facing against the normal; open edges on the plane stay open. Capping is quadratic in loop length.
     [[nodiscard]] IsosurfaceMesh clipMesh(const IsosurfaceMesh& input, const Plane3D& plane, const bool cap = false);
-
-    // ── Smoothing ───────────────────────────────────────────────────────
 
     struct MeshSmoothParams
     {
-        /// Passes, each a shrinking step and an inflating one. More smooth more.
+        /// Passes, each a shrink and an inflate step.
         int iterations = 20;
-        /// What is kept: detail coarser than this (a spatial frequency, 0 to 2) stays, finer is
-        /// smoothed away. Lower smooths more for each pass. Taubin's k_PB.
+        /// Taubin's k_PB (0 to 2): detail coarser than this survives. Lower smooths more per pass.
         float passBand = 0.1f;
         /// The shrinking step's size, 0 to 1.
         float lambda = 0.5f;
-        /// Vertices on an open edge slide along it; off, they stay where they are.
+        /// Open-edge vertices slide along the edge; off, they are fixed.
         bool smoothBoundary = true;
     };
 
-    /// Smooths a mesh in place (Taubin's lambda|mu): each pass moves every vertex toward the
-    /// mean of its neighbours, then away from it a little further, which takes out the fine
-    /// roughness (a marching-cubes surface's steps) without the shrinking plain averaging gives.
-    /// The triangles stay as they are; the normals are recomputed.
+    /// Taubin lambda|mu smoothing in place: removes marching-cubes steps without shrinking. Normals are recomputed.
     void smoothMesh(IsosurfaceMesh& mesh, const MeshSmoothParams& params = MeshSmoothParams{});
-
-    // ── Decimation ──────────────────────────────────────────────────────
 
     struct MeshDecimateParams
     {
-        /// The share of the triangles to take away, 0 to 1 (0.9 leaves a tenth).
+        /// Fraction of triangles to remove (0.9 leaves a tenth).
         float reduction = 0.5f;
-        /// Stops earlier, when the cheapest collapse left would move the surface further than
-        /// this (a distance, in the mesh's units); infinite for no such limit.
+        /// Stop when the cheapest collapse would move the surface further than this; infinite for no limit.
         float maxError = std::numeric_limits<float>::infinity();
-        /// How strongly open edges are held in place, against the surface's own shape.
+        /// Weight holding open edges in place.
         float boundaryWeight = 10.0f;
     };
 
-    /// The mesh with fewer triangles: edges are collapsed, cheapest first by the quadric error
-    /// (how far the new vertex is from the planes of the triangles it stands for), each to the
-    /// point that keeps that error least. A collapse that would fold a triangle over or pinch
-    /// the surface is left out, so the result may keep more than asked. The result is welded and
-    /// its normals are recomputed.
+    /// Quadric-error edge collapses, cheapest first. Collapses that fold or pinch are skipped, so the
+    /// result may keep more triangles than asked. The result is welded with recomputed normals.
     [[nodiscard]] IsosurfaceMesh decimateMesh(const IsosurfaceMesh& input, const MeshDecimateParams& params = MeshDecimateParams{});
 }

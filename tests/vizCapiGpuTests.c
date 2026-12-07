@@ -4,13 +4,9 @@
  *
  * Created by Arnis Lektauers on 12.11.2026
  *
- * Volume rendering read back from an offscreen camera on this machine's GPU, through the C APIs
- * (label gpu: needs a device and a window system). The raymarch stops at the scene's depth, which
- * the camera copies from its own target after the opaque layers. That copy once took the hidden
- * window's back-buffer depth instead (another image, another size), and the volume vanished from
- * every capture. A dense volume over [-1, 1]^3 with an opaque box in front of its left half: the
- * box must cover the left, the volume show on the right, the clear colour beyond it. Run with
- * and without multisampling, the offscreen image a different size from the window.
+ * GPU readback of volume rendering through the C APIs (label gpu). The raymarch must stop at the
+ * scene depth copied from the camera's own target, not the window's back buffer, so an opaque box
+ * covers the left of a dense volume. Run with and without MSAA, at a size unlike the window's.
  */
 #include <math.h>
 #include <stdio.h>
@@ -137,10 +133,8 @@ static void run(const uint32_t flags, const char* label)
     free(image);
 }
 
-/* A uniform volume whose left half (x < 0) is missing, drawn with a transfer function given by
- * hand at data values: red at 0, green at 1 and 2 (the volume holds 2), all opaque. A missing
- * sample drawn at all would be red, the bottom of the window, so the gap showing the clear colour
- * says it was skipped. */
+/* A volume missing its left half; missing samples would draw red, so seeing the clear colour
+ * there proves they are skipped. */
 static void missingAndStops(void)
 {
     vt_engine* engine = NULL;
@@ -173,7 +167,7 @@ static void missingAndStops(void)
         free(image);
         return;
     }
-    /* Through a file: a NaN sample is read as missing. */
+    /* A NaN sample in a file is read as missing. */
     for (z = 0; z < DIM; ++z) {
         for (y = 0; y < DIM; ++y) {
             for (x = 0; x < DIM; ++x) {
@@ -253,10 +247,8 @@ static void missingAndStops(void)
     free(image);
 }
 
-/* Three volumes in one march, seen from the front over a green clear colour: the first holds
- * nothing to see, channel 1 fills the left half in red, channel 2 the lower half in blue (with a
- * different sample count). So the picture's quarters are red (top left), red and blue mixed
- * (bottom left), blue (bottom right) and the clear colour (top right). */
+/* Three volumes in one march: channel 1 red on the left, channel 2 blue at the bottom, so the
+ * quarters are red, red+blue, blue and the green clear colour. */
 static void channels(void)
 {
     enum { SMALL = 6 };
@@ -316,7 +308,7 @@ static void channels(void)
     vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = SMALL;
     vdesc.count = (size_t)SMALL * SMALL * SMALL;
     vdesc.data = small;
-    /* Its own box is elsewhere: a channel is drawn over the first volume's. */
+    /* A channel is drawn over the first volume's box, whatever its own box. */
     vdesc.domain_min.x = vdesc.domain_min.y = vdesc.domain_min.z = 10.0f;
     vdesc.domain_max.x = vdesc.domain_max.y = vdesc.domain_max.z = 11.0f;
     check(vtv_volume_create(engine, &vdesc, &low) == VT_OK, "a coarser volume of 1 in its lower half");
@@ -383,8 +375,7 @@ static void channels(void)
     bl = pixel(image, 0.42, 0.60);
     check(bl[1] > 100 && bl[0] < 40 && bl[2] < 40, "and nothing is left to see");
 
-    /* A channel's own isosurface: a volume rising from its back to its front crosses 0.5 on the
-     * plane z = 0, facing the camera, drawn in yellow; its transfer function shows nothing. */
+    /* A channel's own isosurface at z = 0, drawn yellow; its transfer function shows nothing. */
     {
         const vtv_color_stop nothing[2] = {{0.0f, {1, 1, 1, 0}}, {1.0f, {1, 1, 1, 0}}};
         vtv_volume rising = 0;
@@ -425,7 +416,7 @@ static void channels(void)
         mid = pixel(image, 0.5, 0.5);
         check(mid[1] > 100 && mid[0] < 40 && mid[2] < 40, "and the surface is gone");
 
-        /* Lit: channel 1's red half is uniform inside, so it has no gradient and stays as it is. */
+        /* Channel 1 is uniform inside, so lighting leaves it unchanged. */
         look.enabled = 1;
         check(vtv_volume_render_set_channel_look(engine, cloud, 1, &look) == VT_OK &&
             vtv_volume_render_set_channel_transfer_function(engine, cloud, 1, redStops, 2, VTV_STOPS_WINDOW) == VT_OK &&
@@ -446,9 +437,7 @@ static void channels(void)
     free(image);
 }
 
-/* A volume rising from 0 at its back (z = -1) to 1 at its front (z = 1), seen from the front:
- * every ray through it crosses the value 0.5 at the plane z = 0 and meets its largest value, 1,
- * on the front face. One frame for each way a ray can treat its samples. */
+/* A volume ramping 0 (back) to 1 (front): each ray crosses 0.5 at z = 0. One frame per ray mode. */
 static void modes(void)
 {
     vt_engine* engine = NULL;
@@ -531,11 +520,8 @@ static void modes(void)
     check(mid[0] > 100 && mid[0] < 230 && mid[2] > 40, "the surface lets half the clear colour through");
     vt_set_bool(engine, cloud, property("volumeRender.isosurface"), 0);
 
-    /* Lighting: thick enough to be opaque, so the middle is the front samples' colour, and a
-     * window twice the data's so that colour is a mid grey with room above it. The field's
-     * gradient runs along the view there: a surface facing the headlight. So lit with little
-     * ambient the grey stays as bright (the facing term makes up what the ambient alone would
-     * lose), and a full highlight on top of it takes it to white. */
+    /* Lighting on an opaque front face facing the headlight: low ambient keeps the grey, a full
+     * highlight takes it to white. */
     vt_set_float(engine, cloud, property("volumeRender.density"), 50.0f);
     vt_set_bool(engine, cloud, property("volumeRender.autoWindow"), 0);
     vt_set_float(engine, cloud, property("volumeRender.windowMin"), 0.0f);
@@ -570,20 +556,13 @@ static void modes(void)
     free(image);
 }
 
-/* A legend for a volume drawn in greys over the window 0 to 1, bottom left. A legend is measured
- * in the screen's pixels, the window's 320 by 240, and the frame read back is that screen at 200
- * by 150: five frame pixels to eight of the screen's. So the bar is asked for at 48 by 160, 17 in
- * from the corner, to be 30 by 100 in the frame, a little over 10 in: columns 10 to 40 and (rows
- * counted from the top) rows 40 to 140, give or take one, dark at the bottom. Its ticks are every
- * 0.2, to the bar's right. One is a screen pixel thick, less than a frame pixel, and is seen in
- * the frame only where it lies over a pixel's centre, which the 17 puts the one at 0.4 over: 40
- * frame pixels up the bar, row 99. */
+/* A legend in screen pixels (320x240) read back at 200x150, so 5 frame pixels per 8 screen pixels.
+ * The 17px inset places the 1px tick at 0.4 over a frame pixel centre (row 99). */
 static int red(const uint8_t* image, const int x, const int y)
 {
     return image[((size_t)y * WIDTH + (size_t)x) * 4];
 }
 
-/* Whether anything brighter than `level` is drawn in the columns x0 to x1 of the rows y0 to y1. */
 static int anyAbove(const uint8_t* image, const int level, const int x0, const int x1, const int y0, const int y1)
 {
     int x, y;
@@ -716,13 +695,11 @@ static void legend(void)
     free(image);
 }
 
-/* Two streamlines of a wind blowing along x, at y = 0.4 (seed 0) and y = -0.4 (seed 1), seen from
- * the front: two red bars across the frame, the first above the second. A click on one is turned
- * into its seed's index, and a selection shared with the lines mutes, hides and thickens them. */
+/* Two streamlines along x at y = 0.4 (seed 0) and -0.4 (seed 1): a click maps to a seed index,
+ * and a shared selection mutes, hides and thickens them. */
 
-/* The runs of drawn rows down the frame's middle column: where each starts and ends (rows from
- * the top), up to `capacity` of them; returns how many. A row is drawn when it is not the clear
- * colour (blue alone): a tube's unlit rim is black, and drawn all the same. */
+/* Runs of non-clear rows down the middle column (rows from the top); returns how many.
+ * Unlit tube rims are black but count as drawn. */
 static int runsDownTheMiddle(const uint8_t* image, int* first, int* last, const int capacity)
 {
     int y, count = 0, inside = 0;
@@ -798,7 +775,6 @@ static void selection(void)
         "two streamlines of a wind along x, red; what is muted will be green");
     vt_entity_create(engine, 0, "Sun", &sun);
     vt_component_add(engine, sun, "light");
-    /* The light shines the way the camera looks, so each tube is brightest along its middle. */
     vt_set_vec3(engine, sun, property("node.rotation"), (vt_vec3){-90, 0, 0});
     check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
         vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0.5f, 1}) == VT_OK &&
@@ -828,7 +804,7 @@ static void selection(void)
         bottom[0], bottom[1], bottom[2]);
     check(top[0] > top[1] + 60 && bottom[0] > bottom[1] + 60, "both red");
 
-    /* A click: window points from the top left, the window 320 by 240 and the frame its picture. */
+    /* Window points from the top left; the window is 320 by 240. */
     check(vt_pick(engine, camera, 160.0f, ((float)(first[0] + last[0]) * 0.5f + 0.5f) * 240.0f / (float)HEIGHT, &hit, &hitEntity,
               &point) == VT_OK && hit == 1 && hitEntity == lines, "vt_pick on the upper bar hits the lines' entity");
     printf("  picked point (%.2f %.2f %.2f)\n", point.x, point.y, point.z);
@@ -886,9 +862,7 @@ static void selection(void)
     free(image);
 }
 
-/* Empty-space skipping: a small ball in a large empty box, seen at an angle, drawn with rays
- * passing over the empty cells and with every sample marched. The two frames must be the same.
- * Then fewer samples while the view moves. */
+/* Empty-space skipping must not change the frame; then fewer samples while the view moves. */
 #define SPARSE 48
 static int framesDiffer(const uint8_t* a, const uint8_t* b)
 {
@@ -1001,7 +975,6 @@ static void skipping(void)
         "the maximum mode looks at every sample");
     vt_set_text(engine, cloud, property("volumeRender.mode"), "composite");
 
-    /* The view moves: half the samples; it stands still: all of them again. */
     vt_set_float(engine, cloud, property("volumeRender.interactiveQuality"), 0.5f);
     for (i = 0; i < 12; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);
     check(vt_get_int(engine, cloud, property("volumeRender.stepsInUse"), &steps) == VT_OK && steps == 160, "standing still: all 160 samples");
@@ -1021,10 +994,8 @@ static void skipping(void)
     free(marched);
 }
 
-/* A ball that is even inside (1 out to radius 0.45) with an edge 0.15 wide down to 0, seen from
- * straight in front. Drawn as it is, the ray through its middle passes all of the inside and comes
- * out the brightest. With gradient opacity the inside is clear and only the edge shows, so the
- * middle goes dim and the rim, where a ray runs along the edge, is the brightest: a shell. */
+/* A solid ball with a soft edge: plain it is brightest in the middle; with gradient opacity only
+ * the edge shows, so the rim is brightest. */
 #define SHELL 48
 
 static void opacityFunctions(void)
@@ -1046,11 +1017,10 @@ static void opacityFunctions(void)
     const vtv_opacity_stop all[2] = {{0.0f, 1.0f}, {1.0f, 1.0f}};
     const vtv_opacity_stop none[2] = {{0.0f, 0.0f}, {100.0f, 0.0f}};
     const vtv_opacity_stop bad[1] = {{NAN, 1.0f}};
-    /* The same opacities given as the colours' alpha, and apart from them. */
     const vtv_color_stop withAlpha[3] = {{0.0f, {0, 0, 1, 0}}, {0.5f, {0, 1, 0, 0.2f}}, {1.0f, {1, 0, 0, 0.9f}}};
     const vtv_color_stop opaque[3] = {{0.0f, {0, 0, 1, 1}}, {0.5f, {0, 1, 0, 1}}, {1.0f, {1, 0, 0, 1}}};
     const vtv_opacity_stop apart[3] = {{0.0f, 0.0f}, {0.5f, 0.2f}, {1.0f, 0.9f}};
-    /* The window here is 0 to 2, so as data values the same function is at 0, 1 and 2. */
+    /* The window is 0 to 2, so as data values the stops sit at 0, 1 and 2. */
     const vtv_opacity_stop atValues[3] = {{0.0f, 0.0f}, {1.0f, 0.2f}, {2.0f, 0.9f}};
 
     printf("\nopacity functions: apart from the colours, and by the gradient\n");
@@ -1108,7 +1078,7 @@ static void opacityFunctions(void)
         }                                                                                          \
     }
 
-    /* viridis: the top of the window is yellow, so red tells how much of the ball a ray met. */
+    /* viridis tops out yellow, so red measures how much of the ball a ray met. */
     SHOT(plain)
     ALONG_THE_MIDDLE(plain)
     printf("  as it is: middle %d, brightest %d at %d px from the middle\n", red(plain, cx, cy), brightest, abs(brightestAt - cx));
@@ -1127,13 +1097,11 @@ static void opacityFunctions(void)
         "with it the even inside is clear: the middle goes dim, the edge in front and behind still showing");
     check(abs(brightestAt - cx) > 12 && brightest > red(image, cx, cy) + 30, "and the rim is the brightest: a shell");
 
-    /* Skipping empty space leaves the frame what it is. */
     vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 0);
     SHOT(other)
     check(framesDiffer(image, other) <= 1, "the same frame with empty-space skipping off");
     vt_set_bool(engine, cloud, property("volumeRender.emptySpaceSkipping"), 1);
 
-    /* A function given by hand in place of the ramp. */
     check(vtv_volume_render_set_gradient_opacity_function(engine, cloud, all, 2, VTV_STOPS_WINDOW) == VT_OK, "a function of 1 everywhere");
     SHOT(other)
     check(framesDiffer(plain, other) <= 1, "scales nothing: the frame without gradient opacity");
@@ -1160,7 +1128,7 @@ static void opacityFunctions(void)
     SHOT(other)
     check(framesDiffer(plain, other) <= 1, "switched off: the frame as it was");
 
-    /* An opacity function apart from the colours is the colours' own alpha, said separately. */
+    /* An opacity function apart from the colours matches the colours' own alpha. */
     vtv_volume_render_set_transfer_function(engine, cloud, withAlpha, 3, VTV_STOPS_WINDOW);
     vt_set_text(engine, cloud, property("volumeRender.opacityFrom"), "transferFunction");
     SHOT(image)

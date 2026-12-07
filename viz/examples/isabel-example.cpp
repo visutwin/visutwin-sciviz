@@ -3,22 +3,9 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Hurricane Isabel, Three Fields In One March
-//
-// Cloud water, precipitation and upward wind of hurricane Isabel (the IEEE Visualization 2004
-// contest data, as Inviwo ships it: Isabel-Cloud.pvm, Isabel-Precip.pvm, Isabel-Upwind.pvm),
-// drawn the way Inviwo's multichannel_storm_isabel workspace does: one raycaster marching all
-// three at once, each through a transfer function of its own, so the rain is seen inside the
-// cloud and the updrafts inside both, hiding each other as they should.
-//
-//   three volumes -> volumeRender (the volume and two channels) -> colorLegend, volumeAxes
-//
-// The files are looked for in a `volumes` folder of VISUTWIN_DATA_PATH (loaders/dataPaths.h):
-//
-//   export VISUTWIN_DATA_PATH=~/sources/visualization/inviwo/data
-//
-// With none found a made-up storm stands in: a spiral cloud band, rain under it, an updraft ring
-// around the eye.
+// Hurricane Isabel cloud, precipitation and upward wind (IEEE Vis 2004 contest data, Inviwo's
+// Isabel-*.pvm) marched in one raycaster, each through its own transfer function.
+// Files are looked for under VISUTWIN_DATA_PATH/volumes; if none are found a made-up storm stands in.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -68,7 +55,6 @@ namespace
                     const float z = float(k) / float(dims[2] - 1);      // 0 at the sea, 1 at the top
                     const float r = std::sqrt(x * x + y * y);
                     const float angle = std::atan2(y, x);
-                    // Two arms winding out of the eye.
                     const float arms = 0.5f + 0.5f * std::cos(2.0f * angle - 9.0f * r);
                     const float reach = std::exp(-2.5f * r * r) * (1.0f - std::exp(-60.0f * r * r));
                     float value = 0.0f;
@@ -88,7 +74,6 @@ namespace
         return volume;
     }
 
-    /// The three fields: the files when all are found and read, else the made-up storm.
     std::array<std::shared_ptr<vis::Volume3D>, kFields> loadFields()
     {
         std::array<std::shared_ptr<vis::Volume3D>, kFields> fields;
@@ -124,8 +109,6 @@ namespace
         return fields;
     }
 
-    /// A field's transfer function over its window: clear where there is little of it, then its
-    /// own colour, denser toward the top.
     std::vector<vis::TFStop> stopsOf(const int field)
     {
         switch (field) {
@@ -153,8 +136,6 @@ int main()
     }
     app->setLook({.ambient = Color(0.3f, 0.3f, 0.35f, 1.0f), .exposure = 1.0f, .skyboxMip = 3, .skyboxIntensity = 0.08f});
 
-    // ── The fields, in one volumeRender ─────────────────────────────────
-
     const auto fields = loadFields();
     const vis::Volume3D& first = *fields[0];
     const vis::Vec3f& lo = first.domain.min;
@@ -168,9 +149,8 @@ int main()
         spdlog::error("No volumeRender script");
         return 1;
     }
-    // The first field is the volume itself; the others are channels over its box.
-    // Opacity across the box's longest side at a transfer function's alpha 1. High: the box is
-    // far wider than the storm is tall, and most of it holds nothing.
+    // The first field is the volume; the others are channels. Opacity across the box's longest
+    // side at TF alpha 1 is high because most of the wide, flat box is empty.
     float thickness = 120.0f;
     bool shown[kFields] = {true, true, true};
     bool windSurface = false;       // the upward wind drawn as an isosurface of its own
@@ -183,8 +163,7 @@ int main()
         render->setChannelTransferStops(f, stopsOf(f));
     }
     const auto applyLooks = [&] {
-        // The opacity is per unit of distance, so it is set for the box's size. A field not
-        // shown: the volume itself has no density, a channel is not enabled.
+        // Opacity is per unit distance, so scale it to the box.
         render->setDensity(shown[0] ? thickness / across : 0.0f);
         for (int f = 1; f < kFields; ++f) {
             auto look = render->channelLook(f);
@@ -206,8 +185,6 @@ int main()
     // The data's third axis is height; the engine's up is y.
     stormEntity->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
 
-    // ── The legend and the axes ─────────────────────────────────────────
-
     int explained = 0;      // the field the legend explains
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
@@ -226,15 +203,11 @@ int main()
         axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
     }
 
-    // ── Camera ──────────────────────────────────────────────────────────
-
-    // The box as the entity turns it: (x, y, z) to (x, z, -y).
+    // Box centre as the entity rotates it: (x, y, z) -> (x, z, -y).
     const Vector3 centre((lo[0] + hi[0]) * 0.5f, (lo[2] + hi[2]) * 0.5f, -(lo[1] + hi[1]) * 0.5f);
     const BoundingBox box(centre, Vector3(size.getX() * 0.5f, size.getZ() * 0.5f, size.getY() * 0.5f));
     auto& camera = app->addOrbitCamera(box, centre + Vector3(across * 0.5f, across * 0.9f, across * 1.1f), across * 1.2f, 2.2f);
     camera.focusDistance = across * 1.6f;
-
-    // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("Storm: 1 2 3 cloud / precipitation / upward wind, G legend's field, L lighting, I wind as a surface, - = density, B axes");

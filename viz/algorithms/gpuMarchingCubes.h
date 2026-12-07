@@ -1,27 +1,13 @@
+// GPU marching cubes: uploads a Volume3D to a 3D texture (cached by version), runs the Metal
+// compute pass and wraps the output in engine objects, like isosurfaceMeshBridge.
 //
-// GPU Marching Cubes — high-level wrapper for viz layer.
-//
-// Provides a drop-in replacement for the CPU MarchingCubes::extract() pipeline.
-// Uploads a Volume3D to a 3D R32Float texture, runs the GPU two-pass atomic
-// MC pipeline, and wraps the output into engine objects (VertexBuffer, Mesh,
-// MeshInstance, StandardMaterial) identical to isosurfaceMeshBridge.
-//
-// Usage:
 //   GpuMarchingCubes gpuMC(device);
 //   auto result = gpuMC.extract(volume, params, matParams);
-//   // result.mesh / result.material / result.vertexBuffer ready for rendering
-//
-//   // Batch extraction (multiple isovalues, shared volume texture):
-//   auto results = gpuMC.extractBatch(volume, paramsList, matParamsList);
-//
-// The Volume3D→Texture upload is cached by version number, so repeated
-// extractions at different isovalues reuse the same GPU texture.
-//
+//   auto results = gpuMC.extractBatch(volume, paramsList, matParamsList);   // shared texture
 
 #pragma once
 
-// The pass behind this is one of the engine's Metal compute passes. Over an engine without the
-// Metal backend, extract on the CPU instead (marchingCubes.h, flyingEdges3d.h).
+// Metal only; without it, extract on the CPU (marchingCubes.h, flyingEdges3d.h).
 #if !defined(VISUTWIN_HAS_METAL)
 #error "viz/algorithms/gpuMarchingCubes.h needs a visutwin-engine built with the Metal backend"
 #endif
@@ -34,10 +20,10 @@
 #include <memory>
 #include <vector>
 
-#include "marchingCubes.h"   // MarchingCubesParams, IsosurfaceMesh types
+#include "marchingCubes.h"
 #include "../volume.h"
-#include "../bridge/isosurfaceMeshBridge.h"  // IsosurfaceBridgeResult, IsosurfaceMaterialParams
-#include "../bridge/volumeTexture3d.h"       // VolumeTexture3D (3D R32F upload)
+#include "../bridge/isosurfaceMeshBridge.h"
+#include "../bridge/volumeTexture3d.h"
 
 #include "platform/graphics/metal/metalMarchingCubesPass.h"
 #include "platform/graphics/metal/metalGraphicsDevice.h"
@@ -55,22 +41,13 @@
 
 namespace vis
 {
-    /**
-     * GPU-accelerated Marching Cubes isosurface extraction.
-     *
-     * Manages a MetalMarchingCubesPass and a cached 3D volume texture.
-     * Phase 2: zero-copy output (GPU buffer adopted directly into VertexBuffer),
-     * multi-isovalue batch extraction.
-     *
-     * Thread-unsafe — call from main rendering thread only.
-     */
+    /// GPU marching-cubes extraction with a cached volume texture. Main rendering thread only.
     class GpuMarchingCubes
     {
     public:
         explicit GpuMarchingCubes(visutwin::canvas::GraphicsDevice* device)
             : device_(device)
         {
-            // Create the Metal compute pass
             metalDevice_ = dynamic_cast<visutwin::canvas::MetalGraphicsDevice*>(device);
             if (metalDevice_) {
                 mcPass_ = std::make_unique<visutwin::canvas::MetalMarchingCubesPass>(metalDevice_);
@@ -79,8 +56,7 @@ namespace vis
             }
         }
 
-        /// Extract isosurface and return engine-ready mesh + material.
-        /// Returns empty result if GPU extraction fails.
+        /// Extracts an isosurface as engine mesh + material; empty result on GPU failure.
         IsosurfaceBridgeResult extract(
             const Volume3D& volume,
             const MarchingCubesParams& params,
@@ -94,19 +70,15 @@ namespace vis
 
             auto t0 = std::chrono::high_resolution_clock::now();
 
-            // ── Upload volume to 3D texture (cached by version) ────────
             ensureVolumeTexture(volume);
             if (!volumeTexture_ || !volumeTexture_->texture) return result;
 
             auto t1 = std::chrono::high_resolution_clock::now();
 
-            // ── Build compute parameters ───────────────────────────────
             auto mcParams = buildComputeParams(volume, params);
 
-            // ── Run GPU extraction ─────────────────────────────────────
             auto mcResult = mcPass_->extract(volumeTexture_->texture.get(), mcParams);
-            // The pass hands over its buffer at +1; the engine's vertex buffer retains its own
-            // reference, so ours is dropped on every path out of here.
+            // The pass hands over its buffer at +1; the vertex buffer retains its own, so ours is dropped on every path.
             const ReleaseBuffers owned{{mcResult.vertexBuffer}};
 
             auto t2 = std::chrono::high_resolution_clock::now();
@@ -117,7 +89,6 @@ namespace vis
                 return result;
             }
 
-            // ── Wrap GPU output into engine objects (zero-copy) ────────
             result = wrapGpuOutput(mcResult, volume, matParams);
 
             auto t3 = std::chrono::high_resolution_clock::now();
@@ -136,8 +107,7 @@ namespace vis
             return result;
         }
 
-        /// Extract multiple isosurfaces in a single batch call.
-        /// Shares the volume texture upload and amortizes command buffer overhead.
+        /// Extracts several isosurfaces sharing one volume upload and command buffer.
         std::vector<IsosurfaceBridgeResult> extractBatch(
             const Volume3D& volume,
             const std::vector<MarchingCubesParams>& paramsList,
@@ -151,16 +121,13 @@ namespace vis
 
             auto t0 = std::chrono::high_resolution_clock::now();
 
-            // ── Upload volume to 3D texture (cached by version) ────────
             ensureVolumeTexture(volume);
             if (!volumeTexture_ || !volumeTexture_->texture) return results;
 
             auto t1 = std::chrono::high_resolution_clock::now();
 
-            // ── Build base params (shared dims, domain, texelSize) ─────
             MCComputeParams baseParams = buildComputeParams(volume, paramsList[0]);
 
-            // ── Collect per-layer isovalues and flipNormals ────────────
             std::vector<float> isovalues(paramsList.size());
             std::vector<bool> flipNormals(paramsList.size());
             for (size_t i = 0; i < paramsList.size(); ++i) {
@@ -168,7 +135,6 @@ namespace vis
                 flipNormals[i] = paramsList[i].flipNormals;
             }
 
-            // ── Run batch GPU extraction ───────────────────────────────
             auto batchResult = mcPass_->extractBatch(
                 volumeTexture_->texture.get(), baseParams, isovalues, flipNormals);
             ReleaseBuffers owned;
@@ -183,7 +149,6 @@ namespace vis
                 return results;
             }
 
-            // ── Wrap each layer's GPU output (zero-copy) ──────────────
             uint32_t totalVerts = 0;
             for (size_t i = 0; i < batchResult.layers.size(); ++i) {
                 const auto& layer = batchResult.layers[i];
@@ -216,7 +181,6 @@ namespace vis
             return results;
         }
 
-        /// Check if GPU MC is available (Metal device + pass created).
         [[nodiscard]] bool isAvailable() const { return mcPass_ != nullptr; }
 
     private:
@@ -234,8 +198,7 @@ namespace vis
 
         void ensureVolumeTexture(const Volume3D& volume)
         {
-            // Versions are process-unique (Volume3D::touch), so an equal one is this volume's
-            // contents; 0 is a volume nobody stamped, which is uploaded every time.
+            // Versions are process-unique (Volume3D::touch); 0 means unstamped and is re-uploaded every time.
             if (volumeTexture_ && volume.version != 0 && cachedVersion_ == volume.version) return;
 
             volumeTexture_ = VolumeTexture3D::createFrom(volume, device_);
@@ -288,15 +251,13 @@ namespace vis
             if (!mcResult.vertexBuffer || mcResult.vertexCount == 0) return result;
 
             const int vertexCount = static_cast<int>(mcResult.vertexCount);
-            constexpr int bytesPerVertex = 56; // 14 floats * 4 bytes
+            constexpr int bytesPerVertex = 56; // 14 floats
 
-            // ── Zero-copy: adopt the GPU's MTL::Buffer directly ───────
-            // Phase 2: eliminates two memcpy operations that dominated Phase 1 timing.
+            // Zero-copy: adopt the GPU's MTL::Buffer directly.
             auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
             auto vertexBuffer = metalDevice_->createVertexBufferFromMTLBuffer(
                 vertexFormat, vertexCount, mcResult.vertexBuffer);
 
-            // ── Create mesh (unindexed — no IndexBuffer) ────────────
             auto mesh = std::make_shared<Mesh>();
             mesh->setVertexBuffer(vertexBuffer);
 
@@ -304,12 +265,11 @@ namespace vis
             primitive.type = PRIMITIVE_TRIANGLES;
             primitive.base = 0;
             primitive.baseVertex = 0;
-            primitive.count = vertexCount;  // unindexed: count = vertexCount
+            primitive.count = vertexCount;
             primitive.indexed = false;
             mesh->setPrimitive(primitive, 0);
 
-            // Use volume domain as AABB — the isosurface is guaranteed to be
-            // within the domain. Avoids an O(n) scan over millions of vertices.
+            // The domain bounds the isosurface; avoids an O(n) scan for the AABB.
             const Vector3 minBounds(
                 volume.domain.min[0], volume.domain.min[1], volume.domain.min[2]);
             const Vector3 maxBounds(
@@ -321,7 +281,6 @@ namespace vis
             bounds.setHalfExtents(halfExtents);
             mesh->setAabb(bounds);
 
-            // ── Create material ─────────────────────────────────────
             auto material = std::make_shared<StandardMaterial>();
             material->setName("gpuIsosurfaceMaterial");
             material->setDiffuse(matParams.baseColor);
@@ -335,11 +294,9 @@ namespace vis
                 material->setAlphaMode(AlphaMode::BLEND);
             }
 
-            // ── Assemble result ─────────────────────────────────────
             result.mesh = std::move(mesh);
             result.material = std::move(material);
             result.vertexBuffer = std::move(vertexBuffer);
-            // No index buffer (unindexed draw)
 
             return result;
         }
@@ -350,5 +307,4 @@ namespace vis
         std::shared_ptr<VolumeTexture3D> volumeTexture_;
         uint64_t cachedVersion_ = 0;
     };
-
 }  // namespace vis

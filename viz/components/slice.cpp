@@ -43,7 +43,7 @@ namespace vis
     void Slice::setNormal(const Vector3& value)
     {
         const Vec3f n{value.getX(), value.getY(), value.getZ()};
-        // No direction (zero, or not numbers) is left as it was.
+        // A zero or non-finite direction is ignored.
         if (const float length = vecmath::length(n); std::isfinite(length) && length > 1.0e-12f) {
             _normal = n;
         }
@@ -128,8 +128,7 @@ namespace vis
         _triangleCount = _contourLineCount = 0;
         _valueMin = _valueMax = 0.0f;
         if (image.valid()) {
-            // The sampled rectangle covers the plane's reach through the box, and more where the
-            // plane is oblique: cut to the box, each face a clean edge.
+            // The sampled rectangle overshoots oblique planes; cut to the box so each face is a clean edge.
             IsosurfaceMesh sheet;
             sheet.vertices.resize(image.positions.size());
             for (size_t i = 0; i < image.positions.size(); ++i) {
@@ -177,7 +176,6 @@ namespace vis
                 for (int i = 0; i < _contours; ++i) {
                     levels.isovalues.push_back(lo + (hi - lo) * static_cast<float>(i + 1) / static_cast<float>(_contours + 1));
                 }
-                // The lines as tubes, each cut into the runs that lie in the box.
                 LineSet3D lines;
                 for (const ContourLine3D& contour : ContourExtractor3D::extractContours(image, levels).lines) {
                     Polyline3D run;

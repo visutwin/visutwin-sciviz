@@ -1,6 +1,5 @@
 //
-// 3D vector field on a structured grid with trilinear sampling.
-// Inspired by Inviwo VolumeRAM + SpatialSampler architecture.
+// 3D vector field on a structured grid with trilinear sampling, plus an analytic (procedural) field.
 //
 
 #pragma once
@@ -19,45 +18,30 @@
 
 namespace vis
 {
-    /// Structured 3D vector field storing Vec3f velocity values on a regular grid.
-    /// Grid indices map to world coordinates via the domain bounding box.
-    ///
-    /// Coordinate spaces (simplified Inviwo model):
-    ///   Index space:  integer voxel indices [0, dimX) x [0, dimY) x [0, dimZ)
-    ///   Data space:   normalized [0, 1]^3
-    ///   World space:  domain.min .. domain.max
-    ///
-    /// Storage is row-major: x varies fastest, then y, then z.
-    ///   index(x, y, z) = z * (dimY * dimX) + y * dimX + x
+    /// Vec3f samples on a regular grid over `domain`, x fastest then y then z; sampled trilinearly
+    /// in world space.
     struct VectorField3D : public IVectorField3D
     {
         Vec3i dims{0, 0, 0};
         Domain3D domain{};
         std::vector<Vec3f> values{};
-        /// What the vectors measure ("velocity") and the unit they are in ("m/s"); either may be
-        /// empty. Carried, never interpreted (see Volume3D::quantity).
+        /// E.g. "velocity", "m/s"; either may be empty. Carried, never interpreted.
         std::string quantity;
         std::string unit;
-        /// What the box's three axes are called and the unit of distance along each; any may be
-        /// empty (see Volume3D::axisNames).
+        /// Axis names and distance units; any may be empty (see Volume3D::axisNames).
         std::array<std::string, 3> axisNames;
         std::array<std::string, 3> axisUnits;
-        /// Identifies the contents for caches (traced lines, a GPU texture). touch() stamps a value
-        /// no field in the process has had, so a cache keyed on it never mistakes one field for
-        /// another; 0 means "never stamped". Call touch() after changing dims, domain or values.
+        /// Cache key for derived data: touch() stamps a process-unique value (0 = never stamped).
+        /// Call touch() after changing dims, domain or values.
         uint64_t version = 0;
 
-        /// A version no vector field in the process has had yet.
         [[nodiscard]] static uint64_t nextVersion()
         {
             static std::atomic<uint64_t> counter{0};
             return counter.fetch_add(1, std::memory_order_relaxed) + 1;
         }
 
-        /// Marks the contents as changed.
         void touch() { version = nextVersion(); }
-
-        // ── validation ──────────────────────────────────────────────────
 
         [[nodiscard]] bool valid() const
         {
@@ -69,8 +53,6 @@ namespace vis
 
         [[nodiscard]] size_t size() const { return values.size(); }
 
-        // ── resize / clear ──────────────────────────────────────────────
-
         void resize(const Vec3i newDims)
         {
             dims = newDims;
@@ -80,8 +62,6 @@ namespace vis
             values.assign(w * h * d, Vec3f{0.0f, 0.0f, 0.0f});
             touch();
         }
-
-        // ── bounds / indexing ───────────────────────────────────────────
 
         [[nodiscard]] bool inBounds(const int x, const int y, const int z) const
         {
@@ -106,8 +86,6 @@ namespace vis
             return values[index(x, y, z)];
         }
 
-        // ── nearest-neighbor sampling ───────────────────────────────────
-
         [[nodiscard]] Vec3f sampleNearest(const Vec3f& worldPos) const
         {
             if (!valid()) {
@@ -127,10 +105,7 @@ namespace vis
             return at(x, y, z);
         }
 
-        // ── trilinear interpolation sampling ────────────────────────────
-        // Mirrors Inviwo's interpolation.h trilinear pattern:
-        //   bilinear on z=0 slab, bilinear on z=1 slab, linear along z.
-
+        // Bilinear on each z slab, then linear along z (as Inviwo's interpolation.h).
         [[nodiscard]] Vec3f sampleTrilinear(const Vec3f& worldPos) const
         {
             if (!valid()) {
@@ -156,7 +131,6 @@ namespace vis
             const float ty = fy - static_cast<float>(y0);
             const float tz = fz - static_cast<float>(z0);
 
-            // 8 corner samples
             const Vec3f& v000 = at(x0, y0, z0);
             const Vec3f& v100 = at(x1, y0, z0);
             const Vec3f& v010 = at(x0, y1, z0);
@@ -166,22 +140,16 @@ namespace vis
             const Vec3f& v011 = at(x0, y1, z1);
             const Vec3f& v111 = at(x1, y1, z1);
 
-            // bilinear on z=0 slab
             const Vec3f a0 = lerpVec(v000, v100, tx);
             const Vec3f b0 = lerpVec(v010, v110, tx);
             const Vec3f c0 = lerpVec(a0, b0, ty);
 
-            // bilinear on z=1 slab
             const Vec3f a1 = lerpVec(v001, v101, tx);
             const Vec3f b1 = lerpVec(v011, v111, tx);
             const Vec3f c1 = lerpVec(a1, b1, ty);
 
-            // linear along z
             return lerpVec(c0, c1, tz);
         }
-
-        // ── scalar field sampling ───────────────────────────────────────
-        // Computes the velocity magnitude at a world position (trilinear).
 
         [[nodiscard]] float sampleMagnitude(const Vec3f& worldPos) const
         {
@@ -189,10 +157,7 @@ namespace vis
             return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         }
 
-        // ── derived field: vorticity (curl) ─────────────────────────────
-        // Central-difference approximation of curl(V), inspired by Inviwo's
-        // Lorenz system curl output.
-
+        // Central-difference curl.
         [[nodiscard]] Vec3f sampleCurl(const Vec3f& worldPos) const
         {
             if (!valid()) {
@@ -222,8 +187,6 @@ namespace vis
             };
         }
 
-        // ── derived field: divergence ───────────────────────────────────
-
         [[nodiscard]] float sampleDivergence(const Vec3f& worldPos) const
         {
             if (!valid()) {
@@ -246,7 +209,7 @@ namespace vis
                    (vzp[2] - vzm[2]) / (2.0f * hz);
         }
 
-        // ── IVectorField3D ──────────────────────────────────────────────
+        // IVectorField3D
         [[nodiscard]] bool isValid() const override { return valid(); }
         [[nodiscard]] const Domain3D& bounds() const override { return domain; }
         [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override
@@ -283,13 +246,8 @@ namespace vis
         }
     };
 
-    /// Analytic 3D vector field that evaluates a function at any world position
-    /// without storing a discrete grid. Useful for procedural fields (tornado,
-    /// Lorenz, ABC flow) where on-demand evaluation avoids large memory
-    /// allocations. Implements the same sampling interface as VectorField3D.
-    ///
-    /// Inspired by Inviwo's analytic field generators that compute velocities
-    /// directly on the GPU/CPU without intermediate volume storage.
+    /// Vector field evaluated from a function at any world position, with no stored grid
+    /// (procedural fields: tornado, Lorenz, ABC flow).
     struct AnalyticVectorField3D : public IVectorField3D
     {
         using SampleFn = Vec3f(*)(const Vec3f& pos, float time, const void* userData);
@@ -315,7 +273,6 @@ namespace vis
             return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         }
 
-        /// Discretize the analytic field onto a structured grid.
         [[nodiscard]] VectorField3D discretize(const Vec3i& dims) const
         {
             VectorField3D field;
@@ -343,7 +300,7 @@ namespace vis
             return field;
         }
 
-        // ── IVectorField3D ──────────────────────────────────────────────
+        // IVectorField3D
         [[nodiscard]] bool isValid() const override { return valid(); }
         [[nodiscard]] const Domain3D& bounds() const override { return domain; }
         [[nodiscard]] Vec3f sampleAt(const Vec3f& worldPos) const override

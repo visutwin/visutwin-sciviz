@@ -1,14 +1,6 @@
 //
-// Procedural 3D volume generators for visualization demos.
-//
-// Provides analytic scalar-field functions that fill a Volume3D,
-// inspired by common scientific visualization test datasets:
-//   - Gaussian thermal plume (rising hot gas column with turbulence)
-//   - Multi-blob metaball field
-//   - Tangle (implicit algebraic surface)
-//   - Nucleon (electron density proxy)
-//
-// All generators produce a Volume3D with values typically in [0,1].
+// Procedural scalar volumes for demos (plume, metaballs, tangle, nucleon, cloud layer),
+// with values typically in [0, 1].
 //
 
 #pragma once
@@ -23,8 +15,6 @@
 
 namespace vis::volumeGenerators3d
 {
-    // ── Parameters ───────────────────────────────────────────────────────
-
     struct GaussianPlumeParams
     {
         float coreRadius    = 0.15f;   // radius of the central hot column
@@ -64,9 +54,7 @@ namespace vis::volumeGenerators3d
 
     // ── Generators ───────────────────────────────────────────────────────
 
-    /// Gaussian thermal plume: a rising column of hot gas with turbulent edges.
-    /// Domain should be roughly [-1,1]^3 (or similar aspect).
-    /// Values in [0, baseIntensity].
+    /// Rising hot-gas column with turbulent edges; domain ~[-1,1]^3, values in [0, baseIntensity].
     inline std::shared_ptr<Volume3D> makeGaussianPlume(
         const Vec3i& dims,
         const Domain3D& domain,
@@ -95,10 +83,8 @@ namespace vis::volumeGenerators3d
                 for (int ix = 0; ix < dims[0]; ++ix) {
                     const float wx = domain.min[0] + static_cast<float>(ix) / static_cast<float>(dims[0] - 1) * domain.extentX();
 
-                    // Normalized height [0,1]
                     const float h = (wy - yMin) / yRange;
 
-                    // Plume core center with time-dependent sway
                     const float sway = params.turbAmplitude *
                         std::sin(params.turbulence * h + time * 2.0f) *
                         std::cos(params.turbulence * 0.7f * h + time * 1.3f);
@@ -106,17 +92,13 @@ namespace vis::volumeGenerators3d
                     const float dx = wx - (cx + sway);
                     const float dz = wz - (cz + sway * 0.6f);
 
-                    // Radius narrows toward top (inverted funnel)
                     const float r = params.coreRadius * (1.0f + params.riseRate * (1.0f - h));
                     const float dist2 = (dx * dx + dz * dz) / (r * r);
 
-                    // Gaussian radial profile
                     float val = std::exp(-dist2 * 2.0f);
 
-                    // Vertical decay: strongest at bottom, fading at top
                     val *= params.baseIntensity * std::exp(-params.verticalDecay * h);
 
-                    // Add turbulent wisps
                     const float wisp = 0.15f * std::exp(-dist2 * 0.5f) *
                         std::sin(params.turbulence * 2.0f * wx + time) *
                         std::cos(params.turbulence * 1.5f * wz + time * 0.7f) *
@@ -131,9 +113,7 @@ namespace vis::volumeGenerators3d
         return vol;
     }
 
-    /// Metaball field: sum of inverse-distance Gaussian blobs.
-    /// Good for testing isosurface extraction (organic-looking shapes).
-    /// Values in [0, ~sum of strengths].
+    /// Sum of Gaussian blobs; values in [0, ~sum of strengths].
     inline std::shared_ptr<Volume3D> makeMetaballs(
         const Vec3i& dims,
         const Domain3D& domain,
@@ -172,9 +152,8 @@ namespace vis::volumeGenerators3d
         return vol;
     }
 
-    /// Tangle field: implicit algebraic surface (x^4 - 5x^2 + y^4 - 5y^2 + z^4 - 5z^2 + c).
-    /// Classic test for marching cubes. Values centered around 0; isovalue 0 gives the surface.
-    /// Domain should be roughly [-2.5, 2.5]^3.
+    /// Tangle surface x^4 - 5x^2 + y^4 - 5y^2 + z^4 - 5z^2 + c, normalized to [0, 1];
+    /// domain ~[-2.5, 2.5]^3.
     inline std::shared_ptr<Volume3D> makeTangle(
         const Vec3i& dims,
         const Domain3D& domain,
@@ -207,7 +186,6 @@ namespace vis::volumeGenerators3d
                     const float y2 = y * y;
                     const float z2 = z * z;
 
-                    // Tangle implicit function: x^4 - 5x^2 + y^4 - 5y^2 + z^4 - 5z^2 + 11.8
                     const float val = x2 * x2 - 5.0f * x2 +
                                       y2 * y2 - 5.0f * y2 +
                                       z2 * z2 - 5.0f * z2 + 11.8f;
@@ -219,7 +197,6 @@ namespace vis::volumeGenerators3d
             }
         }
 
-        // Normalize to [0, 1] for consistent transfer function mapping
         if (maxVal > minVal) {
             const float invRange = 1.0f / (maxVal - minVal);
             for (auto& v : vol->data) {
@@ -230,9 +207,7 @@ namespace vis::volumeGenerators3d
         return vol;
     }
 
-    /// Nucleon field: concentric electron-shell-like structure with a dense core.
-    /// Inspired by quantum chemistry visualizations (electron density).
-    /// Domain should be roughly [-1,1]^3.
+    /// Dense core with concentric Gaussian shells (electron-density proxy); domain ~[-1,1]^3.
     inline std::shared_ptr<Volume3D> makeNucleon(
         const Vec3i& dims,
         const Domain3D& domain,
@@ -263,10 +238,8 @@ namespace vis::volumeGenerators3d
                     const float dz = wz - cz;
                     const float r = std::sqrt(dx * dx + dy * dy + dz * dz);
 
-                    // Central nucleus
                     float val = params.coreStrength * std::exp(-(r * r) / (params.coreRadius * params.coreRadius));
 
-                    // Concentric shells (Gaussian rings)
                     for (int s = 1; s <= params.shellCount; ++s) {
                         const float shellR = static_cast<float>(s) * params.shellSpacing;
                         const float dr = r - shellR;
@@ -281,10 +254,8 @@ namespace vis::volumeGenerators3d
         return vol;
     }
 
-    /// Procedural cloud layer: a flat horizontal sheet with time-varying
-    /// turbulent density blobs.  Y is the altitude (thin) axis.
-    /// Produces values in [0, 1], suitable for multi-layer isosurface extraction.
-    /// Domain should have Y much smaller than X/Z (e.g. 20×3×20).
+    /// Thin horizontal cloud sheet with spiral arms that rotate over time; Y is altitude, so the
+    /// domain should be flat in Y (e.g. 20x3x20). Values in [0, 1].
     inline std::shared_ptr<Volume3D> makeCloudLayer(
         const Vec3i& dims,
         const Domain3D& domain,
@@ -316,29 +287,23 @@ namespace vis::volumeGenerators3d
                     const float dy = wy - cy;
                     const float dz = wz - cz;
 
-                    // Vertical Gaussian envelope — density concentrated at mid-altitude
                     const float hNorm = dy / std::max(yHalf, 1.0e-6f);
                     const float vEnv = std::exp(-hNorm * hNorm * 2.0f);
 
-                    // Radial falloff — cloud has finite horizontal extent
                     const float rXZ = std::sqrt(dx * dx + dz * dz) / xzRadius;
                     const float rEnv = std::max(0.0f, 1.0f - rXZ * rXZ);
 
-                    // Spiral arm structure — the dominant visual feature.
-                    // Two wide arms that wind outward, rotating slowly with time.
                     const float angle = std::atan2(dz, dx);
                     const float r = std::sqrt(dx * dx + dz * dz);
                     const float rNorm = r / std::max(xzRadius, 1.0e-6f);
 
-                    // Logarithmic spiral: angle - k*ln(r) gives even winding
+                    // Two spiral arms winding outward, rotating slowly with time.
                     const float spiralPhase = 2.0f * angle
-                        - 6.0f * rNorm           // tighter winding
-                        + time * 0.5f;            // slow rotation
-                    // Raw sine → sharpen with power function for crisp arms
+                        - 6.0f * rNorm
+                        + time * 0.5f;
                     const float spiralRaw = 0.5f + 0.5f * std::sin(spiralPhase);
-                    const float spiralMask = spiralRaw * spiralRaw;  // sharpen: [0,1]→[0,1]
+                    const float spiralMask = spiralRaw * spiralRaw;
 
-                    // Small-scale turbulent texture within the arms
                     const float freq = 1.2f;
                     const float n1 = std::sin(freq * wx + time * 0.8f) *
                                      std::cos(freq * 0.7f * wz + time * 0.6f);
@@ -346,9 +311,7 @@ namespace vis::volumeGenerators3d
                                      std::cos(freq * 0.9f * wx + time * 0.4f);
                     const float turb = 0.5f + 0.3f * (n1 + n2);  // [~0.2, ~0.8]
 
-                    // Spiral arms modulate the density multiplicatively,
-                    // with turbulence providing texture inside the arms.
-                    // A small base (0.08) keeps faint inter-arm haze.
+                    // Small base (0.08) keeps a faint inter-arm haze.
                     const float density = (0.08f + 0.92f * spiralMask) * turb;
 
                     float val = vEnv * rEnv * density;
@@ -361,9 +324,6 @@ namespace vis::volumeGenerators3d
         return vol;
     }
 
-    // ── Utility ──────────────────────────────────────────────────────────
-
-    /// Compute min/max value range of a volume.
     inline std::pair<float, float> valueRange(const Volume3D& vol)
     {
         if (vol.data.empty()) return {0.0f, 0.0f};

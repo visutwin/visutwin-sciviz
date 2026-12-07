@@ -29,12 +29,7 @@ namespace vis
         const float sy = volume.domain.extentY() / static_cast<float>(ny - 1);
         const float sz = volume.domain.extentZ() / static_cast<float>(nz - 1);
 
-        // ── Pass 1 — Point classification ───────────────────────────
-        //
-        // One byte per point. Using uint8_t keeps indexing trivial
-        // and the loop vectorisable; std::vector<bool> would cost
-        // us bitmask shifts on every access.
-
+        // Pass 1: inside/outside flag per point (uint8_t, not vector<bool>, to stay vectorisable).
         std::vector<uint8_t> pointAbove(pointCount, 0);
         for (int z = 0; z < nz; ++z) {
             const size_t zBase = static_cast<size_t>(z) * sliceSize;
@@ -47,23 +42,9 @@ namespace vis
             }
         }
 
-        // ── Pass 2 — Fused vertex + triangle emit, slab-by-slab ──────
-        //
-        // Five slab-sized uint32_t buffers (~1.3 MB for a 256²
-        // slab) hold vertex indices for two successive z-slices
-        // plus the z-edges between them — everything a voxel slab
-        // needs to look up its 12 edges. The buffers swap on each
-        // z step, so the working set never grows with nz.
-        //
-        // We skip a separate count pass by growing reserve'd
-        // output vectors directly: each vertex's global index is
-        // `result.vertices.size()` at the moment of push_back,
-        // and that index lands in the slab buffer for later
-        // triangle lookup. The reserve estimate is an upper bound
-        // that's an order of magnitude above typical usage so
-        // reallocs are rare; if we do realloc, correctness is
-        // unaffected.
-
+        // Pass 2: fused vertex + triangle emit, slab by slab. Five slab-sized index buffers
+        // (two slices of x/y edges plus the z-edges between) swap each z step, so memory is
+        // independent of nz. A vertex's global index is result.vertices.size() at push_back.
         constexpr uint32_t kInvalid = std::numeric_limits<uint32_t>::max();
         std::vector<uint32_t> xvA(sliceSize, kInvalid);
         std::vector<uint32_t> xvB(sliceSize, kInvalid);
@@ -71,10 +52,7 @@ namespace vis
         std::vector<uint32_t> yvB(sliceSize, kInvalid);
         std::vector<uint32_t> zvSlab(sliceSize, kInvalid);
 
-        // Heuristic reserve: real isosurfaces typically produce
-        // ~5 % vertices per voxel. Reserve 10 % as an upper bound
-        // that covers common cases without wasting memory. Any
-        // shortfall just triggers a single doubling realloc.
+        // Reserve is a heuristic; a shortfall costs one realloc, never correctness.
         const size_t reserveVerts = std::max<size_t>(1024, pointCount / 10);
         const size_t reserveTris  = std::max<size_t>(1024, pointCount / 10);
         result.vertices.reserve(reserveVerts);
@@ -97,25 +75,17 @@ namespace vis
             const uint8_t* curSlice  = &pointAbove[static_cast<size_t>(z)     * sliceSize];
             const uint8_t* nextSlice = &pointAbove[static_cast<size_t>(z + 1) * sliceSize];
 
-            // Slab buffers do not need resetting between iterations:
-            // triangle emission only reads edges listed in kTriTable
-            // for the current voxel's cube index, and kEdgeTable
-            // guarantees exactly those edges were written by
-            // generateXyVertices / generateZVertices in this iteration.
-            // Stale slots from two steps ago are never referenced.
+            // No reset needed: kEdgeTable guarantees every edge the triangles read for this
+            // voxel was written this iteration; stale slots are never referenced.
 
-            // Generate xy vertices for the next slice.
             generateXyVertices(volume, z + 1, nx, ny, sx, sy, sz, iso,
                                nextSlice, xvNext, yvNext,
                                result, params);
 
-            // Generate z vertices spanning the current slab.
             generateZVertices(volume, z, nx, ny, sx, sy, sz, iso,
                               curSlice, nextSlice, zvSlab,
                               result, params);
 
-            // Emit triangles for voxel slab z.
-            // The missing-sample mask's two slices, when the volume has one.
             const uint8_t* missingCur = volume.hasMissing() ? &volume.missing[static_cast<size_t>(z) * sliceSize] : nullptr;
             const uint8_t* missingNext = volume.hasMissing() ? &volume.missing[static_cast<size_t>(z + 1) * sliceSize] : nullptr;
             emitSlabTriangles(curSlice, nextSlice, nx, ny,
@@ -231,15 +201,7 @@ namespace vis
         const uint8_t* missingCur,
         const uint8_t* missingNext)
     {
-        // Voxel-edge lookup tables for this slab.
-        // For each of the 12 cube-edge slots, map the voxel origin
-        // (x, y) to a (buffer, sliceOffset) pair and the edge's
-        // axis-aligned index slot inside that buffer. The z-axis
-        // is handled outside this mini table because z-edges all
-        // live in zvSlab.
-        //
-        // Rather than branching inside the inner loop we pre-
-        // compute the 12 owner-slot lookups as lambdas.
+            // Map each voxel's 12 cube edges to slab buffers (z-edges all live in zvSlab).
 
         auto idxAt = [nx](int x, int y) -> size_t {
             return static_cast<size_t>(y) * static_cast<size_t>(nx) + static_cast<size_t>(x);
@@ -271,11 +233,6 @@ namespace vis
                     continue;
                 }
 
-                // Resolve the 12 voxel edges to already-computed
-                // global vertex indices via the owner map. Only
-                // edges actually referenced by the triangle list
-                // are paid for — edges with no crossing leave a
-                // slot unread.
                 const uint32_t e[12] = {
                     xvCur [idxAt(x,     y    )],  // edge 0:  x-edge at (x,   y,   z  )
                     yvCur [idxAt(x + 1, y    )],  // edge 1:  y-edge at (x+1, y,   z  )

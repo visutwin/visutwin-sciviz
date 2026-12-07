@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// The triangle-mesh filters (viz/algorithms/meshFilters.h) on surfaces whose measures are known:
-// spheres and a spherical shell extracted from volumes, so that what a filter leaves can be
-// checked against geometry (an area, an enclosed volume, a radius) and against topology (a
-// closed surface stays closed and wound one way).
+// Triangle-mesh filters (meshFilters.h) on spheres and shells extracted from volumes, checked
+// against known area, volume and radius, and against topology (stays closed and consistently wound).
 
 #include <cmath>
 #include <iostream>
@@ -96,7 +94,6 @@ int main()
 
     std::cout << "\nregions\n";
     {
-        // A ball of radius 0.5, one of 0.25, and a speck.
         const Vec3f a{-0.4f, 0.0f, 0.0f}, b{0.61f, 0.29f, 0.03f}, c{0.6f, -0.6f, 0.5f};
         const Volume3D v = volumeOf(65, [&](const Vec3f& p) {
             return std::max({0.5f - dist(p, a), 0.25f - dist(p, b), 0.06f - dist(p, c)});

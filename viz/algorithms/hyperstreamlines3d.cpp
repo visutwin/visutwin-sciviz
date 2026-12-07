@@ -20,15 +20,15 @@ namespace vis
         std::vector<HyperStreamVertex> ahead, behind;
         if (forward) ahead = oneWay(field, seed, params, +1.0f, line.endForward);
         if (backward) behind = oneWay(field, seed, params, -1.0f, line.endBackward);
-        // The backward half runs the other way: turned round, so the whole line runs one way.
-        // Turning the direction and the first axis over keeps axes[0] x axes[1] along it.
+        // Reverse the backward half so the whole line runs one way; flipping the direction and the
+        // first axis keeps axes[0] x axes[1] along it.
         std::reverse(behind.begin(), behind.end());
         for (auto& v : behind) {
             v.direction = vecmath::scale(v.direction, -1.0f);
             v.axes[0] = vecmath::scale(v.axes[0], -1.0f);
         }
         if (!behind.empty() && !ahead.empty()) {
-            behind.pop_back();   // the seed, once
+            behind.pop_back();   // drop the duplicated seed
         }
         line.seedVertex = behind.size();
         if (ahead.empty() && !behind.empty()) {
@@ -36,8 +36,7 @@ namespace vis
         }
         line.vertices = std::move(behind);
         line.vertices.insert(line.vertices.end(), ahead.begin(), ahead.end());
-        // The cross-section's axes carried on from the first vertex, so none turns over
-        // along the line.
+        // Carry the cross-section axes on from the first vertex so none flips along the line.
         for (size_t i = 1; i < line.vertices.size(); ++i) {
             follow(line.vertices[i], line.vertices[i - 1]);
             line.vertices[i].distance = line.vertices[i - 1].distance +
@@ -118,7 +117,7 @@ namespace vis
             return out;
         }
         HyperStreamVertex at;
-        // At the seed either way will do: forward takes the eigenvector as it comes.
+        // At the seed either sign works.
         if (!vertexAt(field, seed, params, {0.0f, 0.0f, 0.0f}, at)) {
             end = LineEnd::SlowSample;
             return out;
@@ -131,7 +130,7 @@ namespace vis
         const float h = std::max(params.stepSize, 1.0e-8f);
         end = LineEnd::StepLimit;
         for (int i = 0; i < std::max(params.steps, 1); ++i) {
-            // Classical Runge-Kutta, each slope the eigenvector that agrees with the one before.
+            // RK4 with each slope's eigenvector sign aligned to the previous one.
             const Vec3f k1 = at.direction;
             HyperStreamVertex probe;
             bool defined = true, left = false;
@@ -174,7 +173,7 @@ namespace vis
         std::vector<TFStop> placed;
         placed.reserve(static_cast<size_t>(std::max(stops, 2)));
         for (int i = 0; i < std::max(stops, 2); ++i) {
-            // Evenly along the colours: at p = u^(1 / e), where p^e = u.
+            // Even along the colours: p = u^(1 / e).
             const float u = static_cast<float>(i) / static_cast<float>(std::max(stops, 2) - 1);
             placed.push_back({std::pow(u, 1.0f / e), colors.sample(u)});
         }
@@ -253,7 +252,7 @@ namespace vis
                     out.normal = normal;
                     out.uv = {last ? 1.0f : 0.0f, 0.5f};
                     mesh.vertices.push_back(out);
-                    // The cap's own ring, for its own normal.
+                    // The cap gets its own ring, for its own normal.
                     for (uint32_t k = 0; k <= static_cast<uint32_t>(segments); ++k) {
                         TubeVertex rim = mesh.vertices[first + k];
                         rim.normal = normal;

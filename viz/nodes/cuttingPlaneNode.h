@@ -1,21 +1,6 @@
 //
-// Cutting plane dataflow node.
-//
-// Wraps CuttingPlane3D + ContourExtractor3D for use in the dataflow graph.
-//
-// Inputs:
-//   - volume: Volume3D (scalar field to slice)
-//
-// Outputs:
-//   - sliceImage: SliceImage2D (raw scalar slice)
-//   - sliceMesh:  SliceMesh (transfer-function colored mesh)
-//   - contours:   ContourLineSet (isocontour lines on the slice)
-//
-// Configuration:
-//   - Plane definition (axis-aligned or arbitrary)
-//   - Transfer function for mesh coloring
-//   - Contour isovalues (optional)
-//   - Slice resolution
+// Cutting-plane dataflow node (CuttingPlane3D + ContourExtractor3D).
+// Input: volume (Volume3D). Outputs: 0 SliceImage2D, 1 SliceMesh (TF-coloured), 2 ContourLineSet.
 //
 
 #pragma once
@@ -41,8 +26,6 @@ namespace vis
         {
         }
 
-        // ── Configuration ────────────────────────────────────────────
-
         void setVolumeInput(std::shared_ptr<DataflowNode> input)
         {
             volumeInput_ = std::move(input);
@@ -59,8 +42,6 @@ namespace vis
         void setContourParams(const ContourParams& params) { contourParams_ = params; }
         void setContourEnabled(bool enabled) { contourEnabled_ = enabled; }
 
-        // ── DataflowNode interface ───────────────────────────────────
-
         std::span<const PortDesc> inputPorts() const override { return {in_, 1}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 3}; }
 
@@ -74,7 +55,7 @@ namespace vis
             auto volume = volAny.get<Volume3D>();
             if (!volume || !volume->valid()) return {};
 
-            // Extract slice (cached if plane/params unchanged)
+            // Cached while plane and params are unchanged.
             ensureSlice(*volume);
 
             switch (outIdx) {
@@ -117,7 +98,6 @@ namespace vis
                 CuttingPlane3D::extractSlice(volume, plane_, sliceParams_));
             lastVolumeVersion_ = volume.version;
 
-            // Invalidate derived outputs
             lastSliceMesh_.reset();
             lastContours_.reset();
         }

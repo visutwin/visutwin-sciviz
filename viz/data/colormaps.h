@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The perceptually uniform colormaps (viridis, plasma, inferno), one table each for all of viz:
-// the transfer-function presets, the mesh generators' vertex colours and the colourise node read
-// these. Generated from matplotlib 3.10.8 (whose maps are CC0) by sampling each at 33 even points;
-// linear interpolation between them stays within 0.0162 of matplotlib's 256-entry tables.
+// Perceptually uniform colormaps (viridis, plasma, inferno), shared by all of viz. 33 even samples
+// of matplotlib 3.10.8's CC0 maps, linearly interpolated.
 //
 #pragma once
 
@@ -129,7 +127,7 @@ namespace vis::colormaps
         {0.9884f, 0.9984f, 0.6449f},
     }};
 
-    /// The colour of `table` at t (clamped to [0, 1]), linearly interpolated, opaque.
+    /// `table` at t (clamped to [0, 1]), linearly interpolated, opaque.
     inline Vec4f sample(const Table& table, const float t)
     {
         const float x = std::clamp(std::isfinite(t) ? t : 0.0f, 0.0f, 1.0f) * static_cast<float>(table.size() - 1);

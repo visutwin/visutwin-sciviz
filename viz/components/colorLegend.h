@@ -3,25 +3,12 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// A colour legend: what the colours of another entity's visualization mean, drawn over the view
-// in a corner of the screen. Point it at an entity with a volumeRender, streamlines or pathlines
-// (`source`) and it shows that component's colours as a bar from the value at their start to the
-// value at their end, ticked at round numbers, titled with what the values measure and their
-// unit ("temperature (K)"); numbers too large or small to read share a power of a thousand in the
-// title ("pressure (x10^3 Pa)"). It follows its source: a new transfer function, window, volume
-// or colouring redraws it, and a source that colours by nothing (lines in one colour, no volume)
-// hides it.
+// Colour legend for another entity's volumeRender, streamlines or pathlines, drawn as a screen
+// overlay with round-number ticks and a "quantity (unit)" title; follows its source and hides
+// when the source colours by nothing. Registered as "colorLegend".
 //
-// It is a script on an entity of its own, which it makes a screen (a screen component, added
-// when the entity has none); the bar, ticks and text are element entities below it, made and
-// remade by the script. Registered with the engine's property table as "colorLegend"
-// (vis::registerVizTypes).
-//
-// The text is the engine's (text elements), which draw with a font read from a file: the JSON
-// font format the engine reads (an MSDF font such as its Roboto, a `.json` beside its atlas images).
-// Neither the engine nor viz installs one, so the application gives the file (`fontFile`, or a font
-// it has loaded itself through setFont). With no font the bar and its ticks are drawn without
-// labels or title.
+// Text needs an engine JSON/MSDF font, which neither engine nor viz installs: set fontFile or
+// setFont, else bar and ticks are drawn without labels.
 //
 #pragma once
 
@@ -61,41 +48,37 @@ namespace vis
         ColorLegend();
         ~ColorLegend() override;
 
-        /// The entity whose colours it explains: its volumeRender, else its streamlines, else
-        /// its pathlines. None (0), or an entity with none of them, draws nothing.
+        /// Entity whose colours are explained (volumeRender, else streamlines, else pathlines);
+        /// 0 draws nothing.
         [[nodiscard]] visutwin::canvas::EntityId source() const { return _source; }
         void setSource(visutwin::canvas::EntityId id) { _source = id; }
 
-        /// Which of a volumeRender's volumes it explains: 0 for the volume itself, 1 to
-        /// VolumeRender::kMaxChannels for a channel mixed into it. Other sources have only 0.
+        /// volumeRender only: 0 for the volume, 1..VolumeRender::kMaxChannels for a mixed channel.
         [[nodiscard]] int channel() const { return _channel; }
         void setChannel(int value) { _channel = value < 0 ? 0 : value; }
 
-        /// The title in place of the source's quantity; the unit and the labels' common exponent
-        /// still follow it in brackets. Empty for the source's own.
+        /// Overrides the source's quantity; unit and common exponent are still appended. Empty for default.
         [[nodiscard]] const std::string& title() const { return _title; }
         void setTitle(std::string value) { _title = std::move(value); }
 
-        /// The font file the text is drawn with (the engine's JSON font format); empty for none. A
-        /// file that cannot be read is said once in the log, and the legend goes without text.
+        /// Engine JSON font; empty for none. An unreadable file is logged once and text is skipped.
         [[nodiscard]] const std::string& fontFile() const { return _fontFile; }
         void setFontFile(std::string path);
 
-        /// A font the application loaded itself, used in place of fontFile; it must outlive the
-        /// legend. Null goes back to fontFile.
+        /// Overrides fontFile; must outlive the legend. Null reverts to fontFile.
         void setFont(visutwin::canvas::FontResource* font);
 
         [[nodiscard]] int fontSize() const { return _fontSize; }
         void setFontSize(int value);
 
-        /// About how many ticks; they fall on round numbers, so there may be one more or fewer.
+        /// Approximate; ticks fall on round numbers.
         [[nodiscard]] int tickCount() const { return _tickCount; }
         void setTickCount(int value);
 
         [[nodiscard]] Corner corner() const { return _corner; }
         void setCorner(Corner value) { _corner = value; }
 
-        /// The bar's size and its distance from the screen's edges, in the screen's pixels.
+        /// In screen pixels.
         [[nodiscard]] float barWidth() const { return _barWidth; }
         void setBarWidth(float value);
         [[nodiscard]] float barLength() const { return _barLength; }
@@ -103,33 +86,27 @@ namespace vis
         [[nodiscard]] float margin() const { return _margin; }
         void setMargin(float value);
 
-        /// The colour of the text and the tick marks.
+        /// Text and tick colour.
         [[nodiscard]] visutwin::canvas::Color textColor() const { return _textColor; }
         void setTextColor(const visutwin::canvas::Color& value) { _textColor = value; }
 
-        // ── What it shows ──────────────────────────────────────────────
-
-        /// Whether a legend is drawn now (the source colours by a value).
+        /// False when the source colours by nothing.
         [[nodiscard]] bool shown() const { return _shown; }
-        /// The values at the bar's two ends.
         [[nodiscard]] float rangeMin() const { return _rangeMin; }
         [[nodiscard]] float rangeMax() const { return _rangeMax; }
-        /// The title as drawn ("pressure (x10^3 Pa)"); it is worked out with or without a font.
+        /// E.g. "pressure (x10^3 Pa)"; computed even without a font.
         [[nodiscard]] const std::string& caption() const { return _caption; }
-        /// The ticks' labels, from the bar's start, joined by spaces ("0 50 100").
+        /// Space-separated, from the bar's start ("0 50 100").
         [[nodiscard]] const std::string& tickLabels() const { return _tickLabels; }
-        /// How many ticks the bar has, and whether their labels and the title are drawn (a font
-        /// is there).
         [[nodiscard]] int ticks() const { return _ticks; }
         [[nodiscard]] bool hasText() const { return _hasText; }
         [[nodiscard]] uint64_t buildCount() const { return _buildCount; }
 
         [[nodiscard]] bool ownsScreenComponent() const { return _ownsScreen; }
 
-        /// Redraws now when something changed; update() calls it every frame.
+        /// Redraws if needed; update() already calls it every frame.
         void refresh();
-        /// Takes away what it drew (the elements below its entity). The legend's removal calls
-        /// it; the entity's own destruction takes them with it.
+        /// Removes the drawn elements; called when the legend is removed.
         void clear();
 
         void initialize() override;
@@ -154,9 +131,9 @@ namespace vis
 
         visutwin::canvas::FontResource* _givenFont = nullptr;
         std::unique_ptr<visutwin::canvas::FontResource> _loadedFont;
-        std::string _loadedFontFile;        // what _loadedFont was read from, or was tried from
+        std::string _loadedFontFile;
         std::shared_ptr<visutwin::canvas::Texture> _barTexture;
-        visutwin::canvas::EntityId _group{};   // the element everything drawn is below
+        visutwin::canvas::EntityId _group{};   // parent of all drawn elements
 
         uint64_t _builtKey = 0;
         bool _hasBuilt = false;

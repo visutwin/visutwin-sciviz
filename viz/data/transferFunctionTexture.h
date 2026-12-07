@@ -1,14 +1,8 @@
 //
-// GPU-side transfer function lookup texture (1D RGBA, 256 or 1024 entries).
+// TransferFunction1D as an Nx1 RGBA lookup texture for shaders.
 //
-// Converts a TransferFunction1D into an engine Texture that shaders
-// can sample with a normalized scalar to obtain an RGBA color.
-//
-// Usage:
-//   auto tf = vis::presets::viridis();
-//   auto tfTex = TransferFunctionTexture::create(tf, device);
-//   // Bind tfTex->texture to a fragment shader texture slot.
-//   // In shader: float4 color = tfTexture.sample(sampler, float2(scalarValue, 0.5));
+//   auto tfTex = TransferFunctionTexture::create(vis::presets::viridis(), device);
+//   // shader: float4 color = tfTexture.sample(sampler, float2(scalarValue, 0.5));
 //
 
 #pragma once
@@ -22,19 +16,14 @@
 
 namespace vis
 {
-    /// GPU representation of a TransferFunction1D as a 1D RGBA texture.
     struct TransferFunctionTexture
     {
-        /// The 1D texture (stored as a Nx1 2D texture, since Metal has no
-        /// dedicated 1D texture type — MTL::TextureType1D exists but a Nx1
-        /// 2D texture is universally compatible and trivially sampled).
+        /// Nx1 2D texture rather than MTL::TextureType1D, for simpler sampling and compatibility.
         std::shared_ptr<visutwin::canvas::Texture> texture;
 
-        /// Resolution of the lookup table.
         int resolution = 0;
 
-        /// Create a GPU lookup texture from a transfer function.
-        /// The texture is Nx1 RGBA32F (or RGBA8 if compact=true).
+        /// RGBA32F, or RGBA8 if `compact`.
         [[nodiscard]] static std::shared_ptr<TransferFunctionTexture> create(
             const TransferFunction1D& tf,
             visutwin::canvas::GraphicsDevice* device,
@@ -48,10 +37,8 @@ namespace vis
             result->resolution = resolution;
 
             if (compact) {
-                // RGBA8 — 4 bytes per entry, suitable for most visualization
                 result->texture = createRGBA8(tf, device, resolution);
             } else {
-                // RGBA32F — 16 bytes per entry, full precision
                 result->texture = createRGBA32F(tf, device, resolution);
             }
 
@@ -78,7 +65,6 @@ namespace vis
 
             auto tex = std::make_shared<visutwin::canvas::Texture>(device, opts);
 
-            // Generate flat RGBA32F lookup table
             const auto lut = tf.generateLUTFlat(resolution);
             const auto* rawBytes = reinterpret_cast<const uint8_t*>(lut.data());
             const size_t dataSize = lut.size() * sizeof(float);
@@ -107,7 +93,6 @@ namespace vis
 
             auto tex = std::make_shared<visutwin::canvas::Texture>(device, opts);
 
-            // Generate RGBA8 lookup table (quantized to 8-bit per channel)
             const auto lut = tf.generateLUT(resolution);
             std::vector<uint8_t> rgba8(static_cast<size_t>(resolution) * 4);
             for (size_t i = 0; i < lut.size(); ++i) {

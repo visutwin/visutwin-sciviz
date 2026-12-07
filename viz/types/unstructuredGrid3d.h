@@ -1,26 +1,7 @@
 //
-// Unstructured 3D grids: explicit vertex positions and cell connectivity tables.
-//
-// Supports tetrahedra (4 vertices), pyramids (5), wedges (6) and hexahedra (8), mixed in the
-// same mesh, their vertices in VTK's order.  Field data is vertex-centered.
-//
-// Point location is built lazily on first sample and rebuilt when the version changes: a
-// uniform grid of buckets, or a tree of boxes for a mesh whose cells differ much in size.
-//
-// Tetrahedral cells use exact barycentric interpolation (linear).
-// The other cells use Newton iteration on isoparametric coordinates.
-//
-// cellTetrahedra() splits any cell into tetrahedra, for the algorithms that work on those
-// (contouring, clipping). The diagonal it puts across a quadrilateral face starts at the face's
-// lowest-numbered vertex, whatever the cell, so two cells that share a face split it alike and
-// what is built from the tetrahedra closes across it (Dompierre et al., "How to subdivide
-// pyramids, prisms and hexahedra into tetrahedra", 1999).
-//
-// The vector and the scalar field are one implementation (detail_unstructured::UnstructuredGrid3D)
-// over their value type: the geometry, the locator, the containment tests and the
-// interpolation weights do not depend on what the vertices carry.
-//
-// Inspired by VTK's vtkUnstructuredGrid and Inviwo's cell-based data structures.
+// Unstructured 3D grids of tetrahedra, pyramids, wedges and hexahedra (VTK vertex order, mixed),
+// with vertex-centered data and a lazily built point locator. Inspired by VTK's
+// vtkUnstructuredGrid and Inviwo's cell-based data structures.
 //
 
 #pragma once
@@ -42,10 +23,8 @@
 
 namespace vis
 {
-    /// Cell types supported by the unstructured grids. A type's value is its vertex count. The
-    /// vertices are in VTK's order: a pyramid's base 0-3 round, then its apex; a wedge's one
-    /// triangle 0-2, then the other 3-5 with 3 over 0; a hexahedron's bottom 0-3 round, then its
-    /// top 4-7 with 4 over 0.
+    /// A type's value is its vertex count. Vertex order follows VTK: pyramid base 0-3 then apex;
+    /// wedge triangles 0-2 and 3-5 (3 over 0); hexahedron bottom 0-3, top 4-7 (4 over 0).
     enum class CellType : uint8_t
     {
         Tetrahedron = 4,    ///< linear (barycentric) interpolation
@@ -54,10 +33,9 @@ namespace vis
         Hexahedron  = 8,    ///< trilinear
     };
 
-    /// How many vertices a cell of the type has.
     [[nodiscard]] constexpr int cellVertexCount(const CellType type) { return static_cast<int>(type); }
 
-    /// VTK's number for a cell type (10 tetrahedron, 12 hexahedron, 13 wedge, 14 pyramid).
+    /// VTK cell number (10 tet, 12 hex, 13 wedge, 14 pyramid).
     [[nodiscard]] constexpr int vtkCellType(const CellType type)
     {
         switch (type) {
@@ -69,7 +47,7 @@ namespace vis
         return 0;
     }
 
-    /// The cell type of a VTK cell number, or none for one the grids do not hold.
+    /// The cell type of a VTK cell number, or none if unsupported.
     [[nodiscard]] constexpr std::optional<CellType> cellTypeFromVtk(const long long vtkType)
     {
         switch (vtkType) {
@@ -81,17 +59,13 @@ namespace vis
         }
     }
 
-    /// emit({a, b, c, d}) for each tetrahedron a cell (its vertex numbers at `c`) splits into:
-    /// 1 for a tetrahedron, 2 for a pyramid, 3 for a wedge, 6 for a hexahedron. The diagonal
-    /// across each quadrilateral face starts at the face's lowest-numbered vertex, so cells that
-    /// share a face split it alike. A grid numbered like a structured one gets its hexahedra
-    /// split round their 0-6 diagonal. The tetrahedra are not wound one way.
+    /// Calls emit({a, b, c, d}) for each tetrahedron the cell splits into. Quad faces are split from
+    /// their lowest-numbered vertex so neighbours sharing a face split it alike (Dompierre et al., 1999).
+    /// The tetrahedra are not consistently wound.
     template <class Emit>
     void cellTetrahedra(const CellType type, const uint32_t* c, Emit&& emit)
     {
         using Tet = std::array<uint32_t, 4>;
-        // The two triangles of the quad a b c d (round), split from its lowest vertex, each with
-        // the apex.
         auto quad = [&](const uint32_t a, const uint32_t b, const uint32_t cc, const uint32_t d, const uint32_t apex) {
             if (std::min(a, cc) < std::min(b, d)) {
                 emit(Tet{a, b, cc, apex});
@@ -109,8 +83,7 @@ namespace vis
                 quad(c[0], c[1], c[2], c[3], c[4]);
                 break;
             case CellType::Wedge: {
-                // Turned (and its triangles swapped) so that the lowest vertex is p[0]: the two
-                // quads on it are then split from it, which leaves a pyramid over the third.
+                // Rotate so the lowest vertex is p[0]; its two quads then split from it.
                 std::array<uint32_t, 6> p{c[0], c[1], c[2], c[3], c[4], c[5]};
                 const auto lowest = static_cast<int>(std::min_element(p.begin(), p.end()) - p.begin());
                 if (lowest >= 3) {
@@ -123,7 +96,7 @@ namespace vis
                 break;
             }
             case CellType::Hexahedron: {
-                // From the lowest vertex, a pyramid to each of the three faces it is not on.
+                // A pyramid from the lowest vertex to each of the three faces not on it.
                 constexpr std::array<std::array<int, 4>, 6> faces{{{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5},
                     {2, 3, 7, 6}, {3, 0, 4, 7}}};
                 const auto lowest = static_cast<int>(std::min_element(c, c + 8) - c);
@@ -137,18 +110,16 @@ namespace vis
         }
     }
 
-    /// How an unstructured grid finds the cell a point is in.
     enum class CellLocatorKind
     {
-        Buckets,    ///< A uniform grid of buckets over the box, each listing the cells that reach into it.
-        Tree        ///< A tree of boxes over the cells (a bounding-volume hierarchy).
+        Buckets,
+        Tree
     };
 
-    /// Descriptor for a single cell: its type and offset into the connectivity array.
     struct CellDescriptor
     {
         CellType type;
-        uint32_t offset;    ///< Starting index in the connectivity array
+        uint32_t offset;
     };
 
     namespace detail_unstructured
@@ -156,10 +127,7 @@ namespace vis
         using vecmath::addWeighted;
         using vecmath::zeroValue;
 
-        // ── Hexahedron geometry ────────────────────────────────────────────
-
-        /// The 8 trilinear shape functions at parametric (r, s, t) in [-1, 1]^3, VTK node order:
-        /// (-,-,-), (+,-,-), (+,+,-), (-,+,-), (-,-,+), (+,-,+), (+,+,+), (-,+,+).
+        /// The 8 trilinear shape functions at (r, s, t) in [-1, 1]^3, VTK node order.
         inline void hexWeights(const float r, const float s, const float t, float w[8])
         {
             w[0] = 0.125f * (1 - r) * (1 - s) * (1 - t);
@@ -172,7 +140,6 @@ namespace vis
             w[7] = 0.125f * (1 - r) * (1 + s) * (1 + t);
         }
 
-        /// Jacobian of the hexahedral trilinear mapping at (r, s, t).
         inline vecmath::Mat3f hexJacobian(const Vec3f verts[8], const float r, const float s, const float t)
         {
             const float dNdr[8] = {
@@ -199,8 +166,7 @@ namespace vis
             return J;
         }
 
-        /// The parametric coordinates (r, s, t) of a point in a hexahedron, by Newton iteration
-        /// from its centre: in [-1, 1]^3 when the point is inside.
+        /// Parametric (r, s, t) of a point in a hexahedron by Newton iteration; in [-1, 1]^3 when inside.
         inline void hexParametric(const Vec3f verts[8], const Vec3f& worldPos, float& r, float& s, float& t)
         {
             using namespace vecmath;
@@ -225,12 +191,8 @@ namespace vis
             }
         }
 
-        // ── Wedge and pyramid geometry ─────────────────────────────────────
-
-        /// The shape functions of a wedge or a pyramid at parametric (r, s, t), and their
-        /// derivatives by r, s and t. A wedge: (r, s) over the triangle r, s >= 0, r + s <= 1 and
-        /// t from 0 (vertices 0-2) to 1 (3-5). A pyramid: (r, s) over the base's unit square, t
-        /// from 0 (the base) to 1 (the apex).
+        /// Wedge or pyramid shape functions and their derivatives. Wedge: (r, s) on the unit triangle, t
+        /// from face 0-2 to 3-5. Pyramid: (r, s) on the unit base square, t from base to apex.
         inline void shapeFunctions(const CellType type, const float r, const float s, const float t, float w[6], float d[6][3])
         {
             if (type == CellType::Wedge) {
@@ -249,9 +211,7 @@ namespace vis
             }
         }
 
-        /// The parametric coordinates of a point in a wedge or a pyramid, by Newton iteration
-        /// from its middle. False when it does not get there (a point well outside, where the
-        /// mapping has no inverse to find).
+        /// Parametric coordinates in a wedge or pyramid by Newton iteration; false if it does not converge.
         inline bool cellParametric(const CellType type, const Vec3f* verts, const Vec3f& worldPos, float& r, float& s, float& t)
         {
             using namespace vecmath;
@@ -297,7 +257,7 @@ namespace vis
             return residualLength <= 1.0e-4f * size;
         }
 
-        /// The barycentric coordinates of a point in a tetrahedron; false for a degenerate one.
+        /// Barycentric coordinates in a tetrahedron; false if degenerate.
         inline bool tetBarycentric(const Vec3f& v0, const Vec3f& v1, const Vec3f& v2, const Vec3f& v3,
             const Vec3f& worldPos, float b[4])
         {
@@ -318,23 +278,17 @@ namespace vis
             return true;
         }
 
-        /// An unstructured grid of tetrahedra, pyramids, wedges and hexahedra with a `Value`
-        /// (float or Vec3f) at every vertex.
-        ///
-        /// Layout:
-        ///   positions[i]     = world position of vertex i
-        ///   values[i]        = field value at vertex i  (vertex-centered)
-        ///   cells[c]         = { type, offset }
-        ///   connectivity[offset .. offset + numVerts(type)] = vertex indices for cell c
+        /// An unstructured grid with a `Value` (float or Vec3f) per vertex; cell c's vertex indices are
+        /// connectivity[cells[c].offset ..] for its vertex count.
         template <class Value>
         struct UnstructuredGrid3D
         {
-            std::vector<Vec3f> positions;           ///< Vertex world positions
-            std::vector<Value> values;              ///< Vertex-centered field values
-            std::vector<CellDescriptor> cells;      ///< Cell descriptors
-            std::vector<uint32_t> connectivity;     ///< Vertex indices per cell
-            Domain3D domain{};                      ///< Cached bounding box
-            /// Bumped when the geometry changes, so the locator is rebuilt on the next sample.
+            std::vector<Vec3f> positions;
+            std::vector<Value> values;
+            std::vector<CellDescriptor> cells;
+            std::vector<uint32_t> connectivity;
+            Domain3D domain{};
+            /// Bumped when the geometry changes so the locator is rebuilt on the next sample.
             uint64_t version = 0;
 
             [[nodiscard]] bool valid() const
@@ -346,7 +300,6 @@ namespace vis
             [[nodiscard]] size_t vertexCount() const { return positions.size(); }
             [[nodiscard]] size_t cellCount() const { return cells.size(); }
 
-            /// Recompute the bounding box from the vertex positions.
             void updateDomain()
             {
                 if (positions.empty()) {
@@ -365,8 +318,7 @@ namespace vis
                 domain.max = hi;
             }
 
-            /// Build the point-location structure now (sampling builds it when it is missing or
-            /// the version changed).
+            /// Build the locator now rather than on first sample.
             void buildLocator() const
             {
                 const std::lock_guard lock(cache_.mutex);
@@ -384,7 +336,6 @@ namespace vis
                 return cellIdx ? interpolateInCell(*cellIdx, worldPos) : zeroValue<Value>();
             }
 
-            /// The cell that holds a world position, or none.
             [[nodiscard]] std::optional<uint32_t> findCell(const Vec3f& worldPos) const
             {
                 if (!valid() || !domain.contains(worldPos)) {
@@ -393,8 +344,7 @@ namespace vis
                 return locator().findCell(*this, worldPos);
             }
 
-            /// The size of the cell at a world position: the diagonal of its bounding box, as
-            /// VTK measures a cell's length. 0 where there is no cell.
+            /// Bounding-box diagonal of the cell at a position (VTK's cell length); 0 outside.
             [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
             {
                 const auto cellIdx = findCell(worldPos);
@@ -413,12 +363,9 @@ namespace vis
                 return vecmath::length(vecmath::sub(hi, lo));
             }
 
-            /// How points are located (built now if it was not): buckets for a mesh whose cells
-            /// are of like size, a tree for one where they are not.
             [[nodiscard]] CellLocatorKind locatorKind() const { return locator().tree ? CellLocatorKind::Tree : CellLocatorKind::Buckets; }
 
-            /// Whether the cell contains the point (barycentric for a tetrahedron, parametric for
-            /// the others, after their bounding box), with a small tolerance on the faces.
+            /// Containment with a small tolerance on the faces.
             [[nodiscard]] bool cellContains(const uint32_t cellIdx, const Vec3f& worldPos) const
             {
                 const auto& cell = cells[cellIdx];
@@ -502,7 +449,7 @@ namespace vis
                     }
                     float r, s, t;
                     cellParametric(cell.type, verts, worldPos, r, s, t);
-                    // Kept inside the cell, for a point found within the faces' tolerance.
+                    // Clamp points found within the face tolerance into the cell.
                     r = std::clamp(r, 0.0f, 1.0f);
                     s = std::clamp(s, 0.0f, 1.0f);
                     t = std::clamp(t, 0.0f, 1.0f);
@@ -520,15 +467,8 @@ namespace vis
                 return result;
             }
 
-            /// Finds the cell a point is in. A uniform grid of buckets over the domain, each
-            /// listing the cells whose bounding box overlaps it: one bucket to look in, which is
-            /// as fast as it gets while cells are of like size. Where they are not (a mesh
-            /// refined toward a wall: thousands of its small cells in one bucket, every one to be
-            /// tried), a tree of boxes over the cells instead, each split at the median of its
-            /// cells' centres, which finds the few cells around a point however sizes vary. The
-            /// tree is taken when some bucket holds more than kCrowded cells. Follows the idea of
-            /// VTK's cell locators (vtkStaticCellLocator's buckets, vtkCellTreeLocator's tree);
-            /// no VTK code is included.
+            /// Uniform buckets for cells of like size; a median-split box tree when a bucket holds more than
+            /// kCrowded cells (e.g. meshes refined toward a wall). After VTK's cell locators; no VTK code.
             struct CellLocator
             {
                 static constexpr size_t kCrowded = 128;
@@ -538,8 +478,7 @@ namespace vis
                 Vec3f cellSize{0.0f, 0.0f, 0.0f};
                 std::vector<std::vector<uint32_t>> buckets;
 
-                /// A box of the tree: a leaf lists `count` cells from order[first]; a box that
-                /// is none (count 0) has its two halves at nodes[first] and nodes[first + 1].
+                /// Leaf: `count` cells from order[first]. Inner (count 0): children at nodes[first], nodes[first + 1].
                 struct Node
                 {
                     Vec3f lo, hi;
@@ -566,7 +505,6 @@ namespace vis
                         gridDomain.min[a] -= pad;
                         gridDomain.max[a] += pad;
                     }
-                    // About one cell per bucket: cbrt(cells), clamped to [4, 128] a side.
                     res = std::clamp(static_cast<int>(std::ceil(std::cbrt(static_cast<double>(grid.cells.size())))), 4, 128);
                     cellSize = {gridDomain.extentX() / static_cast<float>(res), gridDomain.extentY() / static_cast<float>(res),
                         gridDomain.extentZ() / static_cast<float>(res)};
@@ -626,7 +564,7 @@ namespace vis
                         order[c] = c;
                     }
                     constexpr uint32_t leafCells = 4;
-                    constexpr float pad = 1.0e-5f;   // as the buckets' box: a point on a face is inside
+                    constexpr float pad = 1.0e-5f;   // a point on a face counts as inside
                     nodes.reserve(static_cast<size_t>(count) / 2 + 2);
                     nodes.push_back({});
                     struct Todo
@@ -653,8 +591,7 @@ namespace vis
                             node.lo[a] = boxLo[a] - pad;
                             node.hi[a] = boxHi[a] + pad;
                         }
-                        // Split across the axis the centres spread over most; cells whose
-                        // centres all coincide stay one leaf, however many.
+                        // Split along the widest spread of centres; coincident centres stay one leaf.
                         int axis = 0;
                         for (int a = 1; a < 3; ++a) {
                             if (centreHi[a] - centreLo[a] > centreHi[axis] - centreLo[axis]) axis = a;
@@ -679,12 +616,10 @@ namespace vis
                     tree = true;
                 }
 
-                /// The cell containing the point, or none.
                 [[nodiscard]] std::optional<uint32_t> findCell(const UnstructuredGrid3D& grid, const Vec3f& worldPos) const
                 {
                     if (tree) {
-                        // Median splits halve the cells: the tree is no deeper than 32 for any
-                        // count a uint32_t numbers, and a walk holds at most a box for each level.
+                        // Median splits bound depth by 32, so a fixed-size stack suffices.
                         uint32_t stack[64];
                         int top = 0;
                         stack[top++] = 0;
@@ -733,13 +668,11 @@ namespace vis
                 }
             };
 
-            // The locator is a cache, built on demand from const sampling, safely from several
-            // threads at once (parallel FTLE, tracers). A copy of the grid copies the locator;
-            // the lock and the stamp are its own.
+            // Built on demand from const, thread-safe sampling; copies share the locator, not the lock.
             struct LocatorCache
             {
                 CellLocator locator;
-                /// version + 1 of the geometry the locator was built for; 0 for none.
+                /// version + 1 of the geometry it was built for; 0 for none.
                 std::atomic<uint64_t> ready{0};
                 std::mutex mutex;
 
@@ -756,9 +689,7 @@ namespace vis
             };
             mutable LocatorCache cache_;
 
-            /// The locator for the geometry as it is: built on first use (whatever the version,
-            /// 0 included) and after a change, by whichever thread asks first; the rest wait for
-            /// it, then read it unlocked.
+            /// Built by the first thread after a change; others wait, then read unlocked.
             [[nodiscard]] const CellLocator& locator() const
             {
                 const uint64_t wanted = version + 1;
@@ -774,7 +705,6 @@ namespace vis
         };
     }
 
-    /// Unstructured 3D vector field: a Vec3f at every vertex of its cells.
     struct UnstructuredVectorField3D : public IVectorField3D, public detail_unstructured::UnstructuredGrid3D<Vec3f>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }
@@ -783,7 +713,6 @@ namespace vis
         [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override { return UnstructuredGrid3D::cellLengthAt(worldPos); }
     };
 
-    /// Unstructured 3D scalar field: a float at every vertex of its cells.
     struct UnstructuredScalarField3D : public IScalarField3D, public detail_unstructured::UnstructuredGrid3D<float>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }

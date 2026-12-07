@@ -3,9 +3,7 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// What a component's colours mean: the colours, the values at their two ends, and what those
-// values measure. A component that colours by a value says it this way (VolumeRender::colorScale,
-// TracedLines::colorScale), and a legend draws it (components/colorLegend.h).
+// What a component's colours mean (colours, end values, quantity, unit), as drawn by a legend.
 //
 #pragma once
 
@@ -20,7 +18,7 @@ namespace vis
         TransferFunction1D colors;  ///< From `min` at 0 to `max` at 1.
         float min = 0.0f;
         float max = 1.0f;
-        std::string quantity;       ///< What the values measure; may be empty.
+        std::string quantity;
         std::string unit;           ///< May be empty.
         bool valid = false;         ///< False when nothing is coloured by a value now.
     };

@@ -1,23 +1,6 @@
 //
-// Field probing for 3D scalar and vector fields.
-//
-// Samples field values at discrete locations:
-//   - Point probes:  sample at individual world positions
-//   - Line probes:   sample along a 3D ray/segment at N points
-//   - Plane probes:  sample on a 2D grid in a plane (see also CuttingPlane3D)
-//
-// Supports both scalar (Volume3D) and vector (VectorField3D) fields.
-//
-// Output is a ProbeResult containing:
-//   - Sample positions (world space)
-//   - Scalar values (from Volume3D or velocity magnitude)
-//   - Vector values (from VectorField3D)
-//   - Derived quantities (speed, divergence, curl magnitude)
-//
-// References:
-//   - VTK vtkProbeFilter, vtkProbeLineFilter
-//   - Inviwo Volume/Field probing processors
-//
+// Point, line and plane probes of 3D scalar (Volume3D) and vector (VectorField3D) fields,
+// with derived quantities (speed, divergence, curl magnitude). Modelled on VTK vtkProbeFilter.
 
 #pragma once
 
@@ -34,26 +17,21 @@
 
 namespace vis
 {
-    // ── Probe sample types ──────────────────────────────────────────────
-
-    /// A single probed sample with position and values.
     struct ProbeSample3D
     {
         Vec3f position{0,0,0};
         float scalar = 0.0f;         ///< Scalar value (volume) or speed.
         Vec3f vector{0,0,0};         ///< Vector value (velocity).
-        float speed = 0.0f;          ///< |vector|.
+        float speed = 0.0f;
         float parameter = 0.0f;      ///< Parametric position [0, 1] along probe line.
         bool  insideDomain = false;  ///< Whether position is inside the field domain.
     };
 
-    /// Collection of probe samples along a line or at points.
     struct ProbeResult3D
     {
         std::vector<ProbeSample3D> samples;
-        std::string description;     ///< Human-readable description.
+        std::string description;
 
-        // ── Statistics ───────────────────────────────────────────────
         float scalarMin = 0.0f;
         float scalarMax = 0.0f;
         float scalarMean = 0.0f;
@@ -64,7 +42,6 @@ namespace vis
         [[nodiscard]] bool empty() const { return samples.empty(); }
         [[nodiscard]] size_t size() const { return samples.size(); }
 
-        /// Recompute statistics from samples.
         void computeStatistics()
         {
             if (samples.empty()) return;
@@ -95,8 +72,6 @@ namespace vis
         }
     };
 
-    // ── Probe line definition ───────────────────────────────────────────
-
     struct ProbeLine
     {
         Vec3f start{0,0,0};
@@ -121,14 +96,9 @@ namespace vis
         }
     };
 
-    // ── FieldProbe3D ────────────────────────────────────────────────────
-
     class FieldProbe3D
     {
     public:
-        // ── Point probing ────────────────────────────────────────────
-
-        /// Probe a scalar field (Volume3D) at a single point.
         [[nodiscard]] static ProbeSample3D probePoint(
             const Volume3D& volume,
             const Vec3f& position)
@@ -144,7 +114,6 @@ namespace vis
             return s;
         }
 
-        /// Probe a vector field at a single point.
         [[nodiscard]] static ProbeSample3D probePoint(
             const VectorField3D& field,
             const Vec3f& position)
@@ -165,9 +134,6 @@ namespace vis
             return s;
         }
 
-        // ── Multi-point probing ──────────────────────────────────────
-
-        /// Probe a scalar field at multiple points.
         [[nodiscard]] static ProbeResult3D probePoints(
             const Volume3D& volume,
             const std::vector<Vec3f>& positions)
@@ -188,7 +154,6 @@ namespace vis
             return result;
         }
 
-        /// Probe a vector field at multiple points.
         [[nodiscard]] static ProbeResult3D probePoints(
             const VectorField3D& field,
             const std::vector<Vec3f>& positions)
@@ -209,9 +174,6 @@ namespace vis
             return result;
         }
 
-        // ── Line probing ─────────────────────────────────────────────
-
-        /// Probe a scalar field along a line segment.
         [[nodiscard]] static ProbeResult3D probeLine(
             const Volume3D& volume,
             const ProbeLine& line)
@@ -238,7 +200,6 @@ namespace vis
             return result;
         }
 
-        /// Probe a vector field along a line segment.
         [[nodiscard]] static ProbeResult3D probeLine(
             const VectorField3D& field,
             const ProbeLine& line)
@@ -265,9 +226,6 @@ namespace vis
             return result;
         }
 
-        // ── Derived field probing ────────────────────────────────────
-
-        /// Probe divergence along a line.
         [[nodiscard]] static ProbeResult3D probeDivergence(
             const VectorField3D& field,
             const ProbeLine& line)
@@ -306,7 +264,6 @@ namespace vis
             return result;
         }
 
-        /// Probe curl magnitude along a line.
         [[nodiscard]] static ProbeResult3D probeCurlMagnitude(
             const VectorField3D& field,
             const ProbeLine& line)

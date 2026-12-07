@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// Abstract ODE integrator interface for 3D particle/flow integration.
-//
-// Unifies the Runge-Kutta kernels previously duplicated across streamline,
-// pathline, streakline, and FTLE algorithms behind a single Strategy
-// interface. Matches VTK's vtkInitialValueProblemSolver + vtkFunctionSet
-// decomposition:
-//
-//   IOdeIntegrator3D  is the solver strategy (this file)
-//   TimedSampler3D    is the field evaluator (= vtkFunctionSet::FunctionValues)
-//
-// The sampler is always time-aware (v = f(x, t)). Steady fields supply a
-// sampler that ignores `t`; the compiler inlines the trivial wrapper so
-// there is no extra cost.
+// ODE integrators (Euler, RK2, RK4, Dormand-Prince 4(5)) shared by the streamline, pathline,
+// streakline and FTLE algorithms. The sampler is always time-aware, v = f(x, t).
 //
 
 #pragma once
@@ -27,29 +16,19 @@
 
 namespace vis
 {
-    // ── Field evaluator ────────────────────────────────────────────────
-
-    /// Time-aware 3D velocity sampler: v = f(x, t).
-    /// Steady fields supply a lambda that ignores `t`.
+    /// v = f(x, t); steady fields ignore `t`.
     using TimedSampler3D = std::function<Vec3f(const Vec3f&, float)>;
 
-    // ── Step result ────────────────────────────────────────────────────
-
-    /// Result of one integration step.
     struct OdeStepResult3D
     {
-        Vec3f xNext{0.0f, 0.0f, 0.0f};  ///< New position after the step.
-        float tNext    = 0.0f;           ///< New time after the step (= t + h).
-        float hNext    = 0.0f;           ///< Suggested step size for the next iteration.
-        float error    = 0.0f;           ///< Estimated local error (adaptive integrators only).
-        bool  accepted = true;           ///< If false, caller should retry with hNext.
+        Vec3f xNext{0.0f, 0.0f, 0.0f};
+        float tNext    = 0.0f;           ///< t + h.
+        float hNext    = 0.0f;           ///< Suggested next step size.
+        float error    = 0.0f;           ///< Local error estimate (adaptive only).
+        bool  accepted = true;           ///< If false, retry with hNext.
     };
 
-    // ── Adaptive step-control parameters ───────────────────────────────
-
-    /// Parameters consulted only by adaptive integrators.
-    /// Fixed-step integrators ignore everything except min/max bounds
-    /// (which they also ignore — bounds are enforced by the caller).
+    /// Used by adaptive integrators only; the caller enforces step bounds for fixed-step ones.
     struct OdeStepParams3D
     {
         float tolerance    = 1.0e-5f;   ///< Local error tolerance.
@@ -58,41 +37,26 @@ namespace vis
         float maxStepSize  = 1.0f;      ///< Maximum |h| allowed.
     };
 
-    // ── Abstract integrator ────────────────────────────────────────────
-
-    /// 3D ODE integrator (Strategy).
-    ///
-    /// Concrete integrators are stateless and stack-allocatable.
-    /// `step()` is const so callers can share a single instance across
-    /// many particles without locks.
+    /// Stateless; step() is const so one instance can be shared across particles without locks.
     class IOdeIntegrator3D
     {
     public:
         virtual ~IOdeIntegrator3D() = default;
 
-        /// Take one integration step from (x, t) with requested step size h.
-        ///
-        /// Fixed-step integrators use `h` verbatim and return `accepted=true`
-        /// with `hNext = h`. Adaptive integrators may return `accepted=false`
-        /// when the local error exceeds the tolerance — in that case the
-        /// caller must retry with `result.hNext` (which will be smaller).
-        ///
-        /// `h` may be negative for backward-in-time integration.
+        /// One step from (x, t) with step h (negative integrates backward). Adaptive integrators
+        /// may return accepted=false when the error exceeds the tolerance; retry with result.hNext.
         [[nodiscard]] virtual OdeStepResult3D step(
             const TimedSampler3D& f,
             const Vec3f& x, float t, float h,
             const OdeStepParams3D& params) const = 0;
 
-        /// True if the integrator adjusts step size based on error estimate.
         [[nodiscard]] virtual bool isAdaptive() const { return false; }
 
-        /// Human-readable name ("Euler", "RK2", "RK4", "DormandPrince45").
+        /// "Euler", "RK2", "RK4", "DormandPrince45".
         [[nodiscard]] virtual const char* name() const = 0;
     };
 
-    // ── Concrete integrators ───────────────────────────────────────────
-
-    /// Explicit Euler: 1st-order, 1 sampler evaluation per step.
+    /// Explicit Euler.
     class EulerIntegrator3D final : public IOdeIntegrator3D
     {
     public:
@@ -111,7 +75,7 @@ namespace vis
         [[nodiscard]] const char* name() const override { return "Euler"; }
     };
 
-    /// Midpoint RK2: 2nd-order, 2 sampler evaluations per step.
+    /// Midpoint RK2.
     class RK2Integrator3D final : public IOdeIntegrator3D
     {
     public:
@@ -130,13 +94,7 @@ namespace vis
         [[nodiscard]] const char* name() const override { return "RK2"; }
     };
 
-    /// Classical 4th-order Runge-Kutta: 4 sampler evaluations per step.
-    /// Time-coupled formulation:
-    ///   k1 = f(x, t)
-    ///   k2 = f(x + h/2 k1, t + h/2)
-    ///   k3 = f(x + h/2 k2, t + h/2)
-    ///   k4 = f(x + h   k3, t + h)
-    ///   x_next = x + h/6 * (k1 + 2 k2 + 2 k3 + k4)
+    /// Classical RK4, time-coupled (stages at t, t + h/2, t + h/2, t + h).
     class RK4Integrator3D final : public IOdeIntegrator3D
     {
     public:
@@ -155,13 +113,9 @@ namespace vis
         [[nodiscard]] const char* name() const override { return "RK4"; }
     };
 
-    /// Dormand-Prince RK4(5) adaptive: 6 sampler evaluations + 1 FSAL
-    /// evaluation for the error estimate. Butcher tableau from
+    /// Adaptive Dormand-Prince RK4(5), embedded error estimate; a step whose error exceeds
+    /// `params.tolerance` is rejected (retry with `result.hNext`).
     /// Dormand & Prince, "A family of embedded Runge-Kutta formulae" (1980).
-    ///
-    /// The step size is adjusted based on the embedded 4th-order error
-    /// estimate; if the local error exceeds `params.tolerance` the step
-    /// is rejected and the caller should retry with `result.hNext`.
     class DormandPrince45Integrator3D final : public IOdeIntegrator3D
     {
     public:
@@ -173,7 +127,7 @@ namespace vis
             const Vec3f& x, const float t, const float h,
             const OdeStepParams3D& params) const override
         {
-            // ── Butcher tableau ────────────────────────────────────────
+            // Butcher tableau
             constexpr float c2 = 1.0f / 5.0f;
             constexpr float c3 = 3.0f / 10.0f;
             constexpr float c4 = 4.0f / 5.0f;
@@ -210,7 +164,6 @@ namespace vis
             constexpr float e6 =  11.0f / 84.0f     -   187.0f / 2100.0f;
             constexpr float e7 =  0.0f              -     1.0f / 40.0f;
 
-            // ── 7 stages ───────────────────────────────────────────────
             const Vec3f k1 = f(x, t);
             const Vec3f p2 = axpy(x, k1, h * a21);
             const Vec3f k2 = f(p2, t + c2 * h);
@@ -228,19 +181,15 @@ namespace vis
                                       k4, h * a64, k5, h * a65);
             const Vec3f k6 = f(p6, t + h);
 
-            // 5th-order propagated solution.
             const Vec3f y5 = {
                 x[0] + h * (b1 * k1[0] + b3 * k3[0] + b4 * k4[0] + b5 * k5[0] + b6 * k6[0]),
                 x[1] + h * (b1 * k1[1] + b3 * k3[1] + b4 * k4[1] + b5 * k5[1] + b6 * k6[1]),
                 x[2] + h * (b1 * k1[2] + b3 * k3[2] + b4 * k4[2] + b5 * k5[2] + b6 * k6[2]),
             };
 
-            // 7th stage at the new point. In FSAL mode this is the k1 of
-            // the next step; we currently recompute, matching the previous
-            // pathlineTracer3d behavior.
+            // FSAL stage: recomputed each step, not reused as the next k1.
             const Vec3f k7 = f(y5, t + h);
 
-            // ── Error estimate ─────────────────────────────────────────
             const Vec3f errVec = {
                 h * (e1 * k1[0] + e3 * k3[0] + e4 * k4[0] + e5 * k5[0] + e6 * k6[0] + e7 * k7[0]),
                 h * (e1 * k1[1] + e3 * k3[1] + e4 * k4[1] + e5 * k5[1] + e6 * k6[1] + e7 * k7[1]),
@@ -256,27 +205,24 @@ namespace vis
             r.error = err;
 
             if (err < 1.0e-30f) {
-                // Error effectively zero — accept and grow aggressively.
+                // Zero error: accept and grow.
                 r.hNext = clampSignedMagnitude(h * 2.0f, params.minStepSize, params.maxStepSize);
                 r.accepted = true;
                 return r;
             }
 
-            // ── Step-size control ──────────────────────────────────────
             // Optimal factor for a 5th-order method: S * (tol/err)^(1/5).
             const float ratio  = params.tolerance / err;
             const float factor = std::clamp(params.safetyFactor * std::pow(ratio, 0.2f),
                                             0.2f, 5.0f);
 
             if (err <= params.tolerance) {
-                // Accept and update step.
                 r.hNext = clampSignedMagnitude(h * factor, params.minStepSize, params.maxStepSize);
                 r.accepted = true;
                 return r;
             }
 
-            // Reject and shrink. If already at minimum step, accept anyway
-            // to avoid an infinite loop at a stagnation point.
+            // Reject; at the minimum step accept anyway, to avoid looping at a stagnation point.
             const float newH = clampSignedMagnitude(h * std::max(factor, 0.2f),
                                                     params.minStepSize, params.maxStepSize);
             if (std::abs(newH) <= params.minStepSize * 1.01f) {
@@ -290,8 +236,7 @@ namespace vis
         }
 
     private:
-        // ── Fused multiply-add helpers (x + sum_i k_i * s_i) ───────────
-
+        // x + sum_i k_i * s_i
         [[nodiscard]] static Vec3f axpy(const Vec3f& x, const Vec3f& k, float s)
         {
             return {x[0] + k[0] * s, x[1] + k[1] * s, x[2] + k[2] * s};

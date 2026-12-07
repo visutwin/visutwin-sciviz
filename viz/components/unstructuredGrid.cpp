@@ -125,7 +125,6 @@ namespace vis
         ++_computeCount;
         _cellCount = static_cast<int>(_field->cellCount());
 
-        // Narrowed down: each step from what the one before left.
         const UnstructuredScalarField3D* grid = _field.get();
         UnstructuredScalarField3D thresholded, clipped;
         if (_threshold) {

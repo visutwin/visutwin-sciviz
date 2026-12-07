@@ -3,22 +3,12 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// What every interactive example and demo sets up the same way, once: an SDL window with the
-// graphics device, an engine with the render, camera, animation, light and script systems and the
-// mouse, keyboard and touch devices camera controls read, the scene's look and environment atlas,
-// directional lights, an orbit camera framed on the content, optional panels drawn with the
-// engine's widget kit (framework/ui), the frame loop with the standard keys, and the teardown in
-// the order the device needs (the panels and their fonts, the atlas, the engine, the device, then
-// SDL).
-//
-// An example builds its own content between create() and run(), and keeps whatever owns engine
-// objects in locals declared AFTER the app, so they go before it.
+// Shared setup for interactive examples: SDL window, device, engine and systems, look and lights,
+// orbit camera, optional widget-kit panels, frame loop with standard keys, and ordered teardown.
+// Keep objects owning engine resources in locals declared AFTER the app, so they are destroyed first.
 //
 //   auto app = vis::example::ExampleApp::create({.title = "Tornado"});
-//   if (!app) return 1;
-//   app->setLook({.ambient = Color(0.3f, 0.3f, 0.35f), .exposure = 1.2f});
 //   app->addKeyAndFillLights();
-//   ... build the content ...
 //   app->addOrbitCamera(vis::example::entityBounds(content), Vector3(0, 10, 25));
 //   app->run([&](const SDL_Event& e) { return false; }, [&](float dt) { ... });
 //
@@ -71,8 +61,7 @@
 
 namespace vis::example
 {
-    /// A file under visutwin-engine's assets directory: `ENV["VISUTWIN_ENGINE_ASSETS"]` when set,
-    /// otherwise the directory the build found (a sibling visutwin-engine checkout's `assets`).
+    /// `ENV["VISUTWIN_ENGINE_ASSETS"]` or the build-time engine assets directory, joined with the path.
     inline std::string canvasAsset(const std::string& relative)
     {
         const char* fromEnvironment = std::getenv("VISUTWIN_ENGINE_ASSETS");
@@ -80,8 +69,8 @@ namespace vis::example
         return root.empty() ? relative : root + "/" + relative;
     }
 
-    /// The world box around everything the entity and its descendants draw; a half-size 0.5 box
-    /// at the entity when it draws nothing.
+    /// World bounds of everything the entity and its descendants draw; a 0.5 half-size box at
+    /// the entity when it draws nothing.
     inline visutwin::canvas::BoundingBox entityBounds(visutwin::canvas::Entity* entity)
     {
         using namespace visutwin::canvas;
@@ -111,8 +100,7 @@ namespace vis::example
         return box;
     }
 
-    /// A viz script of type S (a volumeRender, streamlines, a colorLegend) on a new entity below
-    /// the engine's root; `owner`, when given, is that entity. Null when it cannot be made.
+    /// A viz script S on a new entity under the root (or on `owner`); null on failure.
     template <class S>
     S* addScriptEntity(visutwin::canvas::Engine& engine, const char* name, visutwin::canvas::Entity** owner = nullptr)
     {
@@ -137,14 +125,13 @@ namespace vis::example
         struct Options
         {
             std::string title = "VisuTwin";
-            int width = 1100;           ///< The window, in points.
+            int width = 1100;           ///< In points.
             int height = 800;
             /// The widget kit (kit()) and a screen in window points for its panels (uiScreen()).
             bool ui = false;
-            bool screen = false;        ///< The screen and element systems, which a colorLegend draws with.
+            bool screen = false;        ///< Screen and element systems (needed by colorLegend).
         };
 
-        /// The scene's light and environment.
         struct Look
         {
             visutwin::canvas::Color ambient{0.3f, 0.3f, 0.35f, 1.0f};
@@ -155,26 +142,23 @@ namespace vis::example
             float skyboxIntensity = 0.3f;
         };
 
-        /// A camera with orbit controls, and what it was framed on.
         struct OrbitCamera
         {
             visutwin::canvas::Entity* entity = nullptr;
             visutwin::canvas::CameraComponent* camera = nullptr;
             visutwin::canvas::CameraControls* controls = nullptr;
             visutwin::canvas::Vector3 focus;    ///< Where F looks.
-            float focusDistance = 10.0f;        ///< And from how far.
+            float focusDistance = 10.0f;
             float radius = 1.0f;                ///< The framed content's size.
         };
 
-        /// The window, the device and the engine; null, with the reason logged, when one of them
-        /// cannot be made.
+        /// Null, with the reason logged, when the window, device or engine cannot be made.
         static std::unique_ptr<ExampleApp> create(const Options& options)
         {
             using namespace visutwin::canvas;
             std::unique_ptr<ExampleApp> app(new ExampleApp());
-            // Resolved before the window exists: Vulkan needs its window flag, Metal a CAMetalLayer
-            // off an SDL renderer of the same window. VISUTWIN_BACKEND chooses among the backends
-            // the engine was built with.
+            // Resolved before the window: Vulkan needs a window flag, Metal a CAMetalLayer from an
+            // SDL renderer. VISUTWIN_BACKEND chooses among the built backends.
             const Backend backend = defaultBackend();
             if (backend == Backend::Metal) {
                 SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
@@ -194,8 +178,7 @@ namespace vis::example
             GraphicsDeviceOptions deviceOptions;
             deviceOptions.backend = backend;
             deviceOptions.window = app->_window;
-            // The SDL renderer only supplies Metal's layer; over a Vulkan window it would be a
-            // second, competing presenter.
+            // The SDL renderer only supplies Metal's layer; on Vulkan it would compete as a presenter.
             if (backend == Backend::Metal) {
                 app->_renderer = SDL_CreateRenderer(app->_window, nullptr);
                 deviceOptions.swapChain = app->_renderer ? SDL_GetRenderMetalLayer(app->_renderer) : nullptr;
@@ -213,7 +196,6 @@ namespace vis::example
 
             AppOptions engineOptions;
             engineOptions.graphicsDevice = app->_device;
-            // Camera controls read the engine's input devices; the loop feeds them.
             engineOptions.keyboard = std::make_shared<Keyboard>();
             engineOptions.mouse = std::make_shared<Mouse>();
             engineOptions.touch = std::make_shared<TouchDevice>();
@@ -245,11 +227,10 @@ namespace vis::example
 
         ~ExampleApp()
         {
-            // The panels draw with the kit's texture and the fonts.
             _kit.reset();
             _font.reset();
             _boldFont.reset();
-            // The scene holds the atlas's texture by raw pointer, and the texture needs the device.
+            // The scene holds the atlas texture by raw pointer, and the texture needs the device.
             if (_engine && _engine->scene()) {
                 _engine->scene()->setEnvAtlas(nullptr);
             }
@@ -284,7 +265,7 @@ namespace vis::example
         [[nodiscard]] visutwin::canvas::Entity* uiScreen() const { return _uiScreen; }
         [[nodiscard]] OrbitCamera& camera() { return _camera; }
 
-        /// The window's size now, in points: what screen-space line widths are given in.
+        /// In points, the unit of screen-space line widths.
         [[nodiscard]] std::pair<float, float> windowSize() const
         {
             int w = 0, h = 0;
@@ -292,8 +273,8 @@ namespace vis::example
             return {static_cast<float>(w), static_cast<float>(h)};
         }
 
-        /// Ambient light, exposure and the environment atlas (kept until the app goes). False
-        /// when the atlas cannot be loaded; the scene goes on without it.
+        /// Ambient, exposure and environment atlas. False when the atlas fails to load (the scene
+        /// goes on without it).
         bool setLook(const Look& look)
         {
             using namespace visutwin::canvas;
@@ -318,7 +299,7 @@ namespace vis::example
             return true;
         }
 
-        /// A directional light turned by Euler angles (degrees).
+        /// Euler angles in degrees.
         visutwin::canvas::LightComponent* addLight(const visutwin::canvas::Vector3& eulerAngles,
             const float intensity = 1.0f, const visutwin::canvas::Color& color = visutwin::canvas::Color(1, 1, 1, 1))
         {
@@ -335,7 +316,7 @@ namespace vis::example
             return component;
         }
 
-        /// The examples' usual pair: a key light from the upper right and a cool fill opposite.
+        /// Key light from the upper right and a cool fill opposite.
         void addKeyAndFillLights()
         {
             using visutwin::canvas::Color;
@@ -344,8 +325,8 @@ namespace vis::example
             addLight(Vector3(30, -120, 0), 0.4f, Color(0.7f, 0.8f, 1.0f, 1.0f));
         }
 
-        /// A camera at `position` orbiting the centre of `frame`, its speeds and distance set from
-        /// the frame's size (at least `minDistance` away), TAA available but off. F returns to it.
+        /// Orbit camera at `position` around `frame`'s centre, speeds scaled to its size (at least
+        /// `minDistance` away); TAA available but off. F returns to it.
         OrbitCamera& addOrbitCamera(const visutwin::canvas::BoundingBox& frame, const visutwin::canvas::Vector3& position,
             const float minDistance = 15.0f, const float distanceFactor = 3.5f)
         {
@@ -380,8 +361,7 @@ namespace vis::example
             return _camera;
         }
 
-        /// Where `world` is in the kit's screen (window points from the top left), or nothing when
-        /// it is behind the camera: where a label pinned to a point in the scene goes.
+        /// `world` in the kit's screen (window points, top left); nothing when behind the camera.
         [[nodiscard]] std::optional<visutwin::canvas::Vector2> projectToUi(const visutwin::canvas::Vector3& world) const
         {
             if (!_camera.camera) {
@@ -395,15 +375,12 @@ namespace vis::example
             return visutwin::canvas::Vector2(screen.getX(), screen.getY());
         }
 
-        /// Runs at teardown once the engine is gone and before the device is: where GPU
-        /// resources the engine's entities used (and something else still owns) are released.
+        /// Runs after the engine is gone and before the device: release GPU resources here.
         void afterEngineDestroyed(std::function<void()> release) { _afterEngine = std::move(release); }
 
-        /// Delivers the pending events: each to the engine (its panels first, then its input
-        /// devices; the camera's controls stop for a press that began on a panel), then to `onEvent`.
-        /// When `onEvent` does not take a key (returns false), the standard keys apply: Escape
-        /// quits, F focuses, R resets the camera, T toggles TAA, Y its quality, [ and ] its
-        /// jitter, N the normal-map debug view. False once the window is to close.
+        /// Delivers pending events to the engine (panels first), then to `onEvent`. Keys it does
+        /// not take get the standard bindings: Escape, F, R, T (TAA), Y, [ ], N (normal debug).
+        /// False once the window is to close.
         bool pollEvents(const std::function<bool(const SDL_Event&)>& onEvent = {})
         {
             bool open = true;
@@ -425,7 +402,7 @@ namespace vis::example
             return open;
         }
 
-        /// The seconds since the previous call (the first: since create).
+        /// Seconds since the previous call (the first: since create).
         float frameTime()
         {
             const uint64_t now = SDL_GetPerformanceCounter();
@@ -434,8 +411,8 @@ namespace vis::example
             return static_cast<float>(dt);
         }
 
-        /// Until the window closes or Escape: wait for the frame slot (so the input polled next is
-        /// as fresh as the frame can show), pollEvents(onEvent), onFrame(dt), update, render.
+        /// Until the window closes or Escape: wait for the frame slot (so input is fresh),
+        /// pollEvents(onEvent), onFrame(dt), update, render.
         void run(const std::function<bool(const SDL_Event&)>& onEvent = {},
             const std::function<void(float)>& onFrame = {})
         {
@@ -526,9 +503,7 @@ namespace vis::example
             return true;
         }
 
-        // A pointer over a panel is the panel's: the camera must not turn or zoom under it. A drag
-        // that began in the scene keeps the camera wherever it goes; one that began on a panel
-        // never moves it.
+        // The camera ignores the pointer over a panel; a drag keeps the owner it started with.
         void trackUiPress(const SDL_Event& event)
         {
             if (!_kit) {

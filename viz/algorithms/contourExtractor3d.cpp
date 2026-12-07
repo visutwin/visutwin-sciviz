@@ -21,7 +21,6 @@ namespace vis
                 line.isovalue = iso;
                 line.points = std::move(chain);
 
-                // Check if closed
                 if (line.points.size() >= 3) {
                     const Vec3f& first = line.points.front();
                     const Vec3f& last  = line.points.back();
@@ -83,15 +82,9 @@ namespace vis
         const int nx = slice.width;
         const int ny = slice.height;
 
-        // Lookup table: for each of 16 configs, list of edge pairs.
-        // Each pair (e0, e1) generates one line segment; -1 terminates the list.
-        //
-        // Corner bits follow the classification below: bit 1 = v0 (ix, iy),
-        // bit 2 = v1 (ix+1, iy), bit 4 = v2 (ix, iy+1), bit 8 = v3 (ix+1, iy+1).
-        // Edges: 0 = bottom (v0-v1), 1 = right (v1-v3), 2 = top (v2-v3), 3 = left (v0-v2).
-        //
-        // The saddles (6, 9) list the segments that keep the two inside corners
-        // apart; when the cell-centre average is inside too, saddleJoined is used.
+        // Edge pairs per case, -1 terminated. Corner bits: 1 = v0 (ix,iy), 2 = v1 (ix+1,iy),
+        // 4 = v2 (ix,iy+1), 8 = v3 (ix+1,iy+1). Edges: 0 bottom, 1 right, 2 top, 3 left.
+        // Saddles (6, 9) keep the inside corners apart unless the cell-centre average is inside.
         static constexpr int8_t edgeTable[16][5] = {
             {-1, -1, -1, -1, -1},   //  0: all outside
             { 0,  3, -1, -1, -1},   //  1: v0 inside
@@ -110,8 +103,7 @@ namespace vis
             { 0,  3, -1, -1, -1},   // 14: v1,v2,v3 inside
             {-1, -1, -1, -1, -1},   // 15: all inside
         };
-        // The saddles with their inside corners joined through the cell centre,
-        // which cuts off the two outside corners instead: [0] for 6, [1] for 9.
+        // Saddles with the inside corners joined through the cell centre: [0] for 6, [1] for 9.
         static constexpr int8_t saddleJoined[2][5] = {
             { 0,  3,  1,  2, -1},   //  6: cut off v0 and v3
             { 0,  1,  2,  3, -1},   //  9: cut off v1 and v2
@@ -119,19 +111,16 @@ namespace vis
 
         for (int iy = 0; iy < ny - 1; ++iy) {
             for (int ix = 0; ix < nx - 1; ++ix) {
-                // Corner values
                 const float v0 = slice.at(ix,     iy);
                 const float v1 = slice.at(ix + 1, iy);
                 const float v2 = slice.at(ix,     iy + 1);
                 const float v3 = slice.at(ix + 1, iy + 1);
 
-                // Corner positions (world space)
                 const Vec3f& p0 = slice.posAt(ix,     iy);
                 const Vec3f& p1 = slice.posAt(ix + 1, iy);
                 const Vec3f& p2 = slice.posAt(ix,     iy + 1);
                 const Vec3f& p3 = slice.posAt(ix + 1, iy + 1);
 
-                // Classification
                 int config = 0;
                 if (v0 >= iso) config |= 1;
                 if (v1 >= iso) config |= 2;
@@ -140,14 +129,12 @@ namespace vis
 
                 if (config == 0 || config == 15) continue;
 
-                // Compute edge intersection points
                 Vec3f edgePts[4];
                 edgePts[0] = lerpEdge(p0, p1, v0, v1, iso);  // bottom
                 edgePts[1] = lerpEdge(p1, p3, v1, v3, iso);  // right
                 edgePts[2] = lerpEdge(p2, p3, v2, v3, iso);  // top
                 edgePts[3] = lerpEdge(p0, p2, v0, v2, iso);  // left
 
-                // Emit segments from lookup table
                 const int8_t* entry = edgeTable[config];
                 if ((config == 6 || config == 9) && 0.25f * (v0 + v1 + v2 + v3) >= iso) {
                     entry = saddleJoined[config == 6 ? 0 : 1];
@@ -189,20 +176,18 @@ namespace vis
             return dx*dx + dy*dy + dz*dz;
         };
 
-        // Track which segments have been consumed
         std::vector<bool> used(segments.size(), false);
         std::vector<std::vector<Vec3f>> chains;
 
         for (size_t startIdx = 0; startIdx < segments.size(); ++startIdx) {
             if (used[startIdx]) continue;
 
-            // Start a new chain from this segment
             used[startIdx] = true;
             std::vector<Vec3f> chain;
             chain.push_back(segments[startIdx].a);
             chain.push_back(segments[startIdx].b);
 
-            // Grow forward (from chain.back())
+            // Grow forward from chain.back()
             bool extended = true;
             while (extended) {
                 extended = false;
@@ -226,7 +211,7 @@ namespace vis
                 }
             }
 
-            // Grow backward (from chain.front())
+            // Grow backward from chain.front()
             extended = true;
             while (extended) {
                 extended = false;

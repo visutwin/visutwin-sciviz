@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// The volume raymarch shader is put together from components (viz/rendering/
-// volumeShaderComposer.h): pieces of Slang placed into a template's slots by priority, and float4
-// uniforms added after the template's own. This checks the putting together, as text; that the
-// variants compile and draw what they should is the GPU test's (vizCapiGpuTests.c).
+// Text-level checks of the volume raymarch shader composer (slot placement by priority, uniforms);
+// compilation and rendering are covered by vizCapiGpuTests.c.
 
 #include <iostream>
 #include <memory>

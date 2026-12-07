@@ -3,8 +3,7 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// What the filter tests measure of a triangle mesh: whether it is a closed, consistently wound
-// surface, its area, and the volume it encloses.
+// Triangle-mesh measures for the filter tests: closedness and winding, area, enclosed volume.
 
 #pragma once
 

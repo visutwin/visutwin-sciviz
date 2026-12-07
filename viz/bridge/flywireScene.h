@@ -1,34 +1,7 @@
-//
-// FlyWire connectome streamtube visualization scene.
-//
-// Loads a precomputed signal-flow vector field (.vf3 produced by
-// tools/flywire/synapses_to_field.py) and runs the same pipeline as the
-// tornado example:
-//
-//   loaded VectorField3D → Halton seeds → RK4 streamlines → tube mesh → entity
-//
-// The metaphor:
-//   For each FlyWire synapse, we have a directed pre→post displacement and a
-//   syn_count weight. Splatted onto a regular grid and Gaussian-smoothed, this
-//   produces a continuous vector field where each voxel encodes the locally-
-//   weighted mean direction of synaptic communication. Integrating along this
-//   field with an ODE tracer reveals dominant flow paths through the brain.
-//
-//   This is a *visualization metaphor*, not a biophysical simulation — it
-//   does not model action-potential dynamics. It treats the connectome's
-//   spatial topology as something an ODE integrator can step through.
-//
-//   The .vf3 file carries a second, independent channel: per-voxel synapse
-//   density. It is what the optional anatomical envelope is extracted from.
-//   Note that the vector channel's magnitude is a directional-COHERENCE
-//   measure, not a density — the per-voxel normalization divides the synapse
-//   count out — so the two must never be substituted for one another.
-//
-// Usage:
-//   vis::FlyWireSceneParams p;
-//   p.fieldPath = "data/flywire/cx_field_128.vf3";
-//   auto* entity = vis::createFlyWireScene(graphicsDevice.get(), p);
-//
+// FlyWire connectome streamtubes: loads a signal-flow vector field (.vf3 from
+// tools/flywire/synapses_to_field.py) and traces RK4 streamlines into a tube mesh.
+// A visualization metaphor, not a biophysical simulation. The vector magnitude measures
+// directional coherence, not density; the optional envelope uses the separate density channel.
 
 #pragma once
 
@@ -57,24 +30,19 @@
 
 namespace vis
 {
-    /// Parameters controlling the FlyWire visualization.
     struct FlyWireSceneParams
     {
-        /// Path to the .vf3 field file (produced by synapses_to_field.py).
+        /// .vf3 field file from synapses_to_field.py.
         std::string fieldPath{};
 
-        /// Inset fraction (0..0.5) keeping seeds away from the loaded domain wall
-        /// so streamlines have room to develop. 0.05 = 5% inset on each axis.
+        /// Inset fraction (0..0.5) keeping seeds away from the domain wall.
         float seedInset = 0.05f;
 
-        /// Seed grid (Halton-sampled within the inset domain).
         int seedCountX = 8;
         int seedCountY = 8;
         int seedCountZ = 8;
 
-        /// Integration. Note: unlike the tornado, the field is sampled and
-        /// returns zero outside the loaded domain, so we cannot expand the
-        /// trace domain. RK4 with small step sizes produces clean traces.
+        /// The field is zero outside the loaded domain, so the trace domain cannot be expanded.
         IntegralLineTrace3DParams traceParams{
             .steps = 800,
             .stepSize = 0.004f,
@@ -86,7 +54,6 @@ namespace vis
             .minPoints = 4,
         };
 
-        /// Tube mesh.
         TubeMeshParams tubeParams{
             .radius = 0.006f,
             .segments = 8,
@@ -96,7 +63,6 @@ namespace vis
             .speedMax = 1.0f,
         };
 
-        /// Material.
         TubeMaterialParams materialParams{
             .baseColor = visutwin::canvas::Color(1.0f, 1.0f, 1.0f, 1.0f),
             .metalness = 0.05f,
@@ -104,39 +70,22 @@ namespace vis
             .twoSidedLighting = false,
         };
 
-        /// Enable the translucent synapse-density envelope overlay.
-        /// When on, a second isosurface mesh is rendered at a chosen
-        /// quantile of the .vf3 file's DENSITY channel — the summed synapse
-        /// weight per voxel. Visually this reads as a "ghostly brain tissue"
-        /// shell that the streamlines thread through, providing anatomical
-        /// context.
-        ///
-        /// Requires a v2 .vf3 with a density channel. Older files carry only
-        /// the vector channel, whose magnitude measures directional
-        /// *coherence*, not density (the preprocessor divides the synapse
-        /// count out), so it is not substituted here — the envelope is
-        /// skipped with a warning instead. Regenerate the field with
-        /// tools/flywire/synapses_to_field.py to enable it.
+        /// Translucent isosurface of the .vf3 DENSITY channel for anatomical context. Needs a v2 .vf3;
+        /// older files have no density channel and the envelope is skipped with a warning.
         bool enableDensityEnvelope = false;
 
-        /// Isovalue quantile for the density envelope in [0, 1], taken over
-        /// occupied (non-zero-density) voxels.
-        /// Lower → larger envelope (includes sparsely innervated tissue).
-        /// Higher → tighter envelope (only dense neuropil).
-        /// 0.70 tends to give a silhouette close to the anatomical brain
-        /// extent; 0.85+ shrinks to dense neuropils (mushroom body, CX).
+        /// Isovalue quantile in [0, 1] over occupied voxels; lower gives a larger envelope.
+        /// ~0.70 approximates the brain silhouette, 0.85+ only dense neuropil.
         float densityIsoQuantile = 0.70f;
 
-        /// Material for the density envelope.
         IsosurfaceMaterialParams envelopeMaterialParams{
             .baseColor = visutwin::canvas::Color(0.82f, 0.86f, 0.92f, 1.0f),
             .metalness = 0.0f,
             .gloss = 0.30f,
             .twoSidedLighting = true,
-            .opacity = 0.18f,  // very translucent — context, not the subject
+            .opacity = 0.18f,
         };
 
-        /// Entity transform.
         float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
         float scale = 12.0f;
     };
@@ -145,8 +94,7 @@ namespace vis
     {
     } // namespace detail_flywire
 
-    /// Create a FlyWire connectome streamtube visualization entity.
-    /// Returns nullptr on any failure (file missing, empty field, no streamlines).
+    /// Creates the FlyWire streamtube entity; nullptr on any failure.
     inline visutwin::canvas::Entity* createFlyWireScene(
         visutwin::canvas::GraphicsDevice* device,
         const FlyWireSceneParams& params)
@@ -162,7 +110,6 @@ namespace vis
             return nullptr;
         }
 
-        // ── 1. Load vector field ──
         spdlog::info("[FlyWireScene] Loading field: {}", params.fieldPath);
         auto loadResult = loadFlyWireField(params.fieldPath);
         if (!loadResult.success || !loadResult.field) {
@@ -176,7 +123,7 @@ namespace vis
             fieldDomain.min[0], fieldDomain.min[1], fieldDomain.min[2],
             fieldDomain.max[0], fieldDomain.max[1], fieldDomain.max[2]);
 
-        // ── 2. Build seed domain (inset from field domain) ──
+        // Seed domain inset from the field domain.
         const float inset = std::clamp(params.seedInset, 0.0f, 0.45f);
         const float ex = fieldDomain.extentX();
         const float ey = fieldDomain.extentY();
@@ -190,7 +137,6 @@ namespace vis
              fieldDomain.max[2] - inset * ez},
         };
 
-        // ── 3. Halton seeds within seed domain ──
         const int totalSeeds = std::max(1,
             params.seedCountX * params.seedCountY * params.seedCountZ);
         SeedSet3D seeds;
@@ -209,7 +155,6 @@ namespace vis
         }
         spdlog::info("[FlyWireScene] Seeds: {}", seeds.positions.size());
 
-        // ── 4. Trace streamlines through the loaded field ──
         IntegralLineTracer3D tracer;
         const LineSet3D lines = tracer.trace(field, seeds, params.traceParams);
 
@@ -226,7 +171,6 @@ namespace vis
             return nullptr;
         }
 
-        // ── 5. Generate tube mesh ──
         TubeMeshParams tubeParams = params.tubeParams;
         tubeParams.speedMax = std::max(lines.maxSpeed(), 0.001f);
 
@@ -241,14 +185,12 @@ namespace vis
             return nullptr;
         }
 
-        // ── 6. Bridge to engine ──
         auto bridgeResult = createEngineMesh(device, tubeMesh, params.materialParams);
         if (!bridgeResult.mesh) {
             spdlog::error("[FlyWireScene] Bridge failed to create engine mesh");
             return nullptr;
         }
 
-        // ── 7. Create entity ──
         auto* entity = new Entity();
 
         auto renderComponent = std::make_unique<RenderComponent>(nullptr, entity);
@@ -268,26 +210,12 @@ namespace vis
 
         spdlog::info("[FlyWireScene] Entity created (scale={})", params.scale);
 
-        // Keep the Mesh/Material alive — the RenderComponent holds raw pointers.
-        // Same pattern as tornadoScene.h.
+        // Keep the Mesh/Material alive: the RenderComponent holds raw pointers.
         static std::vector<TubeMeshBridgeResult> s_ownedResources;
         s_ownedResources.push_back(std::move(bridgeResult));
 
-        // ── 8. (Optional) Synapse-density envelope overlay ────────────────
-        //
-        // Extract an isosurface from the file's DENSITY channel — the summed
-        // synapse weight deposited per voxel. At a sensible quantile this
-        // gives a translucent shell matching the anatomical extent of the
-        // innervated tissue, a visual anchor ("ghostly brain tissue") for the
-        // streamlines.
-        //
-        // The vector channel's magnitude is deliberately NOT used here. The
-        // preprocessor normalizes each voxel by its accumulated synapse
-        // weight, so magnitude measures directional coherence in [0,1] with
-        // the count divided out: one isolated synapse yields 1.0 while a
-        // dense neuropil of mixed directions yields ~0.2. An isosurface of
-        // that quantity is not a density envelope and can be anti-correlated
-        // with the real thing.
+        // Optional density envelope. Never use the vector magnitude here: it is coherence with the
+        // synapse count divided out, and can be anti-correlated with density.
         if (params.enableDensityEnvelope && !loadResult.density)
         {
             spdlog::warn("[FlyWireScene] Density envelope requested but {} "
@@ -303,10 +231,7 @@ namespace vis
 
             const Volume3D& densityVol = *loadResult.density;
 
-            // Pick the isovalue at the requested quantile OVER OCCUPIED
-            // voxels. Most of the bounding box is empty space outside the
-            // brain tissue (density = 0), so a quantile over all voxels
-            // would anchor in the zero plateau and produce isovalue = 0.
+            // Quantile over occupied voxels only; most of the box has density 0 and would pin the isovalue at 0.
             float densityMax = 0.0f;
             for (const float v : densityVol.data) {
                 if (v > densityMax) densityMax = v;
@@ -355,8 +280,7 @@ namespace vis
                         envBridge.mesh.get(),
                         envBridge.material.get(),
                         envEntity);
-                    // Translucent surfaces shouldn't cast shadows —
-                    // would look like dark patches on the tubes.
+                    // Translucent surfaces would cast dark patches on the tubes.
                     envInstance->setCastShadows(false);
                     envRenderRaw->addMeshInstance(std::move(envInstance));
                     envEntity->addComponentInstance(

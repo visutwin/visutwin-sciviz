@@ -1,18 +1,7 @@
+// Bridges a TubeMesh to an engine Mesh/MeshInstance with vertex colours.
 //
-// Bridge: vis::TubeMesh -> VisuTwin Engine Mesh/MeshInstance/Entity.
-//
-// Packs TubeVertex data into the engine's interleaved vertex layout (with vertex colors)
-// and creates GPU buffers, mesh, material, and MeshInstance ready for the forward renderer.
-//
-// Vertex layout (18 floats = 72 bytes, interleaved):
-//   attribute(0) float3  position    offset  0
-//   attribute(1) float3  normal      offset 12
-//   attribute(2) float2  uv0         offset 24
-//   attribute(3) float4  tangent     offset 32
-//   attribute(4) float2  uv1         offset 48   (aux scalar, ring radius)
-//   attribute(5) float4  color       offset 56
-//   stride = 72
-//
+// Vertex layout, 18 floats (72 bytes): position3, normal3, uv0 2, tangent4,
+// uv1 2 (aux scalar, ring radius), color4.
 
 #pragma once
 
@@ -37,16 +26,14 @@
 
 namespace vis
 {
-    /// Parameters for creating the engine-side material for tube meshes.
     struct TubeMaterialParams
     {
         visutwin::canvas::Color baseColor{1.0f, 1.0f, 1.0f, 1.0f};
         float metalness = 0.0f;
-        float gloss = 0.5f;     // 0 = rough, 1 = mirror
+        float gloss = 0.5f;
         bool twoSidedLighting = false;
     };
 
-    /// Result of bridging a TubeMesh to the engine.
     struct TubeMeshBridgeResult
     {
         std::shared_ptr<visutwin::canvas::Mesh> mesh;
@@ -55,9 +42,7 @@ namespace vis
         std::shared_ptr<visutwin::canvas::IndexBuffer> indexBuffer;
     };
 
-    /// Convert a vis::TubeMesh into an engine Mesh + StandardMaterial ready for rendering.
-    /// The vertex buffer uses an 18-float interleaved layout with vertex colors at attribute(5).
-    /// The material has shaderVariantKey bit 21 set to enable PC_FEATURE_VERTEX_COLORS in the shader.
+    /// Converts a TubeMesh to an engine Mesh + StandardMaterial; shaderVariantKey bit 21 enables vertex colours.
     inline TubeMeshBridgeResult createEngineMesh(
         visutwin::canvas::GraphicsDevice* device,
         const TubeMesh& tubeMesh,
@@ -72,10 +57,9 @@ namespace vis
         }
 
         const int vertexCount = static_cast<int>(tubeMesh.vertexCount());
-        constexpr int floatsPerVertex = 18; // pos3 + normal3 + uv02 + tangent4 + uv12 + color4
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 72
+        constexpr int floatsPerVertex = 18;
+        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        // ── Pack interleaved vertex data ────────────────────────────────
         std::vector<float> interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);
 
@@ -100,22 +84,18 @@ namespace vis
             const float u0 = tv.uv[0];
             const float v0 = tv.uv[1];
 
-            // Compute tangent from normal (cross with up or right)
-            // For tubes, the tangent is perpendicular to the normal in the surface plane.
-            // We derive it from the normal: T = normalize(N x up), with fallback to right.
+            // Tangent = normalize(N x up), falling back to right when N is parallel to up.
             float tx, ty, tz;
             {
-                // Cross normal with world-up (0,1,0)
-                float cx = ny * 0.0f - nz * 1.0f;   // = -nz
-                float cy = nz * 0.0f - nx * 0.0f;    // = 0 (simplified)
-                float cz = nx * 1.0f - ny * 0.0f;    // = nx
+                float cx = ny * 0.0f - nz * 1.0f;
+                float cy = nz * 0.0f - nx * 0.0f;
+                float cz = nx * 1.0f - ny * 0.0f;
                 cx = -nz;
                 cy = 0.0f;
                 cz = nx;
                 float len = std::sqrt(cx * cx + cy * cy + cz * cz);
 
                 if (len < 1.0e-6f) {
-                    // Normal is parallel to up — use right axis instead
                     cx = 0.0f;
                     cy = -nz;
                     cz = ny;
@@ -133,17 +113,13 @@ namespace vis
                     tz = 0.0f;
                 }
             }
-            constexpr float tw = 1.0f; // tangent handedness
+            constexpr float tw = 1.0f; // handedness
 
-            // uv1 is the tube's second channel, not a second texture coordinate:
-            // x is whatever the generator's aux scalar produced, y the radius the
-            // ring was swept at. A shader that has to move the curve rather than
-            // the surface reads them; nothing else does, and a mesh built without
-            // an aux scalar leaves x at zero.
+            // uv1 is not a texture coordinate: x is the generator's aux scalar (0 if none), y the ring radius.
+            // Read by shaders that move the curve rather than the surface.
             const float u1 = tv.uv1[0];
             const float v1 = tv.uv1[1];
 
-            // Vertex color (RGBA)
             const float cr = tv.color[0];
             const float cg = tv.color[1];
             const float cb = tv.color[2];
@@ -168,7 +144,6 @@ namespace vis
             });
         }
 
-        // ── Create vertex buffer ────────────────────────────────────────
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
 
@@ -178,13 +153,11 @@ namespace vis
         auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
         auto vertexBuffer = device->createVertexBuffer(vertexFormat, vertexCount, vbOptions);
 
-        // ── Create index buffer ─────────────────────────────────────────
         const int indexCount = static_cast<int>(tubeMesh.indices.size());
         std::vector<uint8_t> indexBytes(tubeMesh.indices.size() * sizeof(uint32_t));
         std::memcpy(indexBytes.data(), tubeMesh.indices.data(), indexBytes.size());
         auto indexBuffer = device->createIndexBuffer(INDEXFORMAT_UINT32, indexCount, indexBytes);
 
-        // ── Create mesh ─────────────────────────────────────────────────
         auto mesh = std::make_shared<Mesh>();
         mesh->setVertexBuffer(vertexBuffer);
         mesh->setIndexBuffer(indexBuffer, 0);
@@ -204,7 +177,6 @@ namespace vis
         bounds.setHalfExtents(halfExtents);
         mesh->setAabb(bounds);
 
-        // ── Create material with vertex colors enabled ──────────────────
         auto material = std::make_shared<StandardMaterial>();
         material->setName("tubeMeshMaterial");
         material->setDiffuse(matParams.baseColor);
@@ -213,13 +185,12 @@ namespace vis
         material->setGloss(matParams.gloss);
         material->setTwoSidedLighting(matParams.twoSidedLighting);
 
-        // Enable vertex colors via shader variant key bit 21
+        // Shader variant key bit 21: vertex colours.
         constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
         material->setShaderVariantKey(material->shaderVariantKey() | VERTEX_COLORS_BIT);
         // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
         material->setVertexColorGamma(true);
 
-        // ── Assemble result ─────────────────────────────────────────────
         result.mesh = std::move(mesh);
         result.material = std::move(material);
         result.vertexBuffer = std::move(vertexBuffer);
@@ -228,8 +199,7 @@ namespace vis
         return result;
     }
 
-    /// Create a MeshInstance from a bridge result, attached to a graph node.
-    /// Caller owns the returned MeshInstance pointer.
+    /// Creates a MeshInstance attached to a graph node; caller owns the returned pointer.
     inline visutwin::canvas::MeshInstance* createMeshInstance(
         const TubeMeshBridgeResult& bridgeResult,
         visutwin::canvas::GraphNode* node = nullptr)

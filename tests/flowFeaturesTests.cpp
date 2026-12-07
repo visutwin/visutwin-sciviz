@@ -3,12 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Flow features against fields whose answers are known in closed form:
-//   - solid-body rotation u = (-y, x, 0): Q = 1, lambda2 = -1 (a vortex everywhere);
-//   - pure strain u = (x, -y, 0): Q = -1, lambda2 = 1 (no vortex);
-//   - linear fields u = A (x - c): one critical point at c, its type that of A's eigenvalues;
-//   - the symmetric eigensolver on repeated eigenvalues, which the tensor glyphs need;
-//   - stream surfaces of a uniform and of a spreading flow.
+// Flow features against closed-form answers: rotation (Q = 1, lambda2 = -1), strain (Q = -1,
+// lambda2 = 1), linear fields' critical points, the symmetric eigensolver, and stream surfaces.
 
 #include <cmath>
 #include <iostream>
@@ -123,8 +119,7 @@ int main()
             solves = solves && vecmath::length(vecmath::sub(Ax, vecmath::scale(x, g.values[k]))) < 1e-4f;
         }
         check(solves, "a general matrix: A v = lambda v for each pair, descending");
-        // A tensor of entries near 1e-6 (a strain rate in SI units): its eigenvectors used to come
-        // out zero (cross products under normalize()'s threshold). Found by the Eigen cross-check.
+        // Entries near 1e-6 (SI strain rates): eigenvectors must not vanish under normalize()'s threshold.
         const float s = 1e-6f;
         const auto tiny = vecmath::symmetricEigen(a00 * s, a11 * s, a22 * s, a01 * s, a02 * s, a12 * s);
         bool unit = true;

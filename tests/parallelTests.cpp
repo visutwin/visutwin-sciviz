@@ -3,11 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The parallel CPU algorithms against their serial runs. Each splits its work into contiguous
-// chunks and joins the chunks' results in order, so a parallel run must give EXACTLY what a
-// serial one (setMaxThreads(1)) gives: the same vertices in the same order, the same voxels, the
-// same pixels. Then the loop itself (every index once, exceptions carried out) and a grid sampled
-// from many threads at once.
+// Parallel CPU algorithms must give EXACTLY the serial (setMaxThreads(1)) result, since chunks
+// are joined in order. Also checks the loop itself and concurrent grid sampling.
 
 #include <atomic>
 #include <cmath>
@@ -140,8 +137,7 @@ int main()
 
     std::cout << "\na grid sampled from many threads\n";
     {
-        // A row of 64 unit hexahedra whose value is x; its locator is built by whichever thread
-        // samples first.
+        // 64 unit hexahedra valued x; the locator is built lazily by whichever thread samples first.
         UnstructuredScalarField3D grid;
         const int n = 64;
         for (int k = 0; k < 2; ++k) {

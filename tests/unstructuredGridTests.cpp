@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Sampling an unstructured scalar field: the cell locator must find the cell that holds the
-// point. A containment test that accepts any hexahedron returns the first one in the
-// locator's bucket, and interpolation then clamps the point into that wrong cell; so these
-// grids have several cells per bucket and a field whose value says which cell answered.
+// Unstructured-grid sampling. Grids have several cells per locator bucket and a field that
+// identifies the answering cell, so a containment test accepting the wrong cell is caught.
 
 #include <array>
 #include <cstdint>
@@ -38,8 +36,7 @@ namespace
             }
         }
         auto id = [nx](const int i, const int j, const int k) { return static_cast<uint32_t>((k * 2 + j) * nx + i); };
-        // The corner order of the hexahedron's shape functions: (r, s, t) =
-        // (-,-,-) (+,-,-) (+,+,-) (-,+,-) then the same at +t.
+        // Shape-function corner order: (-,-,-) (+,-,-) (+,+,-) (-,+,-), then the same at +t.
         constexpr std::array<std::array<int, 3>, 8> corners{{
             {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}};
         for (int c = 0; c < count; ++c) {
@@ -130,8 +127,7 @@ int main()
 
     std::cout << "\ntetrahedra\n";
     {
-        // The unit cube split into five tetrahedra; the value is x + 2y + 3z, linear, so any
-        // containing tetrahedron reproduces it exactly.
+        // Five tetrahedra of the unit cube with a linear field: any containing tet reproduces it exactly.
         UnstructuredScalarField3D grid;
         for (int k = 0; k < 2; ++k) {
             for (int j = 0; j < 2; ++j) {
@@ -160,9 +156,8 @@ int main()
 
     std::cout << "\nwedges and pyramids\n";
     {
-        // A linear field is reproduced by every cell kind, so wherever a point of the cube is
-        // found, and in whichever cell, it must sample exactly: a point that no cell claims
-        // samples as 0, one interpolated wrongly as something else.
+        // Every cell kind reproduces a linear field, so any miss shows: unclaimed points sample 0, wrong
+        // cells sample something else.
         auto linear = [](const Vec3f& p) { return 3.0f + p[0] + 2.0f * p[1] - 1.5f * p[2]; };
         std::mt19937 random(3);
         std::uniform_real_distribution<float> inCube(-1.0f, 1.0f);
@@ -189,8 +184,7 @@ int main()
             "the mixed cube holds every kind, and they fill it");
         check(all.sampleAt({1.5f, 0.0f, 0.0f}) == 0.0f, "outside it samples as 0");
 
-        // One wedge and one pyramid, not axis-aligned, with a field that is not linear: the
-        // value is the cell's own interpolation of its vertices'.
+        // A skewed wedge and pyramid with a nonlinear field: expect the cell's own interpolation.
         UnstructuredScalarField3D wedge;
         wedge.positions = {{0, 0, 0}, {2, 0, 0.2f}, {0, 1.5f, 0}, {0.1f, 0, 1}, {2.2f, 0.1f, 1.3f}, {0, 1.4f, 1.1f}};
         wedge.values = {0, 1, 2, 3, 5, 8};
@@ -241,9 +235,8 @@ int main()
 
     std::cout << "\ncells of very different sizes\n";
     {
-        // 24^3 hexahedra, each 1.25 times the one before along every axis: the first corner's
-        // cells are thousands of times smaller than the last's, and thousands of them fall into
-        // one bucket of a uniform grid.
+        // 24^3 hexahedra growing 1.25x per cell: thousands of tiny cells share one uniform bucket, which
+        // must select the tree locator.
         auto build = [](const float ratio) {
             constexpr int n = 24;
             std::vector<float> c{0.0f};
@@ -279,7 +272,6 @@ int main()
         std::mt19937 random(9);
         for (const auto* grid : {&even, &graded}) {
             float worst = 0.0f;
-            // Everywhere, and in the corner where the small cells are.
             for (const float span : {1.0f, 0.01f}) {
                 std::uniform_real_distribution<float> in(0.0f, span);
                 for (int i = 0; i < 3000; ++i) {
@@ -316,7 +308,7 @@ int main()
             g.connectivity.resize(g.positions.size());
             std::iota(g.connectivity.begin(), g.connectivity.end(), 0u);
             bool every = true;
-            // Whatever the vertices' numbers: every way of numbering the same cell.
+            // Every vertex numbering of the same cell.
             std::vector<uint32_t> numbers(g.positions.size());
             std::iota(numbers.begin(), numbers.end(), 0u);
             std::mt19937 random(5);

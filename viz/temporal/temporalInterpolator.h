@@ -1,12 +1,6 @@
 //
-// Keyframe interpolation between cached timesteps.
-//
-// Supports three modes:
-//   Nearest    — snap to closest discrete timestep (zero cost)
-//   Linear     — per-voxel lerp between two timesteps
-//   CatmullRom — C1-continuous cubic spline using 4 surrounding timesteps
-//
-// Templated for both Volume3D (scalar) and VectorField3D (vector).
+// Interpolation between cached timesteps (Nearest, Linear, C1 Catmull-Rom), for Volume3D and
+// VectorField3D.
 //
 
 #pragma once
@@ -48,8 +42,7 @@ namespace vis
         void setMode(TemporalInterpolation mode) { mode_ = mode; }
         [[nodiscard]] TemporalInterpolation mode() const { return mode_; }
 
-        /// Interpolate at continuous time t (in timestep units).
-        /// t=0.0 is timestep 0, t=1.0 is timestep 1, t=5.3 is 30% between 5 and 6.
+        /// t in timestep units (5.3 = 30% between steps 5 and 6).
         [[nodiscard]] std::shared_ptr<T> interpolate(double t) const
         {
             t = std::clamp(t, 0.0, static_cast<double>(totalTimesteps_ - 1));
@@ -65,7 +58,6 @@ namespace vis
             return interpolateLinear(t);
         }
 
-        /// Get the two bracketing integer timestep indices for a continuous time.
         [[nodiscard]] std::pair<int, int> bracketingIndices(double t) const
         {
             const int lo = std::clamp(static_cast<int>(std::floor(t)), 0, totalTimesteps_ - 1);
@@ -105,7 +97,7 @@ namespace vis
             const int i0 = std::clamp(i1 - 1, 0, totalTimesteps_ - 1);
             const int i3 = std::clamp(i2 + 1, 0, totalTimesteps_ - 1);
 
-            // Fall back to linear if we don't have 4 distinct timesteps
+            // Needs 4 distinct timesteps, else linear
             if (i0 == i1 || i2 == i3) {
                 return interpolateLinear(t);
             }
@@ -115,7 +107,6 @@ namespace vis
             auto d2 = cache_->getTimestep(i2);
             auto d3 = cache_->getTimestep(i3);
 
-            // Fall back to linear if any of the 4 are missing
             if (!d0 || !d1 || !d2 || !d3) {
                 return interpolateLinear(t);
             }
@@ -123,8 +114,6 @@ namespace vis
             const float a = static_cast<float>(t - std::floor(t));
             return blendCatmullRom(*d0, *d1, *d2, *d3, a);
         }
-
-        // ── Blend specializations ────────────────────────────────────
 
         static std::shared_ptr<Volume3D> blendLinear(
             const Volume3D& a, const Volume3D& b, float alpha)

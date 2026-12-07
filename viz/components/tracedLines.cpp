@@ -48,19 +48,17 @@ namespace vis
         : _material(std::make_shared<StandardMaterial>())
     {
         _material->setName("tracedLines");
-        _material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));   // the vertex colours carry the colour
+        _material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));   // vertex colours carry the colour
         _material->setMetalness(0.0f);
         _material->setUseMetalness(true);
         _material->setGloss(0.4f);
-        // The tubes' vertex colours: values through a colormap, authored sRGB.
+        // Authored sRGB.
         constexpr uint64_t vertexColorsBit = 1ull << 21;
         _material->setShaderVariantKey(_material->shaderVariantKey() | vertexColorsBit);
         _material->setVertexColorGamma(true);
     }
 
     TracedLines::~TracedLines() = default;
-
-    // ── Seeds ──────────────────────────────────────────────────────────
 
     void TracedLines::setSeeds(std::vector<Vec3f> seeds)
     {
@@ -75,8 +73,6 @@ namespace vis
     void TracedLines::setSeedMax(const Vector3& value) { _seedMax = clamp01(value); }
     void TracedLines::setDirection(const Direction value) { _direction = value; }
     void TracedLines::setMaxSteps(const int value) { _maxSteps = std::clamp(value, 1, 1 << 20); }
-
-    // ── How it looks ───────────────────────────────────────────────────
 
     void TracedLines::setRadius(const float value) { _radius = std::clamp(value, 0.0f, 1.0f); }
     void TracedLines::setColorBy(const ColorBy value) { _colorBy = value; }
@@ -120,7 +116,6 @@ namespace vis
                 continue;   // not drawn, so not there to be picked
             }
             for (size_t i = 0; i + 1 < line.vertices.size(); ++i) {
-                // The point's distance from the segment between two vertices.
                 const Vec3f& a = line.vertices[i].position;
                 const Vec3f& b = line.vertices[i + 1].position;
                 const Vec3f ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
@@ -220,8 +215,6 @@ namespace vis
         const Domain3D* d = fieldDomain();
         return d ? std::max({d->extentX(), d->extentY(), d->extentZ()}) : 1.0f;
     }
-
-    // ── Tracing and building ───────────────────────────────────────────
 
     void TracedLines::initialize() { refresh(); }
     void TracedLines::update(float /*dt*/) { refresh(); }
@@ -344,9 +337,7 @@ namespace vis
             params.transferFn = presets::byName(names[static_cast<size_t>(_transferFunction)]);
         }
 
-        // The generator colours by each vertex's speed over [speedMin, speedMax]; by time or by
-        // the colour volume, the lines go in with those values in place of their speeds, over
-        // the values' own span.
+        // The generator colours by "speed", so time or volume values are written into that slot.
         const LineSet3D* source = &_lines;
         LineSet3D recoloured;
         if (_colorBy == ColorBy::Time) {
@@ -360,7 +351,6 @@ namespace vis
             params.speedMin = _lineTimeMin;
             params.speedMax = std::max(_lineTimeMax, _lineTimeMin + 1.0e-20f);
         } else if (byVolume) {
-            // Kept on the lines as a channel, named for what the volume measures.
             const LineChannel& channel = sampleChannel(_lines,
                 _colorVolume->quantity.empty() ? std::string("value") : _colorVolume->quantity, *_colorVolume,
                 _colorVolume->unit);
@@ -385,8 +375,7 @@ namespace vis
         if (!_selection) {
             tubes = TubeMeshGenerator{}.generate(*source, params);
         } else {
-            // By the selection: filtered lines left out; the rest in up to four lots, each drawn
-            // its own way (as it is or muted, at the radius or thicker) and joined into one mesh.
+            // Filtered lines are skipped; the rest are grouped by muted/highlighted and merged into one mesh.
             const bool muting = _selection->hasSelection();
             LineSet3D lots[4];   // bit 0: muted, bit 1: highlighted
             for (const auto& line : source->lines) {

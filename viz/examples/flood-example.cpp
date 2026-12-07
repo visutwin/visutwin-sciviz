@@ -1,15 +1,6 @@
 //
-// City Flood Response Twin — Interactive DEM Flood Visualization
-//
-// Demonstrates the flood isosurface pipeline:
-//   DEM loader -> terrain mesh -> flood volume -> GPU marching cubes ->
-//   water isosurface + sensor glyphs + a water level slider
-//
-// Visualizes the Ogre River DEM (Lielpechi, Latvia) with:
-//   - Viridis-colored terrain mesh from ESRI ASCII Grid
-//   - Semi-transparent blue water isosurface via GPU marching cubes
-//   - Hydro and meteorological sensor glyphs at station locations
-//   - Interactive water level threshold slider (the engine's widget kit)
+// City flood response twin: Ogre River DEM terrain, a GPU marching-cubes water surface, sensor
+// glyphs and a water-level slider.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -24,7 +15,7 @@
 #include <string>
 #include <vector>
 
-// The GPU marching cubes behind the water surface uses metal-cpp (its selectors: metalCppImplementation.cpp).
+// GPU marching cubes uses metal-cpp (selectors in metalCppImplementation.cpp).
 #include <QuartzCore/QuartzCore.hpp>
 
 #include "core/log.h"
@@ -36,8 +27,7 @@ namespace
 {
     using namespace visutwin::canvas;
 
-    // The Ogre River DEM: the first argument, or found under dem/ in the data search paths
-    // (loaders/dataPaths.h: VISUTWIN_DATA_PATH).
+    // DEM path: the first argument, else dem/ under the data search paths (VISUTWIN_DATA_PATH).
     constexpr const char* kDemFile = "ogres_upes_limenis_2m.asc";
 
     const Color kAccent(0.22f, 0.74f, 0.97f, 1.0f);
@@ -81,12 +71,8 @@ int main(int argc, char** argv)
     app->setLook({.ambient = Color(0.35f, 0.35f, 0.4f, 1.0f), .exposure = 1.1f, .skyboxMip = 2, .skyboxIntensity = 0.25f});
     app->scene().setDebugNormalMapsEnabled(false);
 
-    // ── Lights ───────────────────────────────────────────────────────────
-
     app->addLight(Vector3(50, 35, 0), 1.0f, Color(1.0f, 0.95f, 0.88f, 1.0f));    // key: warm sunlight
     app->addLight(Vector3(25, -130, 0), 0.35f, Color(0.7f, 0.8f, 1.0f, 1.0f));   // fill: cool sky
-
-    // ── Flood scene ──────────────────────────────────────────────────────
 
     spdlog::info("[Flood] Loading DEM and building scene...");
 
@@ -111,11 +97,8 @@ int main(int argc, char** argv)
     spdlog::info("[Flood] Scene created: elevation range [{:.1f}, {:.1f}] m",
         floodScene.minElevation, floodScene.maxElevation);
 
-    // ── Camera ───────────────────────────────────────────────────────────
-    //
-    // Scene is centered at origin by floodScene (CRS offset subtracted).
-    // Compute scene radius from known terrain extents rather than AABB
-    // (entity world transforms aren't flushed until the first render pass).
+    // Radius from known terrain extents: entity world transforms are not flushed before the first
+    // render, so the AABB is not usable yet. The scene is origin-centred.
 
     const float extX = static_cast<float>(floodScene.heightfield->extentX())
                        * floodParams.sceneScale * 0.5f;
@@ -129,7 +112,6 @@ int main(int argc, char** argv)
     const float sceneRadius = std::sqrt(extX * extX + extY * extY + extZ * extZ);
     const float initOrbitDist = std::max(sceneRadius * 2.5f, 30.0f);
 
-    // Scene is centered at origin — look from above and slightly to the side
     auto& camera = app->addOrbitCamera(extent, Vector3(0.0f, sceneRadius * 0.6f, initOrbitDist), 30.0f, 2.5f);
     camera.focusDistance = initOrbitDist;
     if (camera.camera && camera.camera->camera()) {
@@ -145,9 +127,6 @@ int main(int argc, char** argv)
     spdlog::info("[Camera] Scene extents: {:.1f} x {:.1f} x {:.2f}, radius: {:.1f}, orbit: {:.1f}",
         extX * 2.0f, extY * 2.0f, extZ * 2.0f, sceneRadius, initOrbitDist);
 
-    // ── Panels ───────────────────────────────────────────────────────────
-
-    // Water level slider state
     float waterLevel = floodParams.waterLevel;
     float lastAppliedWaterLevel = waterLevel;
     float gpuMcTimeMs = 0.0f;
@@ -182,9 +161,7 @@ int main(int argc, char** argv)
                                                 .width = 420.0f, .titleBar = false, .opacity = 0.0f});
     hints->label("F: Focus  R: Reset  T: TAA  N: Normals  ESC: Quit", {.color = Color(0.58f, 0.64f, 0.72f, 0.6f)});
 
-    // ── 3D sensor labels ─────────────────────────────────────────────────
-    // Sensor positions must be in origin-centered world coords.
-    // The root entity transforms CRS coords: worldPt = scale*(crsPos - center)
+    // Labels need origin-centred world coords: worldPt = scale * (crsPos - center).
     std::vector<SceneLabel> sensorLabels;
     if (floodScene.heightfield) {
         const auto& hf = *floodScene.heightfield;
@@ -229,8 +206,6 @@ int main(int argc, char** argv)
         }
     };
 
-    // ── Main loop ────────────────────────────────────────────────────────
-
     spdlog::info("");
     spdlog::info("=== City Flood Response Twin Ready ===");
     spdlog::info("Controls:");
@@ -240,7 +215,6 @@ int main(int argc, char** argv)
     spdlog::info("");
 
     app->run({}, [&](const float dt) {
-        // ── Update water level if slider changed ─────────────────────
         if (std::abs(waterLevel - lastAppliedWaterLevel) > 0.05f) {
             const auto t0 = std::chrono::high_resolution_clock::now();
 

@@ -3,9 +3,7 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The helpers that replaced viz's copies: the Halton sequence (six copies before) and the
-// colormaps (three hand-written viridis approximations and the presets' own tables before). Each
-// is checked against known values, and the presets against the tables they now read.
+// Shared Halton sequence and colormap helpers against known values; presets against their tables.
 
 #include <cmath>
 #include <iostream>

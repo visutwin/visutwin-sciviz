@@ -1,36 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
-//
-//
 #include "floodScene.h"
 
 
 namespace vis
 {
-    // ── Helper: create sensor data for Lielpechi ─────────────────────
-
     namespace detail_flood
     {
-        /// Approximate LKS-92 coordinates for Lielpechi stations.
-        /// These are within the Ogre River DEM extent (xll=536800, yll=295798).
-        /// Hydro station: 56°48'18.326"N, 24°42'55.091"E
-        /// Met station:   56°48'15.484"N, 24°42'50.402"E
-        ///
-        /// Using approximate LKS-92 TM projection for this area:
-        ///   X ≈ 538500, Y ≈ 296300 (hydro)
-        ///   X ≈ 538480, Y ≈ 296210 (met)
+        /// Lielpechi hydro and met stations at approximate LKS-92 coordinates in the Ogre River DEM.
         inline SensorDataSet createLielpechiSensors()
         {
             SensorDataSet data;
 
-            // Hydro station — water level sensor
             SensorDescriptor hydro;
             hydro.id = "HYDRO-40089";
             hydro.label = "Lielpechi Hydro";
             hydro.unit = "cm";
             hydro.type = SensorType::Scalar;
             hydro.position = {538500.0f, 296300.0f, 30.0f};  // approx LKS-92 + terrain elev
-            // Add some example water level readings
             hydro.timeSeries.addSample(0.0, {150.0f, 0, 0, 0});    // 150cm = normal
             hydro.timeSeries.addSample(3600.0, {180.0f, 0, 0, 0}); // rising
             hydro.timeSeries.addSample(7200.0, {250.0f, 0, 0, 0}); // flood
@@ -38,7 +25,6 @@ namespace vis
             hydro.timeSeries.addSample(14400.0, {280.0f, 0, 0, 0}); // receding
             data.addSensor(std::move(hydro));
 
-            // Met station — rainfall sensor
             SensorDescriptor met;
             met.id = "MET-30058";
             met.label = "Lielpechi Met";
@@ -69,7 +55,6 @@ namespace vis
             return result;
         }
 
-        // ── 1. Load DEM ──────────────────────────────────────────────
 
         auto demResult = loadEsriAsciiGrid(params.demPath);
         if (!demResult.success) {
@@ -86,7 +71,6 @@ namespace vis
         spdlog::info("[FloodScene] DEM loaded: {}x{}, elev=[{:.1f}, {:.1f}]",
             result.heightfield->cols, result.heightfield->rows, minElev, maxElev);
 
-        // ── 2. Generate terrain mesh ─────────────────────────────────
 
         TerrainMeshParams terrainParams;
         terrainParams.downsampleFactor = params.terrainDownsample;
@@ -108,7 +92,6 @@ namespace vis
             return result;
         }
 
-        // ── 3. Generate flood volume + isosurface ────────────────────
 
         result.volumeParams.waterLevel = params.waterLevel;
         result.volumeParams.downsampleFactor = params.volumeDownsample;
@@ -117,7 +100,6 @@ namespace vis
 
         auto floodVolume = generateFloodVolume(*result.heightfield, result.volumeParams);
 
-        // Initialize GPU marching cubes
         result.gpuMC = std::make_unique<GpuMarchingCubes>(device);
 
         if (floodVolume && result.gpuMC->isAvailable()) {
@@ -128,7 +110,6 @@ namespace vis
             result.waterBridge = result.gpuMC->extract(*floodVolume, mcParams, params.waterMaterial);
             spdlog::info("[FloodScene] Water isosurface created via GPU MC");
         } else if (floodVolume) {
-            // CPU fallback
             MarchingCubesParams mcParams;
             mcParams.isovalue = 0.0f;
             const auto isoMesh = MarchingCubes::extract(*floodVolume, mcParams);
@@ -137,7 +118,6 @@ namespace vis
                 isoMesh.triangleCount());
         }
 
-        // ── 4. Create sensor glyphs ──────────────────────────────────
 
         auto sensorData = detail_flood::createLielpechiSensors();
 
@@ -149,18 +129,15 @@ namespace vis
         sensorParams.metalness = 0.1f;
         sensorParams.gloss = 0.6f;
 
-        // Simple blue→red transfer function for sensors
         sensorParams.transferFn.addStop(0.0f, {0.0f, 0.4f, 1.0f, 1.0f});
         sensorParams.transferFn.addStop(0.5f, {1.0f, 1.0f, 0.0f, 1.0f});
         sensorParams.transferFn.addStop(1.0f, {1.0f, 0.0f, 0.0f, 1.0f});
 
         result.sensorGlyphs = createSensorGlyphs(sensorData, 0.0, sensorParams, device);
 
-        // ── 5. Build entity hierarchy ────────────────────────────────
 
         result.rootEntity = new Entity();
 
-        // Terrain entity
         result.terrainEntity = new Entity();
         {
             auto renderComp = std::make_unique<RenderComponent>(nullptr, result.terrainEntity);
@@ -177,7 +154,6 @@ namespace vis
         }
         result.rootEntity->addChild(result.terrainEntity);
 
-        // Water entity
         result.waterEntity = new Entity();
         if (result.waterBridge.mesh) {
             auto renderComp = std::make_unique<RenderComponent>(nullptr, result.waterEntity);
@@ -194,7 +170,6 @@ namespace vis
         }
         result.rootEntity->addChild(result.waterEntity);
 
-        // Sensor entities — one per sensor
         for (size_t i = 0; i < sensorData.sensors.size(); ++i) {
             if (i >= result.sensorGlyphs.meshes.size()) break;
 
@@ -211,18 +186,13 @@ namespace vis
                     std::move(renderComp), componentTypeID<RenderComponent>());
             }
 
-            // Position at sensor location
             const auto& pos = sensorData.sensors[i].position;
             sensorEntity->setLocalPosition(pos[0], pos[1], pos[2]);
             result.rootEntity->addChild(sensorEntity);
             result.sensorEntities.push_back(sensorEntity);
         }
 
-        // Apply scene scale AND center at origin.
-        // CRS coordinates are huge (e.g. X=536800, Y=295798) — we must offset
-        // so the scene is centered at the world origin for camera/rendering.
-        // Transform: worldPoint = position + scale * localPoint
-        //   position = -center * scale  ⇒  center maps to (0,0,0).
+        // CRS coordinates are huge, so offset by -center * scale to centre the scene at the origin.
         const double centerX = result.heightfield->xllcorner
                              + result.heightfield->extentX() * 0.5;
         const double centerY = result.heightfield->yllcorner
@@ -255,14 +225,12 @@ namespace vis
 
         scene.currentWaterLevel = newWaterLevel;
 
-        // Regenerate flood volume with new water level
         FloodVolumeParams volParams = scene.volumeParams;
         volParams.waterLevel = newWaterLevel;
 
         auto floodVolume = generateFloodVolume(*scene.heightfield, volParams);
         if (!floodVolume) return;
 
-        // Extract isosurface
         IsosurfaceBridgeResult newWaterBridge;
 
         if (scene.gpuMC && scene.gpuMC->isAvailable()) {
@@ -276,9 +244,7 @@ namespace vis
             newWaterBridge = createIsosurfaceMesh(device, isoMesh, waterMat);
         }
 
-        // Replace water entity: remove old, create new. Swapping the whole entity
-        // keeps the mesh, material and buffers replaced together, which is what a
-        // new isosurface needs (same approach as rebuildMode5 in the visual demo).
+        // Replace the whole water entity so mesh, material and buffers change together.
         if (scene.waterEntity) {
             const auto owned = scene.rootEntity->removeChild(scene.waterEntity);
             scene.waterEntity = nullptr;
@@ -300,7 +266,6 @@ namespace vis
         }
         scene.rootEntity->addChild(scene.waterEntity);
 
-        // Keep old bridge result alive, store new one
         scene.ownedWaterResults.push_back(std::move(scene.waterBridge));
         scene.waterBridge = std::move(newWaterBridge);
     }

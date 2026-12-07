@@ -30,10 +30,7 @@ namespace vis::io
             return s;
         }
 
-        // ── XML ─────────────────────────────────────────────────────────
-        //
-        // The subset VTK writes: elements, attributes, text, comments and the declaration. Text
-        // is kept as views into the file, so a large inline array is not copied.
+        // XML: the subset VTK writes. Text is kept as views into the file, so large inline arrays are not copied.
 
         struct Node
         {
@@ -98,9 +95,8 @@ namespace vis::io
             return out;
         }
 
-        /// Parses `s` into `top`'s children. The bytes of an <AppendedData> element are not XML
-        /// (raw ones may hold any byte): they run from the '_' after its tag to the file's last
-        /// </AppendedData>, and become the element's one run of text.
+        /// Parses `s` into `top`'s children. <AppendedData> bytes are not XML: they run from the '_'
+        /// after its tag to the file's last </AppendedData> and become the element's one text run.
         inline bool parseXml(const std::string_view s, Node& top, std::string& error)
         {
             std::vector<Node*> open{&top};
@@ -145,7 +141,6 @@ namespace vis::io
                     pos = end + 1;
                     continue;
                 }
-                // A start tag.
                 ++pos;
                 size_t nameEnd = pos;
                 while (nameEnd < s.size() && !isSpace(s[nameEnd]) && s[nameEnd] != '/' && s[nameEnd] != '>') ++nameEnd;
@@ -215,12 +210,7 @@ namespace vis::io
             return true;
         }
 
-        // ── zlib ────────────────────────────────────────────────────────
-        //
-        // Inflate (RFC 1951) in a zlib wrapper (RFC 1950), into a buffer whose size is known:
-        // the stream must fill it exactly and its Adler-32 must match. Canonical Huffman codes
-        // are decoded a bit at a time from per-length counts, the simplest correct way; it is
-        // not the fastest.
+        // zlib inflate into a buffer of known size: the stream must fill it exactly and match its Adler-32.
 
         class Inflater
         {
@@ -440,11 +430,10 @@ namespace vis::io
             int bitCount_ = 0;
         };
 
-        // ── base64 ──────────────────────────────────────────────────────
+        // base64
 
-        /// The first `n` bytes that `text` encodes, or nothing when it holds fewer. VTK encodes
-        /// a compressed array's header and its blocks as two base64 streams, one after the
-        /// other: decoding starts afresh after padding, so they read as one run of bytes.
+        /// The first `n` bytes `text` encodes, or nothing if fewer. Decoding restarts after padding, so
+        /// VTK's two streams (header, then blocks) read as one run of bytes.
         inline std::optional<std::vector<uint8_t>> base64Prefix(const std::string_view text, const size_t n)
         {
             if (text.size() / 4 + 1 < n / 3) return std::nullopt;   // before allocating
@@ -503,7 +492,7 @@ namespace vis::io
             return out;
         }
 
-        // ── Arrays ──────────────────────────────────────────────────────
+        // Arrays
 
         enum class DataType : uint8_t { Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Float32, Float64 };
 
@@ -628,7 +617,6 @@ namespace vis::io
                     return out;
                 }
 
-                // The bytes: a view into the file (raw appended data) or decoded base64.
                 const uint8_t* raw = nullptr;
                 size_t rawSize = 0;
                 std::string_view encoded;
@@ -652,7 +640,6 @@ namespace vis::io
                     return fail("format '" + format + "' is not read");
                 }
                 std::vector<uint8_t> decoded;
-                // The first `n` bytes of the array's stored form; null when there are fewer.
                 auto take = [&](const size_t n) -> const uint8_t* {
                     if (!isBase64) return n <= rawSize ? raw : nullptr;
                     auto bytes = base64Prefix(encoded, n);
@@ -832,7 +819,6 @@ namespace vis::io
         }
         const Vec3i d{int(dims[0]), int(dims[1]), int(dims[2])};
 
-        // The arrays the file has, and the two to read.
         const Node* pointData = piece->child("PointData");
         for (const Node* data : {pointData, piece->child("CellData")}) {
             if (!data) continue;
@@ -1099,7 +1085,7 @@ namespace vis::io
         return {out, {}};
     }
 
-    // ── Writing ─────────────────────────────────────────────────────────
+    // Writing
 
     namespace detail_vtkxml
     {

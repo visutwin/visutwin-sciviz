@@ -1,10 +1,10 @@
 # VisuTwin SciViz
 
-[![CI](https://github.com/visutwin/visutwin-viz/actions/workflows/ci.yml/badge.svg)](https://github.com/visutwin/visutwin-viz/actions/workflows/ci.yml)
+[![CI](https://github.com/visutwin/visutwin-sciviz/actions/workflows/ci.yml/badge.svg)](https://github.com/visutwin/visutwin-sciviz/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 
-**Scientific and in-situ visualization for digital twins: the `visutwin-viz`
+**Scientific and in-situ visualization for digital twins: the `visutwin-sciviz`
 layer of the VisuTwin stack, GPU-native and built on
 [VisuTwin Engine](https://github.com/visutwin/visutwin-engine).** Volume
 rendering, isosurfaces, stream tubes, glyphs, slices and unstructured grids are
@@ -20,7 +20,7 @@ that links nothing but the standard library.
 | Module | Repository | What it is |
 |---|---|---|
 | VisuTwin Engine | [visutwin-engine](https://github.com/visutwin/visutwin-engine) | The rendering engine: C++23, Metal and Vulkan, every shader once in Slang |
-| **VisuTwin SciViz** | **visutwin-viz** (this repository) | Scientific and in-situ visualization on the engine |
+| **VisuTwin SciViz** | **visutwin-sciviz** (this repository) | Scientific and in-situ visualization on the engine |
 | VisuTwin Geo | visutwin-geo | WGS84 ellipsoid, 3D Tiles, terrain tiling, globe camera, atmosphere |
 | VisuTwin Robotics | visutwin-robotics | URDF and MuJoCo pipelines for robot and biomechanics visualization |
 | VisuTwin.jl | VisuTwin.jl | Julia bindings over the C APIs of the engine and of SciViz |
@@ -56,7 +56,7 @@ You need CMake 3.28+, Ninja, [vcpkg](https://vcpkg.io/) and a C++23 compiler
 (Apple Clang from a current Xcode, or GCC 14).
 
 ```bash
-git clone https://github.com/visutwin/visutwin-viz.git && cd visutwin-viz
+git clone https://github.com/visutwin/visutwin-sciviz.git && cd visutwin-sciviz
 export VCPKG_ROOT=/path/to/vcpkg
 cmake --preset standalone && cmake --build --preset standalone
 ctest --preset standalone

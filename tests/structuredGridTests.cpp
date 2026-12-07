@@ -3,16 +3,11 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The rectilinear and curvilinear grids, each one implementation over a float or a Vec3f.
+// Rectilinear and curvilinear grids. Trilinear interpolation reproduces fields linear in x, y, z
+// exactly, so f = x + 2y + 3z and (x, 2y, -z) need no tolerance beyond rounding.
 //
-// Trilinear interpolation reproduces any field linear in x, y and z exactly, on any cell shape
-// the mapping is trilinear for, so the checks need no tolerance beyond rounding: f = x + 2y + 3z
-// and its vector (x, 2y, -z), sampled on stretched axes and on a sheared, translated grid.
-//
-// The curvilinear grid is also placed far from the origin. Its Newton iteration used to stop on a
-// residual under 1e-6 in world units, which float positions near 1000 resolve only by luck (their
-// spacing there is about 1e-4): 15% of the points inside such a grid sampled as zero. The test is
-// now relative to the cell and to the positions' own precision.
+// The curvilinear grid is also placed near 1000, where float spacing is ~1e-4: guards against
+// the Newton inversion using an absolute residual threshold (it must be relative).
 
 #include <cmath>
 #include <random>
@@ -37,8 +32,7 @@ namespace
         return near(a[0], b[0], tol) && near(a[1], b[1], tol) && near(a[2], b[2], tol);
     }
 
-    // A curved, translated 6x5x4 grid: sheared and bent (x' = x + 0.3y + 0.05yz, z' = z + 0.2x +
-    // 0.04xy), so its cells are genuinely trilinear, not parallelepipeds Newton solves in one step.
+    // Sheared and bent 6x5x4 grid, so cells are genuinely trilinear (not one-step parallelepipeds).
     template <class Grid>
     Grid curvilinear(const Vec3f& offset)
     {
@@ -57,7 +51,6 @@ namespace
         return g;
     }
 
-    // The point at parametric (u, v, w) of cell (i, j, k): the trilinear blend of its corners.
     template <class Grid>
     Vec3f pointIn(const Grid& g, const int i, const int j, const int k, const float u, const float v, const float w)
     {
@@ -116,7 +109,6 @@ int main()
             scalar.values.push_back(scalarAt(p));
             vector.values.push_back(vectorAt(p));
         }
-        // 1000 points inside the curved cells, at random interior parameters of random cells.
         std::mt19937 rng(7);
         std::uniform_real_distribution<float> unit(0.05f, 0.95f);
         bool exact = true;

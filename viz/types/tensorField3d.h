@@ -1,20 +1,6 @@
 //
-// 3D symmetric tensor field on a structured grid.
-//
-// A second-order symmetric tensor in 3D has 6 independent components:
-//
-//   | Sxx  Sxy  Sxz |
-//   | Sxy  Syy  Syz |
-//   | Sxz  Syz  Szz |
-//
-// Stored per-voxel as Vec6f = {Sxx, Syy, Szz, Sxy, Sxz, Syz} (Voigt notation).
-//
-// Eigendecomposition of the symmetric 3×3 matrix yields three real
-// eigenvalues (λ1 ≥ λ2 ≥ λ3) and orthogonal eigenvectors.  This is
-// the basis for tensor glyph visualization (superquadrics, ellipsoids).
-//
-// Applications: stress/strain fields, diffusion tensors (DTI),
-// Reynolds stress, rate-of-strain, structure tensors.
+// 3D symmetric tensor field on a structured grid, stored per voxel in Voigt order
+// {Sxx, Syy, Szz, Sxy, Sxz, Syz}, with eigendecomposition for tensor glyphs.
 //
 #pragma once
 
@@ -30,11 +16,9 @@
 namespace vis
 {
 
-/// Six independent components of a symmetric 3×3 tensor (Voigt notation).
-/// Order: {Sxx, Syy, Szz, Sxy, Sxz, Syz}
+/// Symmetric 3x3 tensor in Voigt order {Sxx, Syy, Szz, Sxy, Sxz, Syz}.
 using Vec6f = std::array<float, 6>;
 
-/// Eigendecomposition result: 3 eigenvalues + 3 eigenvectors.
 struct TensorEigen
 {
     std::array<float, 3> eigenvalues{0.0f, 0.0f, 0.0f};  ///< Sorted: λ1 ≥ λ2 ≥ λ3.
@@ -45,7 +29,6 @@ struct TensorEigen
     };
 };
 
-/// Symmetric 3×3 tensor operations.
 namespace tensor
 {
     /// Unpack Voigt (6-component) to full 3×3 symmetric matrix [row-major].
@@ -59,7 +42,6 @@ namespace tensor
                 t[4], t[5], t[2]};
     }
 
-    /// Trace = Sxx + Syy + Szz.
     inline float trace(const Vec6f& t) { return t[0] + t[1] + t[2]; }
 
     /// Von Mises equivalent stress.
@@ -71,20 +53,16 @@ namespace tensor
                                  (szz-sxx)*(szz-sxx)) + 3.0f*(sxy*sxy + sxz*sxz + syz*syz));
     }
 
-    /// Frobenius norm = sqrt(sum of squares of all components).
     inline float frobeniusNorm(const Vec6f& t)
     {
         return std::sqrt(t[0]*t[0] + t[1]*t[1] + t[2]*t[2] +
                          2.0f*(t[3]*t[3] + t[4]*t[4] + t[5]*t[5]));
     }
 
-    /// Eigendecomposition of a symmetric 3×3 matrix.
-    /// Uses the closed-form trigonometric (Cardano) method for real eigenvalues.
-    /// Returns eigenvalues sorted in descending order with orthonormal eigenvectors.
+    /// Eigenvalues sorted descending, with orthonormal eigenvectors.
     inline TensorEigen eigendecompose(const Vec6f& t)
     {
-        // The shared robust solver: exact for repeated eigenvalues (isotropic and uniaxial
-        // tensors), where the closed form this used to have fell back to a mean and a fixed axis.
+        // Shared robust solver: exact for repeated eigenvalues (isotropic, uniaxial tensors).
         const auto e = vecmath::symmetricEigen(t[0], t[1], t[2], t[3], t[4], t[5]);
         TensorEigen result;
         result.eigenvalues = e.values;
@@ -94,7 +72,6 @@ namespace tensor
 
 } // namespace tensor
 
-/// Structured 3D symmetric tensor field.
 struct TensorField3D
 {
     Vec3i dims{0, 0, 0};
@@ -193,8 +170,7 @@ struct TensorField3D
     }
 };
 
-/// Generate a synthetic stress field for testing.
-/// Creates an axial tension + torsion field around the Y axis.
+/// Synthetic stress field for tests: axial tension + torsion around Y.
 inline TensorField3D generateTestTensorField(
     const Vec3i& dims = {8, 8, 8},
     const Domain3D& domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}})

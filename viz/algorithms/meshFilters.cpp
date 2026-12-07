@@ -42,13 +42,9 @@ namespace vis
         /// Whether no vertex is shared between triangles (what marching cubes gives).
         inline bool isSoup(const IsosurfaceMesh& mesh) { return !mesh.indices.empty() && mesh.vertices.size() == mesh.indices.size(); }
 
-        /// "At one position" is exactly there for a mesh that shares vertices: where two of its
-        /// vertices are apart at all, the extractor meant two (flying edges puts several within
-        /// a hair of a grid point the surface passes through, and taking them for one would
-        /// pinch the surface). In a triangle soup it is within a few units in the last place:
-        /// marching cubes computes a vertex on a shared edge once for each cell around it, and
-        /// the results differ in their last bits. Those are binned in a grid of cells eight
-        /// tolerances wide; one near a cell's wall is looked for in the cells across it too.
+        /// Mesh sharing vertices: "same position" is exact (flying edges puts distinct vertices a hair
+        /// apart). Triangle soup (marching cubes): within a few ULPs, binned in cells 8 tolerances wide
+        /// and checked across neighbouring cell walls.
         Classes positionClasses(const IsosurfaceMesh& mesh)
         {
             if (!isSoup(mesh)) {
@@ -231,7 +227,6 @@ namespace vis
                 }
             }
         }
-        // Number the roots, sum the areas, then renumber by area.
         std::vector<uint32_t> regionOfRoot(classes.count, UINT32_MAX);
         std::vector<double> area;
         std::vector<uint32_t> counts;
@@ -299,13 +294,9 @@ namespace vis
             [&](const size_t t) { return regions.triangles[regions.ofTriangle[t]] >= minTriangles; });
     }
 
-    // ── Clipping ────────────────────────────────────────────────────────
-
     namespace detail_mesh
     {
-        /// Ear clipping of one outer ring with holes, in the plane. Points are (x, y) with an id
-        /// the triangles are emitted in; the outer ring must be counter-clockwise, the holes
-        /// clockwise. Quadratic in the ring's length.
+        /// Ear clipping of a CCW outer ring with CW holes, emitting triangles by point id. O(n^2).
         class EarClipper
         {
         public:
@@ -357,10 +348,8 @@ namespace vis
                     if (ear != stop) {
                         continue;
                     }
-                    // No ear in a whole turn: cut a corner anyway, so this always ends. A flat one
-                    // first (points in a line, or one on another: a triangle with no area, which
-                    // keeps the cap joined to every point of the cut), else the first convex one
-                    // (the ring crosses itself, as a cut through a surface that does can).
+                    // No ear in a whole turn: cut a corner anyway so this terminates, preferring a
+                    // flat one (keeps the cap joined to every cut point), else the first convex one.
                     int victim = -1;
                     int p = ear;
                     do {
@@ -542,9 +531,8 @@ namespace vis
             }
         };
 
-        /// What a clip leaves of a mesh: the part where `level` (a value at each vertex) is not
-        /// negative. onSegment(key, position, key, position) is told of each segment of the cut,
-        /// its ends named by the edge (of classes) they are on.
+        /// Keeps the part where `level` (per vertex) >= 0; onSegment is told of each cut segment,
+        /// its ends keyed by the edge they lie on.
         template <class Segment>
         IsosurfaceMesh clipByLevel(const IsosurfaceMesh& mesh, const std::span<const float> levels, const Classes& classes,
             Segment&& onSegment)
@@ -553,8 +541,7 @@ namespace vis
             if (levels.size() < mesh.vertices.size()) {
                 return out;
             }
-            // A vertex the cut passes within a millionth of the level's range is on it: no
-            // sliver is cut off beside it.
+            // Vertices within 1e-6 of the level's range count as on the cut, avoiding slivers.
             float largest = 0.0f;
             for (const float l : levels) {
                 if (std::isfinite(l)) largest = std::max(largest, std::abs(l));
@@ -677,8 +664,7 @@ namespace vis
         }
         const Classes classes = positionClasses(mesh);
 
-        // The cut's points (one for each crossed edge, by the classes of its ends) and its
-        // segments, each directed as the kept triangle it bounds goes round.
+        // Cut points (one per crossed edge) and segments, directed as their kept triangle winds.
         std::vector<Vec3f> points;
         std::vector<std::array<uint32_t, 2>> segments;
         std::unordered_map<uint64_t, uint32_t> pointOf;
@@ -708,9 +694,8 @@ namespace vis
         const Vec3f u = vecmath::normalize(cross(helper, n));
         const Vec3f v = cross(n, u);
 
-        // Walk the closed loops along the segments. Where several leave a point (the surface
-        // touches itself there) any unused one is taken: the loops then touch at that point,
-        // which the triangulation bears. A walk that cannot go on (an open cut) is dropped.
+        // Walk closed loops along the segments. Where several leave a point (the surface touches itself)
+        // any unused one is taken; an open walk is dropped.
         std::vector<uint32_t> first(points.size() + 1, 0);
         for (const auto& segment : segments) {
             ++first[segment[0] + 1];
@@ -778,9 +763,8 @@ namespace vis
             loops.push_back(std::move(loop));
         }
 
-        // A loop inside an even number of others bounds a filled region; inside an odd number,
-        // a hole of the smallest loop around it. That needs no assumption on how the surface is
-        // wound.
+        // Inside an even number of loops: a filled region; odd: a hole of the smallest enclosing loop.
+        // Needs no assumption about the surface's winding.
         for (size_t i = 0; i < loops.size(); ++i) {
             // A point of the loop that is not on another loop: any, the loops being disjoint.
             const auto& probe = loops[i].points[0];
@@ -861,8 +845,7 @@ namespace vis
             }
             i = j;
         }
-        // Neighbours of each class: all of them inside the surface, those along the open edge
-        // on it.
+        // Neighbours of each class: all for interior vertices, only open-edge ones for boundary vertices.
         std::vector<uint32_t> first(classes.count + 1, 0);
         auto linked = [&](const std::pair<uint64_t, bool>& e, const uint32_t v) { return !onBoundary[v] || e.second; };
         for (const auto& e : unique) {
@@ -1078,8 +1061,7 @@ namespace vis
             out.erase(std::unique(out.begin(), out.end()), out.end());
         };
 
-        // The surface's area is the scale an error is read against: a mean triangle's quadric
-        // error for a displacement e is its area times e squared.
+        // Errors are read against the mean triangle area: quadric error ~ area * e^2.
         const double maxCost = std::isfinite(params.maxError)
             ? double(params.maxError) * double(params.maxError) : std::numeric_limits<double>::infinity();
         size_t alive = triangleCount;
@@ -1101,8 +1083,7 @@ namespace vis
             if (weight > 0.0 && cost / weight > maxCost) {
                 break;
             }
-            // The triangles on the edge, and the link condition: the ends share exactly the
-            // vertices opposite the edge, or the collapse would pinch the surface.
+            // Link condition: the ends share exactly the vertices opposite the edge, else the collapse pinches.
             int shared = 0;
             for (const uint32_t t : trianglesOf[u]) {
                 const auto& tri = triangles[t];
@@ -1133,8 +1114,7 @@ namespace vis
                     }
                     const D3 n0 = crossD(subD(before[1], before[0]), subD(before[2], before[0]));
                     const D3 n1 = crossD(subD(after[1], after[0]), subD(after[2], after[0]));
-                    // Nor become a sliver (unless it was a worse one): twice its area against its
-                    // edges' squares, 0.29 for an equilateral triangle.
+                    // Nor become a sliver (unless it was worse): 2*area / sum of squared edges, 0.29 equilateral.
                     auto shape = [&](const std::array<D3, 3>& p, const D3& n) {
                         const D3 e0 = subD(p[1], p[0]), e1 = subD(p[2], p[1]), e2 = subD(p[0], p[2]);
                         const double edges = dotD(e0, e0) + dotD(e1, e1) + dotD(e2, e2);

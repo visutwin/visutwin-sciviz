@@ -3,14 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Marching squares (ContourExtractor3D::marchingSquares) on one cell, every configuration.
-//
-// The lookup table must match the corner bits the classification sets: a table written for
-// another corner order cuts edges with no crossing, whose interpolated points then clamp to
-// a cell corner. So each configuration is checked edge by edge: every edge whose two corners
-// classify differently is cut exactly once, and no other edge is. The two saddles are
-// checked for the side they resolve to: the inside corners join through the centre when the
-// cell-centre average is inside, and are cut off separately when it is not.
+// Marching squares on one cell, every configuration: exactly the edges whose corners differ are cut
+// (a table for another corner order would cut wrong edges), and saddles resolve by the centre average.
 
 #include <algorithm>
 #include <cmath>
@@ -27,8 +21,7 @@ using namespace vis::test;
 
 namespace
 {
-    // The edge of the unit cell a point lies on: 0 bottom, 1 right, 2 top, 3 left; -1 for a
-    // corner or a point on no edge.
+    // 0 bottom, 1 right, 2 top, 3 left; -1 for a corner or no edge.
     int edgeOf(const Vec3f& p)
     {
         constexpr float e = 1e-5f;
@@ -42,8 +35,7 @@ namespace
         return -1;
     }
 
-    // One cell with corners v0 (0,0), v1 (1,0), v2 (0,1), v3 (1,1): corner c is 1 when bit c
-    // of `config` is set, 0 otherwise.
+    // Corners v0 (0,0), v1 (1,0), v2 (0,1), v3 (1,1); corner c is bit c of `config`.
     SliceImage2D cell(const int config)
     {
         SliceImage2D slice;

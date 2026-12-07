@@ -3,11 +3,8 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// The 2D and 3D integral-line tracers and integrators share one core (integralLineCore.h): the
-// steps, the loop and the ways a line ends. So a flow in the plane traced in 2D and the same
-// flow in a 3D field traced in its z = 0 plane give the same line, point for point; and the
-// steps match their textbook polynomials on dx/dt = -x, where one step of an order-p method
-// multiplies x by the first p + 1 terms of exp(-h).
+// The 2D and 3D tracers share one core, so a planar flow traced in 2D and in a 3D field's z = 0
+// plane must match point for point; steps are checked against their textbook polynomials on dx/dt = -x.
 
 #include <cmath>
 #include <iostream>
@@ -122,8 +119,7 @@ int main()
                   std::abs(static_cast<float>(circle.vertices.size()) - once) < 3.0f,
             "closeLoops: a circle ends where it started, once round (not 2000 steps each way)");
 
-        // Spiralling into a sink at the origin: the field vanishes there, so steps shrink until
-        // they stop advancing; the line ends instead of piling up points.
+        // Spiral into a sink where the field vanishes: the line must end, not pile up points.
         IntegralLineTrace2DParams q;
         q.steps = 20000;
         q.stepSize = 0.05f;
@@ -218,8 +214,7 @@ int main()
             "a seed outside the domain gives no line, and says so both ways");
         check(std::string(lineEndName(LineEnd::LeftDomain)) == "leftDomain", "the reasons have names");
 
-        // A pathline in a uniform wind (1, 0, 0) over [-1, 1]^3: it may span 0.5 of time, or
-        // blow out of the box at x = 1 first.
+        // Uniform wind (1, 0, 0) over [-1, 1]^3: ends at 0.5 time or at the x = 1 wall, whichever first.
         const TimeVaryingSampler3D wind = [](const Vec3f&, float) { return Vec3f{1.0f, 0.0f, 0.0f}; };
         const Domain3D box{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
         PathlineTraceParams q;
@@ -287,8 +282,7 @@ int main()
 
     std::cout << "\nsteps in cell lengths\n";
     {
-        // A grid 24 cells long in x, each 1.3 times the one before (the last some 400 times the
-        // first), thin in y and z so that a cell's length is mostly its width in x; the flow along x.
+        // 24 cells in x, each 1.3x the previous, thin in y/z; flow along x.
         RectilinearVectorField3D graded;
         float x = 0.0f, width = 1.0f;
         graded.xCoords.push_back(0.0f);

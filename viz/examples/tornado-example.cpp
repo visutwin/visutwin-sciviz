@@ -1,9 +1,6 @@
 //
-// Tornado Streamtube Visualization Demo
-//
-// Demonstrates the full 3D visualization pipeline:
-//   Procedural tornado vector field -> Halton seed points -> RK4 streamlines ->
-//   Tube mesh with velocity-mapped colors -> PBR Metal rendering with vertex colors
+// Tornado streamtubes: an analytic vortex field, Halton seeds, RK4 streamlines and velocity-coloured
+// tubes (or wide lines).
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -38,10 +35,7 @@ int main()
     app->scene().setDebugNormalMapsEnabled(false);
     app->addKeyAndFillLights();
 
-    // ── Tornado visualization ───────────────────────────────────────────
-
     vis::TornadoSceneParams tornadoParams;
-    // Seed domain spanning a nice cube
     tornadoParams.domainMinX = -1.0f;
     tornadoParams.domainMinY = -1.0f;
     tornadoParams.domainMinZ = -1.0f;
@@ -49,36 +43,28 @@ int main()
     tornadoParams.domainMaxY =  1.0f;
     tornadoParams.domainMaxZ =  1.0f;
 
-    // Expand the trace domain so streamlines aren't clipped at the seed boundary.
-    // The tornado is analytic and can be evaluated anywhere — a larger trace domain
-    // lets lines spiral naturally instead of being cut short at the domain wall.
+    // The field is analytic, so trace beyond the seed box to avoid cutting lines at its wall.
     tornadoParams.traceDomainExpand = 3.0f;
 
-    // More seeds for a denser visualization
     tornadoParams.seedCountX = 7;
     tornadoParams.seedCountY = 7;
     tornadoParams.seedCountZ = 7;
 
-    // Integration: longer traces for more fluid, continuous appearance
     tornadoParams.traceParams.steps = 1200;
     tornadoParams.traceParams.stepSize = 0.004f;
 
-    // Tube mesh: slightly thicker tubes with more segments for smoother look
-    // capEnds=false (default) avoids visible flat discs at tube endpoints
     tornadoParams.tubeParams.radius = 0.01f;
     tornadoParams.tubeParams.segments = 8;
     tornadoParams.tubeParams.colorFn = &vis::heatTransferFunction;
 
-    // Material: slightly glossy, non-metallic PBR
     tornadoParams.materialParams.metalness = 0.05f;
     tornadoParams.materialParams.gloss = 0.7f;
     tornadoParams.materialParams.twoSidedLighting = false;
 
-    // Scale to a comfortable viewing size
     tornadoParams.scale = 12.0f;
     tornadoParams.posY = 0.0f;
 
-    // Build both representations from one trace. Tubes are shown first; L swaps.
+    // Both representations from one trace; tubes first, L swaps.
     tornadoParams.buildTubes = true;
     tornadoParams.buildWideLines = true;
     tornadoParams.initialRepresentation = vis::TornadoRepresentation::Tubes;
@@ -98,12 +84,8 @@ int main()
 
     int colorSource = 0;
 
-    // ── Camera ──────────────────────────────────────────────────────────
-
     auto& camera = app->addOrbitCamera(vis::example::entityBounds(tornadoEntity), Vector3(0.0f, 10.0f, 25.0f));
     camera.focusDistance = std::max(camera.radius * 2.0f, 8.0f);
-
-    // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("Render: N normal-debug, T toggle TAA, Y TAA quality, [ ] TAA jitter");
@@ -125,8 +107,7 @@ int main()
                 vis::WideLineStyle style = tornadoParams.wideLineStyle;
                 switch (colorSource) {
                 case 1:
-                    // Angular rate spans many decades in a vortex, so the ramp has
-                    // to be logarithmic to show anything but the core.
+                    // Angular rate spans decades in a vortex, so a log ramp is needed to show more than the core.
                     style.scalar = vis::lineScalars::angularRate();
                     style.colorMap = vis::lineColorMaps::tealOrange();
                     style.range.logScalar = true;

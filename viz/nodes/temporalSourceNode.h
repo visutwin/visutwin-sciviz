@@ -1,10 +1,6 @@
 //
-// Dataflow nodes for temporal navigation.
-//
-// TemporalVolumeSourceNode  — produces time-interpolated Volume3D
-// TemporalStatisticsNode    — produces temporal-statistics Volume3D
-//
-// Both wrap TimestepCache and drive prefetching from EvalContext.
+// Temporal dataflow nodes over a TimestepCache: TemporalVolumeSourceNode (time-interpolated
+// Volume3D) and TemporalStatisticsNode (statistics over a sliding window). Both drive prefetching.
 //
 
 #pragma once
@@ -20,11 +16,7 @@
 
 namespace vis
 {
-    /// Dataflow source node producing time-interpolated Volume3D.
-    ///
-    /// Reads EvalContext::timestep to determine the continuous time position,
-    /// calls the TemporalInterpolator to blend cached timesteps, and drives
-    /// prefetching on each evaluate() call.
+    /// Interpolates cached timesteps at EvalContext::timestep (continuous time).
     class TemporalVolumeSourceNode final : public DataflowNode
     {
     public:
@@ -51,13 +43,11 @@ namespace vis
         {
             if (outIdx != 0 || !cache_) return {};
 
-            // Drive prefetching
             cache_->updatePrefetch(
                 ctx.timestepIndex,
                 ctx.playbackDirection,
                 ctx.frame);
 
-            // Interpolate at the current continuous time
             interpolator_.setMode(interpMode_);
             auto vol = interpolator_.interpolate(ctx.timestep);
             if (!vol) return {};
@@ -75,10 +65,8 @@ namespace vis
         PortDesc out_[1]{{"volume", type_id<Volume3D>()}};
     };
 
-    /// Dataflow node producing temporal statistics as a Volume3D.
-    ///
-    /// Reads EvalContext::computeTemporalStats, timestepIndex, and statsWindowSize
-    /// to compute the requested statistic over a sliding time window.
+    /// Statistic over a sliding window, from EvalContext::computeTemporalStats, timestepIndex
+    /// and statsWindowSize.
     class TemporalStatisticsNode final : public DataflowNode
     {
     public:

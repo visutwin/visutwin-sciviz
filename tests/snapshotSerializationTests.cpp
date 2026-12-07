@@ -6,10 +6,8 @@
 // The in-situ snapshot wire format: a snapshot survives a round trip, and a message that
 // lies about its layout is refused instead of read past its end.
 //
-// The messages come from another process (or another machine), so every offset and length
-// in them is untrusted. A bounds check written as `offset + length > size` passes for an
-// offset near 2^64 whose sum wraps to a small number, and the read that follows lands
-// before the buffer; these tests build such messages by editing a valid one.
+// Offsets and lengths come from another process, so these tests forge messages whose
+// `offset + length` wraps around 2^64 and must be refused.
 
 #include <cstring>
 #include <iostream>

@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// Registry helpers that convert a type-erased AnyData into an abstract
-// IVectorField3D / IScalarField3D.
-//
-// Why a helper rather than a polymorphic AnyData::get<Base>():
-//   AnyData stores values tagged by exact typeid (no RTTI walk). A
-//   polymorphic lookup would require either storing the base-class
-//   pointer alongside every value or adding a type-info table. The
-//   helpers below are a simpler, zero-cost alternative — each branch
-//   tests an exact type tag and the resulting shared_ptr is implicitly
-//   converted to the base class pointer (UB-free because we go through
-//   the concrete shared_ptr<Derived> before the upcast).
-//
-// Adding a new grid type is now a one-line edit here instead of a new
-// branch in every consumer node.
-//
+// Converts a type-erased AnyData into IVectorField3D / IScalarField3D. AnyData tags values by exact
+// typeid, so each registered type is tried explicitly; register new grid types here.
 
 #pragma once
 
@@ -33,11 +20,7 @@
 
 namespace vis
 {
-    /// Convert an AnyData value holding any registered vector-field type
-    /// into a `shared_ptr<const IVectorField3D>`.
-    ///
-    /// Returns nullptr if the AnyData is empty, invalid, or holds a type
-    /// not registered below.
+    /// nullptr if empty or not a registered vector-field type.
     [[nodiscard]] inline std::shared_ptr<const IVectorField3D>
     asVectorField3D(const AnyData& any)
     {
@@ -45,9 +28,6 @@ namespace vis
             return nullptr;
         }
 
-        // Exact-tag dispatch. Each branch retrieves the concrete
-        // shared_ptr<Derived> and relies on the implicit derived-to-base
-        // shared_ptr conversion to return the interface view.
         if (any.is<VectorField3D>()) {
             return any.get<VectorField3D>();
         }
@@ -66,11 +46,7 @@ namespace vis
         return nullptr;
     }
 
-    /// Convert an AnyData value holding any registered scalar-field type
-    /// into a `shared_ptr<const IScalarField3D>`.
-    ///
-    /// Returns nullptr if the AnyData is empty, invalid, or holds a type
-    /// not registered below.
+    /// nullptr if empty or not a registered scalar-field type.
     [[nodiscard]] inline std::shared_ptr<const IScalarField3D>
     asScalarField3D(const AnyData& any)
     {
@@ -93,25 +69,14 @@ namespace vis
         return nullptr;
     }
 
-    // ── Time-varying sampler registry ─────────────────────────────────
-    //
-    // Pathline / streakline / FTLE nodes integrate through physical time
-    // and need a sampler of the form v = f(x, t). Only AnalyticVectorField3D
-    // truly varies velocity with `t` — every other concrete field is
-    // steady (time parameter ignored). This helper encodes that once so
-    // the consumer nodes never have to special-case analytic fields.
-    //
-    // On success the optional `outBounds` receives the source field's
-    // bounding box and an empty sampler is returned if no registered
-    // type matches.
+    // v = f(x, t) for pathline/FTLE nodes. Only AnalyticVectorField3D depends on t; others are steady.
+    // Empty sampler if no registered type matches; `outBounds` gets the field's bounds.
 
     [[nodiscard]] inline TimeVaryingSampler3D
     asTimeVaryingSampler3D(const AnyData& any,
                            Domain3D* outBounds = nullptr,
                            const bool normalize = false)
     {
-        // Analytic fields: forward time to the procedural sampleFn so
-        // features like a swaying tornado centre actually move with t.
         if (any.is<AnalyticVectorField3D>()) {
             auto field = any.get<AnalyticVectorField3D>();
             if (!field || !field->valid()) {
@@ -123,9 +88,7 @@ namespace vis
             return makeTimeVaryingSampler(*field, normalize);
         }
 
-        // Every other registered type is steady — wrap its sampleAt()
-        // into a sampler that ignores the time parameter. The shared_ptr
-        // capture keeps the field alive for the lifetime of the sampler.
+        // The shared_ptr capture keeps the field alive as long as the sampler.
         auto field = asVectorField3D(any);
         if (!field || !field->isValid()) {
             return {};

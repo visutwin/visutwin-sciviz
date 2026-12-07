@@ -3,12 +3,9 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
-// The slice, glyphs and unstructuredGrid components on a real engine with the engine's null graphics
-// device, reached by name through the property table as the C API and Julia reach them. Each is
-// given a field whose picture is known, so what it drew can be checked from the drawn mesh's box
-// and from what it reports: a slice is cut to the volume's box, glyphs are as many as the stride
-// leaves and as large as the scale says, an unstructured grid is narrowed by its threshold and
-// its clip. And each redoes its work only when something that shapes the picture changed.
+// The slice, glyphs and unstructuredGrid components on the null graphics device, driven through
+// the property table. Fields with a known picture are checked via the drawn mesh's box and
+// reported counts, and each component must rebuild only when its inputs change.
 
 #include <cmath>
 #include <iostream>
@@ -160,8 +157,7 @@ int main()
         check(slice->computeCount() == 2 && box(*e, Vector3(0.5f, 0, 0), Vector3(0, 2, 1)) &&
                   near(slice->valueMin(), 0.5f, 1e-4f) && near(slice->valueMax(), 0.5f, 1e-4f),
             "across x at three quarters of the box: the plane x = 0.5, where the value is 0.5");
-        // Oblique: the plane x = z through the centre meets the box in a rectangle 2 sqrt 2 by 4,
-        // though the sampled rectangle reaches further.
+        // Oblique plane x = z: the cut is 2 sqrt 2 by 4, though the sampled rectangle reaches further.
         write(*e, "slice.position", Vector3(0.5f, 0.5f, 0.5f));
         write(*e, "slice.normal", Vector3(1.0f, 0.0f, -1.0f));
         engine->update(frame);
@@ -214,8 +210,7 @@ int main()
         check(near(read<float>(*e, "glyphs.valueMin"), 1.0f, 1e-5f) && near(read<float>(*e, "glyphs.valueMax"), 3.0f, 1e-5f) &&
                   glyphs->colorScale().valid && glyphs->colorScale().quantity == "speed",
             "coloured by speed, across the field's own range");
-        // Stride 8: samples 0 and 8 an axis, the fastest at x = 8. An arrow there is the scale
-        // long (0.2 of a box 2 across) and points along +x.
+        // Stride 8: the fastest sample is at x = 8; its arrow is the scale long (0.2 of the box) along +x.
         write(*e, "glyphs.stride", 8);
         engine->update(frame);
         {
@@ -246,7 +241,7 @@ int main()
         write(*e, "glyphs.stride", 4);
         engine->update(frame);
         {
-            // Two an axis, at samples 0 and 4; each ellipsoid 0.2 by 0.2 * 2/3 by 0.2 / 3.
+            // Two per axis; ellipsoids 0.2 by 0.2 * 2/3 by 0.2 / 3.
             const float first = -1.0f + 0.5f / 5.0f * 2.0f, last = -1.0f + 4.5f / 5.0f * 2.0f;
             const float middle = 0.5f * (first + last), reach = 0.5f * (last - first);
             check(glyphs->glyphCount() == 8 && !glyphs->field() &&

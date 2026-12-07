@@ -3,14 +3,8 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// A cube of cells of every kind, for the tests of unstructured grids: n^3 boxes over [-1, 1]^3,
-// each a hexahedron, two wedges, or six pyramids about a vertex at its centre. Whole columns
-// (along z) are wedges, so that wedges meet in triangles; the other columns alternate hexahedra
-// and pyramids. Every face between two cells is one both have: wedges meet hexahedra and pyramids
-// in quadrilaterals, hexahedra meet pyramids in quadrilaterals, wedges meet wedges in both.
-//
-// Its vertices can be numbered at random, which a grid from a mesh generator's are: how cells are
-// split into tetrahedra depends on the numbers.
+// A conforming cube of mixed cells (hexahedra, wedge columns, pyramids) over [-1, 1]^3 for
+// unstructured-grid tests. Vertices may be numbered randomly, since tetrahedral splits depend on numbering.
 
 #pragma once
 
@@ -28,7 +22,7 @@ namespace vis::test
 {
     enum class MixedCells
     {
-        All,          ///< hexahedra, wedges and pyramids
+        All,
         Hexahedra,
         Wedges,
         Pyramids

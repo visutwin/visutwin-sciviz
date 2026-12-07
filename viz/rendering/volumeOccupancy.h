@@ -3,23 +3,12 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Which parts of a volume a raymarch can pass over: the volume's box is cut into a coarse grid
-// of cells, each cell keeps the smallest and largest value a sample in it can read
-// (VolumeRangeGrid, made once a volume), and a cell is marked occupied when something between
-// the two would show under the look in use (VolumeVisibility: the opacity ramp or the transfer
-// function's alpha over the value window, an isosurface's isovalue). A ray then jumps over the
-// cells that are not (VolumeSkipComponent in volumeShaderComponents.h).
-//
-// It is conservative, so the picture is the one marching every sample gives: a cell's range
-// takes in a ring of samples around it (texture filtering rounds a sample's place a little), and
-// what cannot be told is taken to show.
-//
-// The cells are fractions of the box, not of one volume's samples: the volumes mixed into one
-// march (volumeRender's channels) lie over the first one's box with sample counts of their own,
-// and each gives a range grid over the same cells.
-//
-// Follows the idea of the block min/max structures VTK's volume mappers skip space with; no VTK
-// code is included.
+// Empty-space skipping for raymarching: a coarse grid of cells over the volume's box keeps each
+// cell's value range (VolumeRangeGrid), and a cell is occupied when that range could show under
+// the current look (VolumeVisibility). Rays skip unoccupied cells (VolumeSkipComponent).
+// Conservative: ranges include a ring of neighbouring samples and unknowns count as visible.
+// Cells are box fractions so channels with other sample counts share them. After VTK's block
+// min/max space skipping.
 //
 #pragma once
 
@@ -115,7 +104,6 @@ namespace vis
         }
         const float inf = std::numeric_limits<float>::infinity();
         auto present = [&volume](const size_t i) { return !volume.isMissing(i) && std::isfinite(volume.data[i]); };
-        // One axis at a time: x into cells, then y, then z.
         std::vector<float> loX, hiX, loY, hiY;
         gather(volume.dims, 0, grid.cells[0],
             [&](const size_t i) { return present(i) ? volume.data[i] : inf; },

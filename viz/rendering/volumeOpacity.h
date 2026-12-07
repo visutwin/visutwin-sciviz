@@ -3,16 +3,9 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// The numbers behind a volume rendering's opacity functions, apart from any GPU: an opacity
-// function (OpacityFunction1D, data/transferFunction.h) sampled into the table a lookup texture
-// holds, the ramp gradient opacity uses when no function is given, and how steep a volume gets
-// (the range a gradient-opacity function spans).
-//
-// Gradient opacity scales a sample's opacity by a function of how fast the field changes there:
-// low where it is even, high where it changes, so the insides of things go clear and the
-// boundaries between them stay. Follows the scalar-opacity and gradient-opacity functions of
-// VTK's vtkVolumeProperty; no VTK code is included.
-//
+// GPU-free opacity math for volume rendering: opacity-function lookup tables, the default
+// gradient-opacity ramp, and a volume's maximum gradient. Gradient opacity keeps boundaries and
+// clears uniform interiors, as in VTK's vtkVolumeProperty.
 #pragma once
 
 #include <algorithm>
@@ -25,8 +18,7 @@
 
 namespace vis
 {
-    /// `function` at `count` places from `lo` to `hi`, the first at lo and the last at hi, each
-    /// held to 0..1: entry i of a lookup table read at i / (count - 1).
+    /// `function` sampled at `count` points over [lo, hi], clamped to 0..1: entry i is read at i / (count - 1).
     [[nodiscard]] inline std::vector<float> opacityTable(const OpacityFunction1D& function, const float lo, const float hi,
         const int count = 256)
     {
@@ -38,8 +30,7 @@ namespace vis
         return table;
     }
 
-    /// The function gradient opacity uses when none is given by hand: 0 up to `low`, 1 from
-    /// `high`, linear between (a step at `low` when high is not above it).
+    /// Default gradient-opacity ramp: 0 up to `low`, 1 from `high`, linear between.
     [[nodiscard]] inline OpacityFunction1D gradientOpacityRamp(const float low, const float high)
     {
         if (!(high > low)) {
@@ -48,18 +39,15 @@ namespace vis
         return OpacityFunction1D({{low, 0.0f}, {high, 1.0f}});
     }
 
-    /// The largest gradient magnitude of a volume, in its values for each unit of distance across
-    /// its box: central differences between the samples either side (one-sided at the faces, as a
-    /// clamped texture gives the raymarch), leaving out any that touches a missing or non-finite
-    /// sample. 0 for a volume without two samples on some axis, or with no gradient to take.
+    /// Largest gradient magnitude (value per unit distance) by central differences, one-sided at the
+    /// faces as the clamped raymarch texture is, skipping missing or non-finite samples; 0 if none.
     [[nodiscard]] inline float volumeGradientMax(const Volume3D& volume)
     {
         if (!volume.valid() || volume.dims[0] < 2 || volume.dims[1] < 2 || volume.dims[2] < 2) {
             return 0.0f;
         }
         const int nx = volume.dims[0], ny = volume.dims[1], nz = volume.dims[2];
-        // As the raymarch measures it: the difference of the samples a voxel either side, over
-        // two voxels' width.
+        // As the raymarch measures it: neighbour difference over two voxels.
         const float sx = static_cast<float>(nx - 1) / (2.0f * std::max(volume.domain.extentX(), 1.0e-30f));
         const float sy = static_cast<float>(ny - 1) / (2.0f * std::max(volume.domain.extentY(), 1.0e-30f));
         const float sz = static_cast<float>(nz - 1) / (2.0f * std::max(volume.domain.extentZ(), 1.0e-30f));

@@ -3,13 +3,9 @@
 //
 // Created by Arnis Lektauers on 12.11.2026
 //
-// The streamlines component on a real engine with the engine's null graphics device, reached by name
-// through the property table as the C API and Julia reach it. What it must and must not redo:
-// a change to the field, the seeds or the tracing retraces; the radius and colouring rebuild the
-// tubes from the lines already traced; gloss and a frame with nothing changed cost neither.
-//
-// The field is the rotation (-y, x, 0) over [-1, 1]^3: every streamline is a circle about the z
-// axis, at speed equal to its radius, and the tubes' vertex colours show the speed's mapping.
+// Streamlines component on the null graphics device, driven by name through the property table.
+// Field/seed/tracing changes retrace; radius/colouring only rebuild tubes; gloss costs neither.
+// The field (-y, x, 0) makes every streamline a circle about z with speed equal to its radius.
 
 #include <cmath>
 #include <iostream>
@@ -137,10 +133,8 @@ int main()
     }
     check(circles, "each a circle about the z axis, at the seed's radius, its speed the radius");
     {
-        // The small circle closes where it started, once round: its circumference over the step
-        // (0.004 of the box's longest side, 2), about 196 points, not 500 steps each way. The
-        // large one needs 589 steps to go round, more than maxSteps (500) each way, so it never
-        // reaches its seed: 500 steps both ways.
+        // The small circle closes after one loop (~196 points); the large one needs 589 steps,
+        // more than maxSteps, so it runs the full 500 each way.
         const Polyline3D* small = nullptr;
         const Polyline3D* large = nullptr;
         for (const auto& line : lines->lines().lines) {

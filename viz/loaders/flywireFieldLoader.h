@@ -1,41 +1,11 @@
 //
-// FlyWire connectome → vector field loader.
+// Loader for .vf3 FlyWire signal-flow vector fields (tools/flywire/synapses_to_field.py).
 //
-// Reads a .vf3 binary produced by tools/flywire/synapses_to_field.py.
-// The file represents a smoothed signal-flow vector field built by splatting
-// FlyWire pre→post synapse displacements into a regular 3D grid.
+// Layout (little-endian): 52-byte FlyWireFieldHeader, then float32 vectors [z][y][x][3] (x fastest,
+// matching VectorField3D::index); v2 with HasDensity appends float32 maxDensity + density[z][y][x].
 //
-// .vf3 binary layout (little-endian, total header = 52 bytes):
-//     char[4]   magic          = "VF3D"
-//     uint32    version        = 1 or 2
-//     int32     dimX, dimY, dimZ
-//     float32   domainMinX, domainMinY, domainMinZ
-//     float32   domainMaxX, domainMaxY, domainMaxZ
-//     float32   maxMagnitude   (pre-normalization, diagnostics only)
-//     uint32    flags          (v1: reserved, always 0)
-//     float32   data[dimZ][dimY][dimX][3]   row-major; x varies fastest
-//   — v2 only, present iff (flags & HasDensity) —
-//     float32   maxDensity     (pre-normalization, diagnostics only)
-//     float32   density[dimZ][dimY][dimX]   same grid, same ordering
-//
-// The data layout exactly matches vis::VectorField3D::index(x, y, z) so the
-// payload can be loaded with a single std::ifstream::read into the values
-// vector once it's been resized.
-//
-// The two channels mean different things and are not interchangeable:
-//
-//   vector    per-voxel mean UNIT direction of synaptic communication. Its
-//             magnitude is a directional-coherence measure in [0,1] — the
-//             preprocessor divides the synapse count out, so a single
-//             isolated synapse scores 1.0 while a dense neuropil with mixed
-//             directions scores ~0.2. Magnitude is NOT synapse density and
-//             can be anti-correlated with it.
-//   density   per-voxel summed synapse weight, i.e. the actual occupancy
-//             signal. Use this — never the vector magnitude — for anything
-//             claiming to show where tissue/synapses are.
-//
-// v1 files carry no density channel; `FlyWireFieldResult::density` is then
-// null and callers must handle its absence.
+// The vector magnitude is directional coherence in [0, 1], NOT synapse density (it can be
+// anti-correlated); use `density` for occupancy. v1 files have no density.
 //
 
 #pragma once
@@ -70,7 +40,6 @@ namespace vis
     static_assert(sizeof(FlyWireFieldHeader) == 52,
         "FlyWireFieldHeader must be 52 bytes — matches preprocessor output");
 
-    /// Header flag bits (v2+).
     enum FlyWireFieldFlags : uint32_t
     {
         FlyWireHasDensity = 1u << 0,
@@ -80,22 +49,16 @@ namespace vis
     {
         std::shared_ptr<VectorField3D> field;
 
-        /// Per-voxel synapse density, on the same grid and domain as `field`.
-        /// Null for v1 files and for v2 files written with --no-density.
-        /// This — not the vector magnitude — is the occupancy signal.
+        /// Synapse density on the same grid as `field`; null for v1 or --no-density files.
         std::shared_ptr<Volume3D> density;
 
         bool        success = false;
         std::string error;
-        float       rawMaxMagnitude = 0.0f;  // diagnostic from header
-        float       rawMaxDensity = 0.0f;    // diagnostic, 0 when no density
+        float       rawMaxMagnitude = 0.0f;
+        float       rawMaxDensity = 0.0f;    // 0 when no density
     };
 
-    /// Load a .vf3 vector field file produced by the FlyWire preprocessor.
-    ///
-    /// On success, returns a shared VectorField3D ready to feed any node
-    /// expecting an IVectorField3D (e.g. StreamLines3DNode, FtleNode,
-    /// GlyphFieldNode).
+    /// Loads a .vf3 file into a VectorField3D usable by any IVectorField3D consumer.
     [[nodiscard]] inline FlyWireFieldResult loadFlyWireField(const std::string& path)
     {
         FlyWireFieldResult result;
@@ -138,10 +101,7 @@ namespace vis
         };
         field->resize({hdr.dimX, hdr.dimY, hdr.dimZ});
 
-        // VectorField3D::values is std::vector<Vec3f>, where Vec3f is laid out
-        // as 3 contiguous floats. The preprocessor wrote tightly-packed
-        // float32[dimZ][dimY][dimX][3] in the same x→y→z order, so we can
-        // bulk-read directly into the storage.
+        // Vec3f is 3 packed floats in the file's x->y->z order, so the payload is read in bulk.
         const std::streamsize payloadBytes =
             static_cast<std::streamsize>(field->values.size()) *
             static_cast<std::streamsize>(sizeof(Vec3f));
@@ -158,10 +118,7 @@ namespace vis
         }
         ++field->version;
 
-        // ── Optional density channel (v2) ───────────────────────────────
-        // A missing or truncated density block is not fatal: the vector
-        // field is fully loaded and usable, the caller just loses the
-        // envelope overlay. Report it loudly rather than failing the load.
+        // Optional density (v2). A missing or truncated block only warns: the vector field is still usable.
         std::shared_ptr<Volume3D> density;
         float rawMaxDensity = 0.0f;
         if (hdr.version >= 2u && (hdr.flags & FlyWireHasDensity) != 0u) {

@@ -1,19 +1,6 @@
 //
-// Flood scene composer — terrain + water isosurface + sensor glyphs.
-//
-// Creates a complete "City Flood Response Twin" visualization from a DEM file.
-// Supports interactive water level updates via GPU marching cubes.
-//
-// Usage:
-//   FloodSceneParams params;
-//   params.demPath = "/path/to/dem.asc";
-//   params.waterLevel = 30.0f;
-//   auto scene = createFloodScene(graphicsDevice.get(), params);
-//   engine->root()->addChild(scene.rootEntity);
-//
-//   // Interactive slider update:
-//   updateFloodWaterLevel(scene, graphicsDevice.get(), newLevel);
-//
+// Flood scene: terrain from a DEM, a GPU marching-cubes water isosurface, and sensor glyphs;
+// updateFloodWaterLevel() regenerates the water at a new level.
 
 #pragma once
 
@@ -42,7 +29,6 @@
 
 namespace vis
 {
-    // ── Parameters ───────────────────────────────────────────────────
 
     struct FloodSceneParams
     {
@@ -67,10 +53,9 @@ namespace vis
         };
 
         // Scene transform
-        float sceneScale = 0.01f;   // meters → scene units (6800m → 68 units)
+        float sceneScale = 0.01f;   // meters to scene units
     };
 
-    // ── Result ───────────────────────────────────────────────────────
 
     struct FloodSceneResult
     {
@@ -100,16 +85,13 @@ namespace vis
         std::vector<IsosurfaceBridgeResult> ownedWaterResults;
     };
 
-    // ── Create scene ─────────────────────────────────────────────────
 
     FloodSceneResult createFloodScene(
         visutwin::canvas::GraphicsDevice* device,
         const FloodSceneParams& params);
 
-    // ── Update water level ───────────────────────────────────────────
 
-    /// Regenerate the flood isosurface at a new water level.
-    /// Called from the panel's slider in the main loop.
+    /// Regenerates the flood isosurface at a new water level.
     void updateFloodWaterLevel(
         FloodSceneResult& scene,
         visutwin::canvas::GraphicsDevice* device,

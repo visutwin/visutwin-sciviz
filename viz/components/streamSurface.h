@@ -3,19 +3,9 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// A stream surface, as a component of an entity: the surface a line of seeds sweeps through a
-// steady vector field, built as an advancing front (StreamSurface3D, after Hultquist). Where
-// streamlines show where single particles go, the surface shows how the flow twists, folds and
-// spreads a whole curve of them.
-//
-// The seed line runs from `seedStart` to `seedEnd` (fractions of the field's box) with
-// `seedCount` points, or through the points setSeeds gives (a polyline in the field's
-// coordinates). The front advances `steps` times by `stepSize` (a fraction of the box's longest
-// side; the field's direction, its length dropped, so the surface grows evenly), and is refined
-// where neighbours drift farther apart than `maxGap` (also a fraction). It tears where the flow
-// leaves the box, vanishes or holds no number. Coloured by time from the seed line (how far the
-// front had advanced) through a transfer function, or one colour; two-sided by default, since a
-// stream surface is seen from both sides. Registered as "streamSurface".
+// Stream surface component ("streamSurface"): the surface a seed curve sweeps through a steady
+// vector field, built as an advancing front (StreamSurface3D, after Hultquist). Lengths are
+// fractions of the field's box; coloured by advection time or a single colour, two-sided.
 //
 #pragma once
 

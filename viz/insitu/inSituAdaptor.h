@@ -1,35 +1,11 @@
 //
-// SENSEI-inspired in-situ data adaptor interface for digital twin coupling.
+// SENSEI-style in-situ coupling: a simulation pushes named channels each timestep through an
+// InSituAdaptor into a double-buffered InSituDataStore; InSituSourceNode feeds them to the dataflow graph.
 //
-// Provides a thin API that simulation codes call to push data each timestep,
-// decoupling the simulation from the visualization pipeline.  The simulation
-// side only fills lightweight data structures; the visualization side consumes
-// them through DataflowNode evaluation.
-//
-// Architecture (SENSEI three-component model):
-//   Data Adaptor   — simulation pushes data via InSituAdaptor::publish*()
-//   Data Store     — thread-safe double-buffered InSituDataStore
-//   Source Node    — InSituSourceNode reads from store, feeds dataflow graph
-//
-// Thread safety:
-//   - Simulation thread writes to staging buffer (brief mutex lock per publish)
-//   - endTimestep() swaps staging → live (brief swap-mutex lock)
-//   - Render thread reads from live buffer (lock-free via shared_ptr)
-//
-// Usage (simulation side):
-//   auto store = std::make_shared<InSituDataStore>();
 //   DefaultInSituAdaptor adaptor(store);
 //   adaptor.beginTimestep(0.5, 10);
 //   adaptor.publishVolume("temperature", tempVolume);
-//   adaptor.publishField("velocity", velField);
 //   adaptor.endTimestep();
-//
-// Usage (visualization side):
-//   auto tempNode = std::make_shared<InSituSourceNode>(store, "temperature",
-//                       InSituChannelType::Volume);
-//   EvalContext ctx{frame, time};
-//   AnyData data = tempNode->evaluate(0, ctx);
-//   auto vol = data.get<Volume3D>();  // ready for DataHandle<Volume3D>
 //
 
 #pragma once
@@ -52,17 +28,13 @@
 
 namespace vis
 {
-    // ── SimMesh: lightweight CPU mesh data from simulation ──────────
-
-    /// CPU-side mesh data published by a simulation.
-    /// This is NOT an engine Mesh — it holds raw vertex/index data for the
-    /// bridge layer to convert into engine Mesh + MeshInstance.
+    /// Raw mesh data from a simulation (not an engine Mesh); the bridge layer converts it.
     struct SimMesh
     {
         std::vector<Vec3f> positions;
         std::vector<Vec3f> normals;
         std::vector<uint32_t> indices;
-        std::vector<Vec4f> colors;    ///< Optional per-vertex RGBA color.
+        std::vector<Vec4f> colors;    ///< Optional per-vertex RGBA.
         uint64_t version = 0;
 
         [[nodiscard]] bool empty() const { return positions.empty(); }
@@ -72,9 +44,6 @@ namespace vis
         [[nodiscard]] bool hasColors() const { return colors.size() == positions.size(); }
     };
 
-    // ── Annotation: text data from simulation ──────────────────────
-
-    /// A single text annotation (explanation, recommendation, etc.).
     struct Annotation
     {
         std::string id;
@@ -83,86 +52,57 @@ namespace vis
         double timestamp = 0.0;
     };
 
-    /// Named set of text annotations published by a simulation.
     struct AnnotationSet
     {
         std::vector<Annotation> annotations;
         uint64_t version = 0;
     };
 
-    // ── Channel type enum ──────────────────────────────────────────
-
-    /// Types of data channels an in-situ adaptor can publish.
     enum class InSituChannelType : uint8_t
     {
-        Volume,      ///< Volume3D (scalar volume).
-        VectorField, ///< VectorField3D (3D vector field).
-        Sensors,     ///< SensorDataSet (time-series sensor readings).
-        Mesh         ///< SimMesh (CPU-side triangle mesh).
+        Volume,
+        VectorField,
+        Sensors,     ///< SensorDataSet.
+        Mesh         ///< SimMesh.
     };
 
-    // ── Abstract adaptor interface ──────────────────────────────────
-
-    /// Simulation-facing abstract interface.
-    ///
-    /// Simulation codes call beginTimestep/endTimestep to bracket a coherent
-    /// snapshot, and publish*() to push named data channels.  The visualization
-    /// side never calls these methods directly — it reads from InSituDataStore.
+    /// Simulation-facing interface: bracket a coherent snapshot with begin/endTimestep and
+    /// publish named channels in between. The visualization reads from InSituDataStore instead.
     class InSituAdaptor
     {
     public:
         virtual ~InSituAdaptor() = default;
 
-        /// Begin a new timestep.  Must be paired with endTimestep().
-        /// @param time  Simulation time in seconds.
-        /// @param step  Integer timestep number.
+        /// Must be paired with endTimestep(); time in seconds.
         virtual void beginTimestep(double time, int step) = 0;
 
-        /// Publish a scalar volume for this timestep.
         virtual void publishVolume(const std::string& name,
                                     std::shared_ptr<Volume3D> volume) = 0;
 
-        /// Publish a 3D vector field for this timestep.
         virtual void publishField(const std::string& name,
                                    std::shared_ptr<VectorField3D> field) = 0;
 
-        /// Publish a sensor data set for this timestep.
         virtual void publishSensors(const std::string& name,
                                      std::shared_ptr<SensorDataSet> sensors) = 0;
 
-        /// Publish a CPU-side mesh for this timestep.
         virtual void publishMesh(const std::string& name,
                                   std::shared_ptr<SimMesh> mesh) = 0;
 
-        /// End the current timestep and make all published data available
-        /// to the visualization thread.
+        /// Makes everything published since beginTimestep() visible to the visualization.
         virtual void endTimestep() = 0;
     };
 
-    // ── Data store (double-buffered, thread-safe) ───────────────────
-
-    /// Thread-safe double-buffered data store for in-situ coupling.
-    ///
-    /// The simulation thread writes to the staging snapshot, then
-    /// endTimestep() atomically swaps it into the live snapshot that
-    /// the render thread reads.
-    ///
-    /// Reading from live_ is lock-free: the render thread copies a
-    /// shared_ptr (which is atomic for reference count updates) and
-    /// works with it for the entire frame.
+    /// Double-buffered store: the simulation writes a staging snapshot that endTimestep() copies
+    /// to the live one the render thread reads. Both sides take only brief mutex locks.
     class InSituDataStore
     {
     public:
-        // ── Timestep metadata ──────────────────────────────────────
-
         struct TimestepInfo
         {
             double time = 0.0;
             int step = -1;
-            bool inProgress = false;  ///< True between begin/endTimestep.
+            bool inProgress = false;  ///< Between begin/endTimestep.
         };
-
-        // ── Snapshot: all data for one timestep ────────────────────
 
         struct Snapshot
         {
@@ -187,7 +127,7 @@ namespace vis
             }
         };
 
-        // ── Simulation thread: write to staging ────────────────────
+        // Simulation thread: write to staging
 
         void beginTimestep(double time, int step)
         {
@@ -228,9 +168,7 @@ namespace vis
             staging_.annotations[name] = std::move(annotations);
         }
 
-        /// Swap staging → live.  After this call, the render thread sees the
-        /// new data.  The staging buffer is NOT cleared — it persists until
-        /// the next beginTimestep() clears it.
+        /// Copies staging to live. Staging is kept until the next beginTimestep() clears it.
         void endTimestep()
         {
             std::lock_guard stageLock(stagingMutex_);
@@ -242,9 +180,9 @@ namespace vis
             ++timestepCount_;
         }
 
-        // ── Render thread: read from live ──────────────────────────
+        // Render thread: read the live snapshot
 
-        /// Get a named volume from the live snapshot.  Returns nullptr if not found.
+        /// Getters read the live snapshot; nullptr when the name is absent.
         [[nodiscard]] std::shared_ptr<Volume3D> getVolume(const std::string& name) const
         {
             std::lock_guard lock(liveMutex_);
@@ -252,7 +190,6 @@ namespace vis
             return (it != live_.volumes.end()) ? it->second : nullptr;
         }
 
-        /// Get a named vector field from the live snapshot.
         [[nodiscard]] std::shared_ptr<VectorField3D> getField(const std::string& name) const
         {
             std::lock_guard lock(liveMutex_);
@@ -260,7 +197,6 @@ namespace vis
             return (it != live_.fields.end()) ? it->second : nullptr;
         }
 
-        /// Get a named sensor data set from the live snapshot.
         [[nodiscard]] std::shared_ptr<SensorDataSet> getSensors(const std::string& name) const
         {
             std::lock_guard lock(liveMutex_);
@@ -268,7 +204,6 @@ namespace vis
             return (it != live_.sensors.end()) ? it->second : nullptr;
         }
 
-        /// Get a named mesh from the live snapshot.
         [[nodiscard]] std::shared_ptr<SimMesh> getMesh(const std::string& name) const
         {
             std::lock_guard lock(liveMutex_);
@@ -276,7 +211,6 @@ namespace vis
             return (it != live_.meshes.end()) ? it->second : nullptr;
         }
 
-        /// Get a named annotation set from the live snapshot.
         [[nodiscard]] std::shared_ptr<AnnotationSet> getAnnotations(const std::string& name) const
         {
             std::lock_guard lock(liveMutex_);
@@ -284,14 +218,11 @@ namespace vis
             return (it != live_.annotations.end()) ? it->second : nullptr;
         }
 
-        /// Get a copy of the full live snapshot.
         [[nodiscard]] Snapshot getLiveSnapshot() const
         {
             std::lock_guard lock(liveMutex_);
             return live_;
         }
-
-        // ── Metadata ──────────────────────────────────────────────
 
         [[nodiscard]] TimestepInfo timestepInfo() const
         {
@@ -325,30 +256,25 @@ namespace vis
             return inProgress_.load(std::memory_order_acquire);
         }
 
-        // ── Channel queries ───────────────────────────────────────
-
-        /// List all volume channel names in the live snapshot.
+        /// Channel names in the live snapshot.
         [[nodiscard]] std::vector<std::string> volumeChannels() const
         {
             std::lock_guard lock(liveMutex_);
             return keys(live_.volumes);
         }
 
-        /// List all vector field channel names.
         [[nodiscard]] std::vector<std::string> fieldChannels() const
         {
             std::lock_guard lock(liveMutex_);
             return keys(live_.fields);
         }
 
-        /// List all sensor channel names.
         [[nodiscard]] std::vector<std::string> sensorChannels() const
         {
             std::lock_guard lock(liveMutex_);
             return keys(live_.sensors);
         }
 
-        /// List all mesh channel names.
         [[nodiscard]] std::vector<std::string> meshChannels() const
         {
             std::lock_guard lock(liveMutex_);
@@ -375,14 +301,8 @@ namespace vis
         std::atomic<uint64_t> timestepCount_{0};
     };
 
-    // ── Default adaptor implementation ──────────────────────────────
-
-    /// Default InSituAdaptor backed by an InSituDataStore.
-    ///
-    /// Simulation codes can either:
-    ///   (a) Use DefaultInSituAdaptor directly (simplest path), or
-    ///   (b) Implement InSituAdaptor themselves and call InSituDataStore
-    ///       methods manually (for custom pre-processing).
+    /// InSituAdaptor backed by an InSituDataStore. Simulations needing custom preprocessing can
+    /// implement InSituAdaptor themselves and call the store directly.
     class DefaultInSituAdaptor final : public InSituAdaptor
     {
     public:
@@ -425,7 +345,7 @@ namespace vis
             store_->endTimestep();
         }
 
-        /// Access the underlying data store (for connecting InSituSourceNodes).
+        /// For connecting InSituSourceNodes.
         [[nodiscard]] std::shared_ptr<InSituDataStore> store() const
         {
             return store_;
@@ -435,22 +355,8 @@ namespace vis
         std::shared_ptr<InSituDataStore> store_;
     };
 
-    // ── InSituSourceNode: DataflowNode reading from data store ──────
-
-    /// DataflowNode that reads a named channel from an InSituDataStore.
-    ///
-    /// Each instance is configured with a channel name and type:
-    ///   - Volume    → output port is Volume3D
-    ///   - VectorField → output port is VectorField3D
-    ///   - Sensors   → output port is SensorDataSet
-    ///   - Mesh      → output port is SimMesh
-    ///
-    /// Usage:
-    ///   auto tempNode = std::make_shared<InSituSourceNode>(
-    ///       store, "temperature", InSituChannelType::Volume);
-    ///   EvalContext ctx{0, 0.5};
-    ///   AnyData data = tempNode->evaluate(0, ctx);
-    ///   auto volume = data.get<Volume3D>();
+    /// Dataflow source node reading one named channel (Volume3D, VectorField3D, SensorDataSet or
+    /// SimMesh, by InSituChannelType) from an InSituDataStore.
     class InSituSourceNode final : public DataflowNode
     {
     public:
@@ -461,7 +367,6 @@ namespace vis
             , channelName_(std::move(channelName))
             , channelType_(channelType)
         {
-            // Set up output port description based on channel type
             switch (channelType_) {
                 case InSituChannelType::Volume:
                     outPort_ = {"volume", type_id<Volume3D>()};
@@ -480,7 +385,7 @@ namespace vis
 
         std::span<const PortDesc> inputPorts() const override
         {
-            return {};  // No inputs — this is a source node.
+            return {};  // source node
         }
 
         std::span<const PortDesc> outputPorts() const override
@@ -514,8 +419,6 @@ namespace vis
             }
             return {};
         }
-
-        // ── Accessors ────────────────────────────────────────────
 
         [[nodiscard]] const std::string& channelName() const { return channelName_; }
         [[nodiscard]] InSituChannelType channelType() const { return channelType_; }

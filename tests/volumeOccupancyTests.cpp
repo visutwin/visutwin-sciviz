@@ -3,9 +3,7 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// The cells a raymarch passes over (rendering/volumeOccupancy.h): the range grid against the
-// samples it stands for, what counts as showing under a look, and that no place where something
-// shows lies in a cell marked empty.
+// Raymarch occupancy (volumeOccupancy.h): the range grid matches its samples, and no visible place lies in a cell marked empty.
 
 #include <algorithm>
 #include <cmath>

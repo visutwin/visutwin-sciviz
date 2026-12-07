@@ -34,7 +34,6 @@ namespace vis
         Bidirectional
     };
 
-    /// What a step size is measured in.
     enum class StepUnit3D
     {
         Length,         ///< A distance (times the sample's speed, unless samples are normalized).
@@ -45,11 +44,8 @@ namespace vis
     {
         int steps = 200;
         float stepSize = 0.01f;
-        /// With CellLength, stepSize is a fraction of the cell the step starts in (0.5: two
-        /// steps to a cell), so a line takes small steps where the grid is fine and large ones
-        /// where it is coarse: what a stretched curvilinear grid or a refined mesh needs, where
-        /// no one length suits every cell. Needs `cellLength`, which trace(IVectorField3D) sets;
-        /// without it (or where the field has no cells) a step is a length.
+        /// With CellLength, stepSize is a fraction of the starting cell (0.5: two steps per cell),
+        /// for grids with varying resolution. Needs `cellLength`; without it a step is a length.
         StepUnit3D stepUnit = StepUnit3D::Length;
         /// The size of the grid cell at a position (IVectorField3D::cellLengthAt), 0 for none.
         std::function<float(const Vec3f&)> cellLength;
@@ -59,44 +55,22 @@ namespace vis
         float minVelocity = 1.0e-8f;
         size_t minPoints = 2;
 
-        /// Minimum distance a single step must actually advance the position,
-        /// as a fraction of `stepSize`, measured on the integrator's output
-        /// rather than on the sampled velocity. A step below this ends the
-        /// trace. Set to 0 to disable.
-        ///
-        /// This catches two stalls `minVelocity` cannot see:
-        ///   • RK4 cancellation near stagnation points, where the sampled
-        ///     speed is comfortably above minVelocity but the weighted sum of
-        ///     the four slopes nets out to nothing.
-        ///   • Steps smaller than the float ULP at the current coordinate.
-        ///     With normalizeSamples off, displacement is stepSize·‖v‖; at
-        ///     ‖v‖ = 1e-5 and stepSize = 3.5e-3 that is 3.5e-8, below the ULP
-        ///     (~6e-8) at a coordinate near 1.0 — the position stops changing
-        ///     while the loop happily emits hundreds of coincident vertices.
-        ///
-        /// With normalizeSamples on every step advances ≈ stepSize, so the
-        /// default never fires. With it off, the default ends traces once the
-        /// field drops below 1e-4 of the step scale, which is where a line
-        /// stops being geometry and becomes a pile of duplicate points.
+        /// Ends the trace when a step advances less than this fraction of `stepSize` (0 disables).
+        /// Catches stalls `minVelocity` misses: RK4 cancellation near stagnation points and steps
+        /// below the float ULP, which would emit piles of coincident vertices.
         float minProgressFraction = 1.0e-4f;
 
-        /// End a line that comes back to its seed: once it has gone more than a few steps away,
-        /// a step that lands within a step's length of the seed closes it there (the seed is its
-        /// last point) instead of going round again until `steps` runs out. A closed line traced
-        /// both ways is the forward loop alone. Off by default.
+        /// End a line that returns within a step of its seed instead of looping until `steps`
+        /// runs out. Off by default.
         bool closeLoops = false;
     };
 
-    /// Generic 3D sampler function type.
-    /// Allows the tracer to work with both VectorField3D (discrete) and
-    /// AnalyticVectorField3D (procedural) fields via a uniform interface.
+    /// Sampler over VectorField3D or AnalyticVectorField3D.
     using VelocitySampler3D = std::function<Vec3f(const Vec3f&)>;
 
     class IntegralLineTracer3D
     {
     public:
-        // ── Trace from a single seed with a generic sampler ─────────────
-
         [[nodiscard]] Polyline3D trace(const VelocitySampler3D& sampler, const Domain3D& domain,
                                        const Vec3f& seedWorld, const IntegralLineTrace3DParams& params,
                                        const size_t seedIndex = 0) const
@@ -133,8 +107,6 @@ namespace vis
             return line;
         }
 
-        // ── Trace from a seed set with a generic sampler ────────────────
-
         [[nodiscard]] LineSet3D trace(const VelocitySampler3D& sampler, const Domain3D& domain,
                                       const SeedSet3D& seeds, const IntegralLineTrace3DParams& params) const
         {
@@ -158,8 +130,6 @@ namespace vis
             return out;
         }
 
-        // ── Convenience: trace on a discrete VectorField3D ──────────────
-
         [[nodiscard]] Polyline3D trace(const VectorField3D& field, const Vec3f& seedWorld,
                                        const IntegralLineTrace3DParams& params,
                                        const size_t seedIndex = 0) const
@@ -181,10 +151,7 @@ namespace vis
             return trace(sampler, field.domain, seeds, withCells(field, params));
         }
 
-        // ── Any field, through its interface ────────────────────────────
-
-        /// Traces on any vector field (a rectilinear, curvilinear or unstructured grid among
-        /// them). For a step in cell lengths the field's own cells are asked.
+        /// Traces on any vector field; for CellLength steps the field's own cells are used.
         [[nodiscard]] Polyline3D trace(const IVectorField3D& field, const Vec3f& seedWorld,
                                        const IntegralLineTrace3DParams& params, const size_t seedIndex = 0) const
         {
@@ -202,8 +169,6 @@ namespace vis
             }
             return trace(makeSampler(field, params.normalizeSamples), field.bounds(), seeds, withCells(field, params));
         }
-
-        // ── Convenience: trace on an AnalyticVectorField3D ──────────────
 
         [[nodiscard]] Polyline3D trace(const AnalyticVectorField3D& field, const Vec3f& seedWorld,
                                        const IntegralLineTrace3DParams& params,
@@ -227,8 +192,6 @@ namespace vis
         }
 
     private:
-        // ── Sampler factories ───────────────────────────────────────────
-
         [[nodiscard]] static VelocitySampler3D makeSampler(const VectorField3D& field, const bool normalize)
         {
             return [&field, normalize](const Vec3f& pos) -> Vec3f {
@@ -287,8 +250,7 @@ namespace vis
             };
         }
 
-        // ── One direction: the shared loop (integralLineCore.h) ───────────
-
+        // One direction: the shared loop (integralLineCore.h).
         [[nodiscard]] static std::vector<LineVertex3D> traceOneDirection(
             const VelocitySampler3D& sampler, const Domain3D& domain,
             const Vec3f& seedWorld, const IntegralLineTrace3DParams& params,
@@ -308,8 +270,6 @@ namespace vis
             return lines::traceOneDirection<LineVertex3D, 3>(sampler, step, inside, seedWorld, loop, sign, end);
         }
 
-        // ── Coordinate conversion ──────────────────────────────────────
-
         [[nodiscard]] static Vec3f dataToWorld(const Domain3D& domain, const Vec3f& data)
         {
             const float u = std::clamp(data[0], 0.0f, 1.0f);
@@ -321,8 +281,6 @@ namespace vis
                 domain.min[2] + w * domain.extentZ(),
             };
         }
-
-        // ── Math helpers ───────────────────────────────────────────────
 
         [[nodiscard]] static float length(const Vec3f& v)
         {

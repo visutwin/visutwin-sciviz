@@ -3,10 +3,8 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Data-parallel loops for viz's CPU algorithms (marching cubes, FTLE, LIC, glyphs): a range split
-// into contiguous chunks, one per thread. Plain std::thread, because Apple's libc++ has no
-// parallel standard algorithms. A chunk's result goes into its own slot and the slots are joined
-// in order, so an algorithm built on this produces the same output as its serial loop.
+// Data-parallel loops over contiguous chunks, one per thread. Plain std::thread because Apple's
+// libc++ has no parallel algorithms; results are deterministic (same as the serial loop).
 //
 #pragma once
 
@@ -43,10 +41,8 @@ namespace vis
         return static_cast<unsigned>(std::max<size_t>(1, std::min<size_t>(threads, byWork)));
     }
 
-    /// body(chunk, begin, end) over [0, n) in contiguous chunks: chunk c gets the c-th piece, in
-    /// order, so per-chunk results stored by c and joined 0, 1, 2 ... are in serial order. Runs
-    /// inline when one chunk is all there is. The first exception a chunk throws is rethrown here
-    /// once all have finished.
+    /// body(chunk, begin, end) over [0, n) in contiguous ordered chunks, so per-chunk results joined
+    /// in chunk order match the serial loop. The first exception thrown is rethrown after all finish.
     template <class Body>
     void parallelChunks(const size_t n, const unsigned chunks, Body&& body)
     {

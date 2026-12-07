@@ -134,23 +134,20 @@ namespace vis
                   << ", vertices: " << lines->totalVertexCount()
                   << ", max speed: " << lines->maxSpeed() << "\n";
 
-        // ── Full 3D pipeline: tornado field → seeds → streamlines → tube mesh ──
+        // Full 3D pipeline: tornado field -> seeds -> streamlines -> tube mesh.
         std::cout << "\n[VisualizationDemo] ── 3D Pipeline ──\n";
         {
-            // 1. Create tornado vector field via dataflow node
             auto fieldNode3d = std::make_shared<VectorFieldGenerator3DNode>();
             const Domain3D domain3d{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
             fieldNode3d->setDomain(domain3d);
             fieldNode3d->setPreset(VectorFieldPreset3D::Tornado);
 
-            // 2. Seed points (Halton, 200 seeds)
             auto seedNode3d = std::make_shared<SeedPointGenerator3DNode>();
             seedNode3d->setMode(SeedGenerator3DMode::Halton);
             seedNode3d->setCount(200);
             seedNode3d->setOutputSpace(SeedSpace3D::World);
             seedNode3d->setDomain(domain3d);
 
-            // 3. Trace streamlines (RK4, bidirectional)
             auto streamNode3d = std::make_shared<StreamLines3DNode>(fieldNode3d, seedNode3d);
             IntegralLineTrace3DParams traceParams3d;
             traceParams3d.steps = 300;
@@ -161,7 +158,6 @@ namespace vis
             traceParams3d.minPoints = 4;
             streamNode3d->setTraceParams(traceParams3d);
 
-            // Evaluate pipeline
             const AnyData linesAny3d = streamNode3d->evaluate(0, ctx);
             if (!linesAny3d.is<LineSet3D>()) {
                 std::cerr << "[VisualizationDemo] 3D pipeline evaluation failed.\n";
@@ -172,7 +168,6 @@ namespace vis
                       << ", vertices: " << lines3d->totalVertexCount()
                       << ", max speed: " << lines3d->maxSpeed() << "\n";
 
-            // 4. Generate tube meshes
             TubeMeshParams tubeParams;
             tubeParams.radius = 0.012f;
             tubeParams.segments = 8;
@@ -187,7 +182,6 @@ namespace vis
                       << tubeMesh.vertexCount() << " vertices, "
                       << tubeMesh.triangleCount() << " triangles\n";
 
-            // Verify tube mesh geometry
             if (!tubeMesh.empty()) {
                 const auto& v0 = tubeMesh.vertices[0];
                 std::cout << "[VisualizationDemo] First vertex: pos=("
@@ -196,12 +190,7 @@ namespace vis
                           << v0.color[2] << "," << v0.color[3] << ")\n";
             }
 
-            // ── Bridge data layout verification ──
-            // The tubeMeshBridge.h header converts TubeMesh → engine Mesh/MeshInstance
-            // with an 18-float (72 byte) interleaved vertex layout including vertex colors.
-            // Layout: pos(3) + normal(3) + uv0(2) + tangent(4) + uv1(2) + color(4) = 18 floats
-            // The actual createEngineMesh() requires a live GraphicsDevice; it is exercised
-            // via the main engine target, not this standalone demo.
+            // createEngineMesh() needs a live GraphicsDevice, so only the 18-float vertex layout is checked here.
             std::cout << "\n[VisualizationDemo] ── Bridge Data Layout ──\n";
             {
                 constexpr int floatsPerVertex = 18;
@@ -229,10 +218,8 @@ namespace vis
             }
         }
 
-        // ── Test other field presets (Lorenz, ABC Flow) ──
         std::cout << "\n[VisualizationDemo] ── Field Presets ──\n";
         {
-            // Lorenz attractor
             fieldGenerators3d::LorenzParams lorenzParams;
             const AnalyticVectorField3D lorenz = fieldGenerators3d::makeLorenz(
                 {{-30.0f, -30.0f, -5.0f}, {30.0f, 30.0f, 55.0f}}, &lorenzParams);
@@ -240,7 +227,6 @@ namespace vis
             std::cout << "[VisualizationDemo] Lorenz at (1,1,25): ("
                       << ls[0] << "," << ls[1] << "," << ls[2] << ")\n";
 
-            // ABC flow
             const AnalyticVectorField3D abc = fieldGenerators3d::makeABCFlow(
                 {{0.0f, 0.0f, 0.0f}, {6.283f, 6.283f, 6.283f}});
             const Vec3f as = abc.sample({1.0f, 2.0f, 3.0f});
@@ -248,10 +234,7 @@ namespace vis
                       << as[0] << "," << as[1] << "," << as[2] << ")\n";
         }
 
-        // ── FlyWire smoke test (headless) ──
-        // Verifies the .vf3 loader + tracer produce non-trivial streamlines
-        // when the preprocessed central-complex field is available.
-        // Skipped silently if the data file isn't present.
+        // FlyWire smoke test; skipped if the preprocessed .vf3 file isn't present.
         std::cout << "\n[VisualizationDemo] ── FlyWire Smoke Test ──\n";
         {
             const std::string candidates[] = {
@@ -285,7 +268,6 @@ namespace vis
                           << "," << field.domain.min[2] << ")→(" << field.domain.max[0]
                           << "," << field.domain.max[1] << "," << field.domain.max[2] << ")\n";
 
-                // Sample a few points to confirm the field has actual content
                 float sumMag = 0.0f;
                 int sampleCount = 0;
                 for (float t = -0.6f; t <= 0.6f; t += 0.3f) {
@@ -297,7 +279,6 @@ namespace vis
                 std::cout << "[VisualizationDemo] FlyWire avg ‖V‖ at "
                           << sampleCount << " probe points: " << avgMag << "\n";
 
-                // Trace a small set of streamlines to verify integration works
                 SeedSet3D seeds;
                 seeds.space = SeedSpace3D::World;
                 for (int i = 0; i < 27; ++i) {

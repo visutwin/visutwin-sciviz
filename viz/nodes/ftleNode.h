@@ -1,29 +1,7 @@
 //
-// 3D FTLE (Finite-Time Lyapunov Exponent) dataflow node.
-//
-// Wraps FTLEComputer3D for use in the dataflow graph.
-// Outputs a scalar Volume3D of FTLE values that can be fed to
-// MarchingCubes for isosurface extraction of Lagrangian coherent
-// structures (LCS).
-//
-// Inputs:
-//   - vectorField: AnalyticVectorField3D or VectorField3D
-//                  (or use setExternalSampler for cache-backed fields)
-//
-// Output:
-//   - ftleField: Volume3D (scalar FTLE values)
-//
-// Usage patterns:
-//   a) Procedural field (tornado, ABC flow):
-//        Set vectorFieldInput to an AnalyticVectorField3D source.
-//        FTLE is computed fresh each evaluate() call.
-//
-//   b) Cache-backed discrete field (Isabel wind):
-//        Call setExternalSampler() with a TimestepCache-based sampler.
-//        Start time is taken from EvalContext::timestep.
-//
-// The 95th percentile FTLE value is available via lastResult() and
-// makes a good automatic isosurface threshold.
+// Dataflow node computing a 3D FTLE Volume3D (for LCS isosurfaces) from a vector field input, or
+// from an external time-varying sampler (e.g. TimestepCache-backed) set with setExternalSampler.
+// lastResult() has the 95th-percentile FTLE, a good automatic isovalue.
 //
 
 #pragma once
@@ -49,8 +27,6 @@ namespace vis
         {
         }
 
-        // ── Configuration ────────────────────────────────────────────
-
         void setVectorFieldInput(std::shared_ptr<DataflowNode> input)
         {
             vectorFieldInput_ = std::move(input);
@@ -66,8 +42,7 @@ namespace vis
             return params_;
         }
 
-        /// Set an external time-varying sampler and domain
-        /// (e.g., cache-backed for Isabel wind data).
+        /// E.g. a TimestepCache-backed sampler; takes precedence over the node input.
         void setExternalSampler(TimeVaryingSampler3D sampler, const Domain3D& domain)
         {
             externalSampler_ = std::move(sampler);
@@ -81,14 +56,10 @@ namespace vis
             hasExternalSampler_ = false;
         }
 
-        /// Whether to read start time from EvalContext::timestep.
-        /// If true (default), params_.startTime is overridden each frame.
+        /// If true (default), start time comes from EvalContext::timestep each evaluation.
         void setUseContextTime(bool use) { useContextTime_ = use; }
 
-        /// Access the last computation result (for threshold heuristics).
         [[nodiscard]] const FTLEResult& lastResult() const { return lastResult_; }
-
-        // ── DataflowNode interface ───────────────────────────────────
 
         std::span<const PortDesc> inputPorts() const override { return {in_, 1}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
@@ -102,7 +73,6 @@ namespace vis
                 params.startTime = static_cast<float>(ctx.timestep);
             }
 
-            // ── External sampler path (cache-backed) ────────────────
             if (hasExternalSampler_ && externalSampler_) {
                 lastResult_ = FTLEComputer3D::compute(
                     externalSampler_, externalDomain_, params);
@@ -111,10 +81,6 @@ namespace vis
                 return AnyData::make(std::move(result));
             }
 
-            // ── Node-input path ─────────────────────────────────────
-            // One call covers analytic (true time-varying) and every
-            // steady field type. Adding a new grid variant is a
-            // one-line edit in fieldInterfaceRegistry3d.h.
             if (!vectorFieldInput_) return {};
             const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
 

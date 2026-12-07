@@ -26,9 +26,8 @@ namespace vis
         /// Where the seed is among the vertices: 0 for a line traced one way, the join for one
         /// traced both ways.
         size_t seedVertex = 0;
-        /// Why the line ends at its first vertex (the backward trace) and at its last (the
-        /// forward one); NotTraced for a way that was not gone. A line traced backward alone
-        /// runs from its seed, so there it is the last vertex endBackward speaks of.
+        /// Why the line ends at its first (backward) and last (forward) vertex; NotTraced for a
+        /// direction not traced. A backward-only line runs from its seed, so endBackward is its last.
         LineEnd endBackward = LineEnd::NotTraced;
         LineEnd endForward = LineEnd::NotTraced;
 

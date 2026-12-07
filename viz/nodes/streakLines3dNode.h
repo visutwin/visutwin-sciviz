@@ -1,22 +1,6 @@
 //
-// 3D streakline dataflow node.
-//
-// Wraps StreaklineTracer3D for use in the dataflow graph.
-// Manages the simulation lifecycle (initialize → advance → extract)
-// driven by EvalContext timing.
-//
-// Inputs:
-//   - vectorField: AnalyticVectorField3D or VectorField3D
-//                  (or use setExternalSampler for cache-backed fields)
-//   - seedSet:     SeedSet3D
-//
-// Output:
-//   - streakLines: LineSet3D (compatible with TubeMeshGenerator)
-//
-// Each evaluate() call:
-//   1. Detects time change from EvalContext
-//   2. Calls tracer_.advance() to inject/advect/cull
-//   3. Returns the current streakline geometry
+// Dataflow node wrapping StreaklineTracer3D: inputs a vector field (or an external sampler) and a
+// SeedSet3D, advances the simulation as EvalContext time moves, outputs a LineSet3D.
 //
 
 #pragma once
@@ -46,8 +30,6 @@ namespace vis
         {
         }
 
-        // ── Configuration ────────────────────────────────────────────
-
         void setVectorFieldInput(std::shared_ptr<DataflowNode> input)
         {
             vectorFieldInput_ = std::move(input);
@@ -68,8 +50,7 @@ namespace vis
             return params_;
         }
 
-        /// Set an external time-varying sampler and domain
-        /// (e.g. cache-backed for Isabel wind data).
+        /// An external time-varying sampler and domain, e.g. cache-backed.
         void setExternalSampler(TimeVaryingSampler3D sampler, const Domain3D& domain)
         {
             externalSampler_ = std::move(sampler);
@@ -83,7 +64,7 @@ namespace vis
             hasExternalSampler_ = false;
         }
 
-        /// Force a reset of the simulation (clear all particles).
+        /// Clears all particles.
         void resetSimulation()
         {
             tracer_.reset();
@@ -91,13 +72,10 @@ namespace vis
             lastTime_ = -1.0;
         }
 
-        /// Total living particle count (for diagnostics).
         [[nodiscard]] size_t totalParticleCount() const
         {
             return tracer_.totalParticleCount();
         }
-
-        // ── DataflowNode interface ───────────────────────────────────
 
         std::span<const PortDesc> inputPorts() const override { return {in_, 2}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
@@ -106,7 +84,6 @@ namespace vis
         {
             if (outIdx != 0) return {};
 
-            // ── Resolve sampler and domain ───────────────────────────
             TimeVaryingSampler3D sampler;
             Domain3D domain;
 
@@ -114,10 +91,7 @@ namespace vis
                 sampler = externalSampler_;
                 domain  = externalDomain_;
             } else if (vectorFieldInput_) {
-                // Single-call dispatch: analytic fields get a true
-                // time-varying sampler; every other registered type is
-                // wrapped as steady. Adding a new grid variant is a
-                // one-line edit in fieldInterfaceRegistry3d.h.
+                // Analytic fields get a time-varying sampler; other registered types are wrapped as steady.
                 const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
                 sampler = asTimeVaryingSampler3D(fieldAny, &domain, params_.normalizeSamples);
                 if (!sampler) {
@@ -127,7 +101,6 @@ namespace vis
                 return {};
             }
 
-            // ── Resolve seeds ────────────────────────────────────────
             SeedSet3D seeds;
             if (seedInput_) {
                 const AnyData seedAny = seedInput_->evaluate(0, ctx);
@@ -137,18 +110,15 @@ namespace vis
                 }
             }
 
-            // ── Initialize on first call or seed change ──────────────
             if (!initialized_ || seedVersion_ != seeds.version) {
                 tracer_.initialize(seeds, domain);
                 seedVersion_ = seeds.version;
                 initialized_ = true;
                 lastTime_ = ctx.timestep;
 
-                // Inject initial particles without advection
                 tracer_.advance(sampler, static_cast<float>(ctx.timestep), 0.0f, params_);
             }
 
-            // ── Advance simulation if time has progressed ────────────
             const double currentTime = ctx.timestep;
             const double dtGlobal = currentTime - lastTime_;
 
@@ -160,7 +130,6 @@ namespace vis
                 lastTime_ = currentTime;
             }
 
-            // ── Extract and return ───────────────────────────────────
             auto result = std::make_shared<LineSet3D>(tracer_.extractLineSet(params_));
             return AnyData::make(std::move(result));
         }

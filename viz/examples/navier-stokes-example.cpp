@@ -1,27 +1,8 @@
 //
-// Navier-Stokes blowup core.
-//
-// A local incompressible motion collapsing onto a point: trajectories spiralling
-// inward along a dividing plane and escaping along the axis, while the region
-// they live in shrinks and everything in it speeds up. The field models the inner
-// core of the singularity described in Section 2.1 of OpenAI's Navier-Stokes
-// writeup.
-//
-// The camera holds the core at a constant size, the way a microscope held on a
-// shrinking sample would, so what the collapse looks like is not a figure getting
-// smaller but a column getting slender and a flow winding tighter. The two
-// numbers that cannot survive that framing are printed instead: how much of its
-// starting radius the core has left, and how much of its starting energy.
-//
-// Those two are the claim. Speeds rise without bound as tau falls, and the energy
-// in the core falls to nothing anyway, because the region it occupies collapses
-// faster than the speeds in it grow. Energy goes as tau^(1/2-3h), so that holds
-// only while h < 1/6, which is why the exaggeration this picture uses is bounded
-// and not a matter of taste.
-//
-// Nothing is retraced while it runs. The field is exactly self-similar, so the
-// trace at one tau is the trace at every tau under a turn and a stretch, and the
-// tube mesh carries per vertex the one quantity that turn needs. Tau is a uniform.
+// Navier-Stokes blowup core (after Section 2.1 of OpenAI's Navier-Stokes writeup): trajectories
+// spiral in along a dividing plane and escape along the axis while the core collapses. The camera
+// holds the core at constant size, so core radius and energy are printed instead. Tau is a uniform;
+// nothing is retraced.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -55,11 +36,9 @@ using namespace visutwin::canvas;
 
 namespace
 {
-    /// The three ways of colouring the trajectories the figure makes sense of.
     enum class ColorSource { RotationRate, AxialEscape, Speed };
 
-    /// Apply a colour source to both representations at once, so switching it
-    /// means the same thing whichever one is on screen.
+    /// Apply a colour source to both representations at once.
     void applyColorSource(vis::NavierStokesSceneParams& params, const ColorSource source)
     {
         params.tubeParams = vis::navierStokesTubeParams();
@@ -68,16 +47,14 @@ namespace
 
         switch (source) {
         case ColorSource::Speed:
-            // Speed alone hides the core: the fastest fluid is not the fastest
-            // turning, which is exactly the distinction the caption draws.
+            // Speed alone hides the core: the fastest fluid is not the fastest turning.
             params.tubeParams.scalarFn = vis::lineScalars::speed();
             params.tubeParams.scalarRange.logScalar = false;
             params.wideLineStyle.scalar = vis::lineScalars::speed();
             params.wideLineStyle.range.logScalar = false;
             break;
         case ColorSource::AxialEscape:
-            // Resolved during the sweep, where the range can be quoted in core
-            // heights rather than guessed from the points.
+            // Resolved during the sweep, where the range is quoted in core heights.
             break;
         case ColorSource::RotationRate:
         default:
@@ -94,23 +71,8 @@ namespace
         }
     }
 
-    /// Anti-aliasing settings for the offscreen scene target.
-    ///
-    /// Thin tubes crossing each other are the worst case for aliasing: at this
-    /// gauge the coil turns into moire long before the geometry is wrong.
-    /// Multisampling softens the edges; the render scale draws the scene larger
-    /// than the output and lets the compose blit filter it back down, which also
-    /// catches the shading between edges that multisampling alone leaves alone.
-    ///
-    /// Measured on this scene as mean squared edge gradient, where lower is a
-    /// softer, better resolved edge: scale 1 gives 9009, scale 2 gives 6859,
-    /// scale 3 gives 6349, scale 4 gives 6333. Past two the returns are small and
-    /// the cost is quadratic, so ultra exists for stills rather than for use.
-    ///
-    /// Those numbers only hold since the compose pass learned to reduce over the
-    /// whole footprint. Before that a scale above two made the image WORSE than
-    /// scale one, because the single bilinear tap it fetched with covers the
-    /// footprint exactly at two and only a corner of it above.
+    /// Anti-aliasing for the offscreen target: MSAA plus a render scale that the compose
+    /// blit filters back down. Above scale 2 returns are small and cost is quadratic.
     struct AaLevel
     {
         const char* name;
@@ -131,8 +93,7 @@ namespace
             return;
         }
 
-        // Ask for no more than the device grants. Over-asking is silently clamped
-        // deeper down, which makes a log line claiming eight samples a lie.
+        // Over-asking is silently clamped deeper down, so clamp here to log the truth.
         const int samples = std::min(level.samples, std::max(deviceMaxSamples, 1));
 
         cameraComp->setToneMapping(TONEMAP_ACES);
@@ -146,19 +107,8 @@ namespace
             level.name, samples, level.renderScale);
     }
 
-    /// Optional effects, cycled by one key so every combination can be compared.
-    ///
-    /// Ambient occlusion runs in LIGHTING mode, not the default combine mode.
-    /// Combine multiplies occlusion into the finished image, which would darken
-    /// the picture by how densely the tubes are packed — a different quantity
-    /// from the one the colour encodes, and indistinguishable from it once drawn.
-    /// Lighting mode folds it into the shading instead, which reads as solidity
-    /// without touching the hue: measured against the plain frame it moves colour
-    /// by one and a half degrees.
-    ///
-    /// Bloom is the more invasive of the two. It lifts the background off black
-    /// and spreads light past where a tube actually is, trading a little
-    /// positional honesty for making the fast-turning core read as intense.
+    /// Optional effects, cycled by one key. AO runs in LIGHTING mode: combine mode would
+    /// darken by tube density, which reads as a colour change.
     enum class Effects { None, Ao, Bloom, AoAndBloom };
 
     const char* nameOf(const Effects effects)
@@ -171,15 +121,8 @@ namespace
         }
     }
 
-    /// `occlusionUsable` is the caller's answer to whether the mesh on the GPU is
-    /// the shape on screen.
-    ///
-    /// Occlusion is built on the depth prepass, and the prepass draws casters
-    /// through the engine's shared depth-only program rather than through the
-    /// material's own vertex stage — so while the collapse is running there, the
-    /// prepass records the figure as traced and the occlusion would belong to a
-    /// shape nobody is looking at. Better to drop the effect for those frames
-    /// than to shade the picture by a shadow of a different object.
+    /// `occlusionUsable`: whether the GPU mesh is the shape on screen. The depth prepass
+    /// bypasses the collapse vertex stage, so AO is dropped while the collapse is unbaked.
     void applyEffects(CameraComponent* cameraComp, const Effects effects,
                       const bool occlusionUsable)
     {
@@ -193,8 +136,7 @@ namespace
         ssao.enabled = wantAo && occlusionUsable;
         ssao.type = SSAOTYPE_LIGHTING;
         ssao.intensity = 0.9f;
-        // In world units, and a tube is under a tenth of one across. The default
-        // of 30 would sample the whole figure and occlude everything equally.
+        // World units; a tube is under 0.1 across, and the default of 30 occludes everything.
         ssao.radius = 3.0f;
         ssao.samples = 16;
         ssao.blurEnabled = true;
@@ -206,7 +148,6 @@ namespace
         cameraComp->setRendering(rendering);
     }
 
-    /// What the figure is doing, in one line, keyed off how far in it is.
     const char* captionFor(const vis::NavierStokesCollapse& collapse)
     {
         if (collapse.radiusFraction > 0.85f) {
@@ -236,31 +177,20 @@ int main()
     const auto& graphicsDevice = app->device();
     app->setLook({.ambient = Color(0.16f, 0.18f, 0.24f, 1.0f), .exposure = 1.35f, .envAtlas = ""});
 
-    // Wide lines are unlit; this is for the tubes. A key from above and a cool
-    // fill from the far side keep a round tube reading as round against a dark
-    // ground, where a single light leaves half of it invisible.
+    // Key from above plus a cool fill from the far side keep tubes reading round (tubes only).
     app->addLight(Vector3(52, 35, 0), 2.4f, Color(1.0f, 0.97f, 0.92f, 1.0f));
     app->addLight(Vector3(20, -135, 0), 0.9f, Color(0.65f, 0.78f, 1.0f, 1.0f));
 
-    // ── Core ────────────────────────────────────────────────────────────
-
     vis::NavierStokesSceneParams params;
 
-    // The tau the field is traced at, and from here on the unit every other tau
-    // is quoted against: the core radius at this instant is "100% of start".
-    // Nothing about the picture depends on the value itself, since the collapse
-    // is scale-free — only on how far the sweep below travels from it.
+    // Reference tau: the unit other taus are quoted against ("100% of start").
     constexpr float kReferenceTau = 0.30f;
     params.coreParams.tau = kReferenceTau;
 
-    // The true exponent is below 1/100, at which the core looks round on screen.
-    // The paper exaggerates it in its own schematic and so does this. Held below
-    // 1/6 so the core's energy still vanishes as the singular time approaches,
-    // which is the half of the claim a picture can get wrong without looking it.
+    // The true exponent is below 1/100 (core looks round); exaggerated like the paper's
+    // schematic, but held below 1/6 so core energy still vanishes.
     params.coreParams.h = 0.12f;
 
-    // Tubes carry the figure and wide lines are built alongside them, so L can
-    // swap to the cheap representation of the same trajectories.
     ColorSource colorSource = ColorSource::RotationRate;
     applyColorSource(params, colorSource);
 
@@ -275,15 +205,8 @@ int main()
     };
     applyScreenSize();
 
-    // ── Camera ──────────────────────────────────────────────────────────
-
-    // Frame the seeded region rather than the trace domain: the trajectories
-    // stay near where they started, and the domain is only a stopping condition.
-    // Viewed from slightly above the dividing plane, so both the inward spiral and
-    // the axial outflow read.
-    // Frame whichever of the two measured extents is larger. The column is much
-    // taller than the swept disc is wide, so framing on the radius alone runs the
-    // top and bottom off the screen — and it only grows taller from here.
+    // Frame the seeded region (not the trace domain), slightly above the dividing plane,
+    // on whichever measured extent is larger.
     const auto [startHalfHeight, startRadiusInField] = core->tracedExtent();
     const float startRadius = params.scale * std::max(startHalfHeight, startRadiusInField);
 
@@ -300,18 +223,8 @@ int main()
         cameraComp->camera()->setFarClip(400.0f);
     }
 
-    // Distance that keeps the whole figure on screen, fitted to the frustum rather
-    // than taken as a multiple of the figure's size.
-    //
-    // A multiple cannot serve both ends of this sweep. At the reference tau the
-    // disc of incoming blades is the widest thing in the picture and the height
-    // that has to fit is the window's narrow axis; five decades later the column
-    // is several times taller than the disc is wide and the two have traded
-    // places. One constant tuned for either end clips the other.
-    //
-    // The margin is for the tail the extent measurement deliberately leaves out:
-    // it is a high quantile, not a maximum, so a few trajectories always reach
-    // past it and would otherwise cross the edge of the screen.
+    // Fit distance to the frustum: the limiting extent swaps from disc width to column height
+    // over the sweep. The margin covers trajectories past the quantile extent.
     constexpr float kFramingMargin = 1.3f;
     const auto framingDistance = [&]() {
         const auto [halfHeight, radius] = core->tracedExtent();
@@ -341,31 +254,24 @@ int main()
     cameraControls->setOrbitDistance(framingDistance());
     cameraControls->storeResetState();
 
-    // Both on by default: the occlusion gives the bundle solidity where the tubes
-    // pack together, and the bloom makes the fast-turning core read as intense
-    // rather than merely orange. E cycles them off for comparison.
+    // Both on by default; B cycles them off for comparison.
     Effects effects = Effects::AoAndBloom;
     bool occlusionUsable = !core->geometryIsStale();
     applyEffects(cameraComp, effects, occlusionUsable);
     spdlog::info("Effects: {}", nameOf(effects));
 
-    // A display that is not high density has one device pixel per screen pixel,
-    // so it needs the most help. A high-density one is already supersampling in
-    // hardware and the render scale on top buys little for four times the pixels.
+    // A high-density display already supersamples in hardware, so the render scale buys little.
     const float pixelDensity = SDL_GetWindowPixelDensity(app->window());
     const int deviceMaxSamples = graphicsDevice->maxSamples();
     int aaLevel = pixelDensity < 1.5f ? 2 : 1;
     applyAa(cameraComp, kAaLevels[aaLevel], deviceMaxSamples);
 
     if (cameraComp) {
-        // Temporal accumulation is the wrong tool here. The figure moves every
-        // frame of the collapse and TAA would smear one instant across the next.
+        // No TAA: the figure moves every frame and TAA would smear it.
         auto taa = cameraComp->taa();
         taa.enabled = false;
         cameraComp->setTaa(taa);
     }
-
-    // ── Readout ─────────────────────────────────────────────────────────
 
     const Color muted(0.45f, 0.55f, 0.62f, 1.0f);
     ui::Panel* readout = app->kit()->createPanel(app->uiScreen(), {.offset = Vector2(16.0f, 16.0f), .width = 360.0f,
@@ -375,9 +281,7 @@ int main()
     heading->label("NAVIER-STOKES", {.color = muted});
     readout->separator();
 
-    // The radius is the number the picture cannot show, because holding the
-    // core at a constant size is precisely dividing it out. Enough decimals
-    // that it keeps moving after it stops being a percentage.
+    // The radius is the number the picture cannot show (the camera divides it out).
     readout->label("MAGNIFIED VIEW", {.color = muted});
     ui::Label* radiusText = readout->label("");
     ui::Label* speedText = readout->label("");
@@ -405,34 +309,21 @@ int main()
         colourText->setText(std::string("colour: ") + nameOf(colorSource));
     };
 
-    // ── Main loop ───────────────────────────────────────────────────────
-
-    // The collapse sweeps tau geometrically rather than linearly: every length and
-    // speed in the core is a power of tau, so equal steps in its logarithm are
-    // what look like an even collapse. Six decades, which is where the radius
-    // reaches a thousandth of its start and the column five times its height.
+    // Sweep tau geometrically: every length and speed is a power of tau.
     constexpr float kTauEnd = 3.0e-7f;
     constexpr float kSweepSeconds = 11.0f;
     constexpr float kStepFactor = 0.35f;
 
-    // How long tau has to hold still before the collapse is folded back into the
-    // geometry. Long enough that walking the bracket keys does not start a sweep
-    // per press, short enough that letting go feels like it settles.
+    // How long tau must hold still before the collapse is re-baked into the geometry.
     constexpr double kSettleSeconds = 0.4;
 
     float tau = kReferenceTau;
 
-    // Running on arrival. The collapse is what the figure is about and it now
-    // costs nothing to show; a still of one instant is the thing this used to be
-    // stuck with, not the thing worth opening on. SPACE stops it.
     bool animating = true;
     float sweepPhase = 0.0f;      // 0..2, a ping-pong over the tau range
     bool guidedFraming = true;
 
-    // Re-baking is the only expensive thing left, and it is not on the critical
-    // path: the picture is already correct without it. So it runs on a worker and
-    // is collected whenever it happens to be ready, with one job in flight at a
-    // time — a second would only compete with the first for cores.
+    // Re-baking runs on a worker, one job in flight; the picture is correct without it.
     double sweepWindow = 0.0;
     int sweepFrames = 0;
 
@@ -460,7 +351,7 @@ int main()
         applyScreenSize();
     };
 
-    /// Put the figure at a tau. Free — one uniform — which is the whole point.
+    /// Put the figure at a tau; one uniform write.
     const auto goTo = [&](const float next) {
         tau = std::clamp(next, kTauEnd, 0.9f);
         core->setTau(tau);
@@ -472,9 +363,7 @@ int main()
         }
     };
 
-    // The scene starts at the tau it was traced at; say where it should actually
-    // be, so the picture and the readout agree from the first frame whether or not
-    // those are the same number.
+    // Sync the scene to the starting tau so picture and readout agree from the first frame.
     goTo(tau);
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
@@ -486,12 +375,9 @@ int main()
     app->frameTime();
     bool running = true;
     while (running) {
-        // Wait for the frame slot and the display BEFORE polling input, so the frame
-        // shows input as fresh as it can be.
+        // Wait for the frame slot before polling input, so input is as fresh as possible.
         engine->waitForNextFrame();
-        // The app hands each event to the panels and the camera first; what is not taken
-        // here falls through to its standard keys (Escape quits; T and N toggle TAA and the
-        // normal-map view).
+        // Unhandled events fall through to the app's standard keys (Esc, T, N).
         running = app->pollEvents([&](const SDL_Event& event) -> bool {
             if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_LEFTBRACKET) {
                 animating = false;
@@ -502,8 +388,7 @@ int main()
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_SPACE) {
                 animating = !animating;
                 if (animating) {
-                    // Pick up the sweep where tau already is, so starting it does
-                    // not jump the figure back to wherever the phase was left.
+                    // Resume the sweep from the current tau rather than the old phase.
                     const float u = std::log(tau / kReferenceTau) / std::log(kTauEnd / kReferenceTau);
                     sweepPhase = std::clamp(u, 0.0f, 1.0f);
                 }
@@ -523,9 +408,7 @@ int main()
                 colorSource = colorSource == ColorSource::RotationRate ? ColorSource::AxialEscape
                             : colorSource == ColorSource::AxialEscape  ? ColorSource::Speed
                                                                        : ColorSource::RotationRate;
-                // The tubes bake their colours into the mesh, so a colour change
-                // means re-sweeping. It is the same job as a re-bake and goes the
-                // same way: onto the worker, collected when it is ready.
+                // Tube colours are baked into the mesh, so a colour change needs a re-sweep.
                 rebakeWanted = true;
                 sinceTauChanged = kSettleSeconds;
                 spdlog::info("Colour source: {}", nameOf(colorSource));
@@ -544,9 +427,7 @@ int main()
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_R && cameraControls) {
                 cameraControls->reset();
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL && cameraControls) {
-                // Zooming is the user taking the camera over. Keeping the guided
-                // distance after that would drag the view back on the next step.
-                // The controls read the wheel from the engine's mouse themselves.
+                // Zooming hands the camera to the user; stop guided framing.
                 guidedFraming = false;
             } else {
                 return false;
@@ -567,8 +448,6 @@ int main()
             const float u = sweepPhase <= 1.0f ? sweepPhase : 2.0f - sweepPhase;
             goTo(kReferenceTau * std::pow(kTauEnd / kReferenceTau, u));
 
-            // The old collapse retraced the field for every frame of this and ran
-            // at a fifth of the refresh rate. Reporting it is how that stays true.
             ++sweepFrames;
             sweepWindow += dtSeconds;
             if (sweepWindow >= 2.0) {
@@ -581,10 +460,8 @@ int main()
             sinceTauChanged += dtSeconds;
         }
 
-        // Fold the collapse back into the geometry once tau holds still. Nothing
-        // on screen changes when this lands — it is the same shape, swept rather
-        // than deformed — but the depth prepass can see it afterwards, and so can
-        // the occlusion built on that.
+        // Fold the collapse back into the geometry once tau holds still, so the depth
+        // prepass and AO see it.
         if (rebakeWanted && !pending.valid() && sinceTauChanged >= kSettleSeconds) {
             rebakeWanted = false;
             pending = std::async(std::launch::async,
@@ -614,8 +491,7 @@ int main()
         engine->render();
     }
 
-    // The worker holds copies, not the scene, but it still has to finish before
-    // the engine and device go away underneath the upload path.
+    // The worker must finish before the engine and device go away.
     if (pending.valid()) {
         pending.wait();
     }

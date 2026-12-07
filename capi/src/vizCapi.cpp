@@ -3,10 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The viz C API over the engine C API. The engine behind a vt_engine handle comes from
-// vt_engine_native (which also checks the thread), failures are reported through vt_set_error so
-// vt_last_error describes them, and what is kept per engine is dropped by a vt_engine_on_destroy
-// callback. Every entry point catches whatever is thrown, so no exception crosses the boundary.
+// The viz C API over the engine C API. Handles resolve via vt_engine_native (which checks the
+// thread), errors go through vt_set_error, per-engine state is dropped by a vt_engine_on_destroy
+// callback, and no exception crosses the boundary.
 //
 #include "visutwin/viz.h"
 
@@ -55,7 +54,7 @@ using namespace visutwin::canvas;
 
 namespace
 {
-    // The volumes of one engine, by id: the caller's references.
+    // One engine's objects by id: the caller's references.
     struct EngineVolumes
     {
         std::unordered_map<vtv_volume, std::shared_ptr<vis::Volume3D>> volumes;
@@ -70,12 +69,10 @@ namespace
         std::unordered_map<vtv_unstructured_grid, Grid> grids;
     };
 
-    // Per engine handle; an entry goes when its engine is destroyed (onEngineDestroyed). Only
-    // touched from an engine's own thread, and engines on different threads have different
-    // entries, but the map itself is shared, so it is guarded.
+    // Per engine; entries are only touched from their engine's thread, but the map is shared.
     std::mutex enginesMutex;
     std::unordered_map<vt_engine*, EngineVolumes> engines;
-    // Volume and vector field ids, unique in the process (across both kinds) and never reused.
+    // Ids unique across volumes and vector fields in the process, never reused.
     std::atomic<vtv_volume> nextVolume{1};
 
     vt_status fail(const vt_status status, const std::string& message)
@@ -102,7 +99,7 @@ namespace
         engines.erase(engine);
     }
 
-    // The engine (checked by the engine library: the handle, the thread), or a status.
+    // The engine (handle and thread checked by the engine library), or a status.
     vt_status nativeEngine(vt_engine* engine, Engine*& out)
     {
         void* native = nullptr;
@@ -113,7 +110,7 @@ namespace
         return VT_OK;
     }
 
-    // This engine's volumes, registering the destroy callback the first time.
+    // Registers the destroy callback the first time.
     vt_status volumesOf(vt_engine* engine, EngineVolumes*& out)
     {
         Engine* native = nullptr;
@@ -132,7 +129,7 @@ namespace
         return VT_OK;
     }
 
-    // A box from a desc's corners: the unit box when both are zero, a status when it is empty.
+    // Unit box when both corners are zero; a status when the box is empty.
     vt_status domainFrom(const vt_vec3& lo, const vt_vec3& hi, vis::Domain3D& out, const char* what)
     {
         vis::Domain3D domain{{lo.x, lo.y, lo.z}, {hi.x, hi.y, hi.z}};
@@ -150,7 +147,6 @@ namespace
         return VT_OK;
     }
 
-    // A volume from a desc, or a status (with the reason in vt_last_error).
     vt_status volumeFrom(const vtv_volume_desc* desc, vis::Volume3D& out)
     {
         if (!desc) {
@@ -194,7 +190,6 @@ namespace
         return VT_OK;
     }
 
-    // A vector field from a desc, or a status (with the reason in vt_last_error).
     vt_status fieldFrom(const vtv_vector_field_desc* desc, vis::VectorField3D& out)
     {
         if (!desc) {
@@ -236,8 +231,7 @@ namespace
         return VT_OK;
     }
 
-    // The quantity and unit of a volume or a vector field of this engine (ids are unique across
-    // both kinds), or a status. The pointers are into the object `keep` holds.
+    // Ids are unique across volumes and vector fields. The pointers are into the object `keep` holds.
     vt_status quantityOf(vt_engine* engine, const uint64_t data, std::shared_ptr<void>& keep, std::string*& quantity,
         std::string*& unit)
     {
@@ -261,8 +255,7 @@ namespace
         return fail(VT_ERROR_NOT_FOUND, "no volume or vector field " + std::to_string(data) + " in this engine");
     }
 
-    // Writes `text` as the engine library writes a string (the two-call pattern): no buffer only
-    // reports the length.
+    // Engine-library two-call pattern: a null buffer only reports the length.
     vt_status writeString(const std::string& text, char* buffer, const size_t capacity, size_t* length)
     {
         if (length) {
@@ -283,7 +276,6 @@ namespace
         return VT_OK;
     }
 
-    // A selection of this engine by id, or a status.
     vt_status selectionOf(vt_engine* engine, const vtv_selection selection, std::shared_ptr<vis::Selection>& out)
     {
         EngineVolumes* volumes = nullptr;
@@ -299,7 +291,6 @@ namespace
         return VT_OK;
     }
 
-    // The entity of an engine by id, or a status.
     vt_status entityOf(vt_engine* engine, const vt_entity entity, Entity*& out)
     {
         Engine* native = nullptr;
@@ -326,7 +317,7 @@ namespace
         return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
     }
 
-    // A field of this engine by id (0: none), or a status.
+    // 0 means none.
     vt_status fieldOf(EngineVolumes& volumes, const vtv_vector_field field, std::shared_ptr<vis::VectorField3D>& out)
     {
         out.reset();
@@ -401,14 +392,13 @@ vt_status vtv_volume_update(vt_engine* engine, const vtv_volume volume, const vt
         if (!target) {
             return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(volume) + " in this engine");
         }
-        // Decoded aside first, so a desc that is refused leaves the volume as it was.
+        // Decoded aside first, so a refused desc leaves the volume unchanged.
         vis::Volume3D replacement;
         if (const vt_status status = volumeFrom(desc, replacement); status != VT_OK) {
             return status;
         }
-        // In place: the isosurfaces extracting from it hold this same object, and its new
-        // version (volumeFrom touched it) tells them to re-extract. What it measures is not the
-        // desc's to say, so it stays.
+        // In place, so isosurfaces holding this object see the new version and re-extract.
+        // Quantity, unit and axes are not the desc's to change.
         replacement.quantity = std::move(target->quantity);
         replacement.unit = std::move(target->unit);
         replacement.axisNames = std::move(target->axisNames);
@@ -590,7 +580,7 @@ vt_status vtv_volume_get_info(vt_engine* engine, const vtv_volume volume, vtv_vo
     });
 }
 
-// ---- Vector fields and streamlines ------------------------------------------------------------
+// Vector fields and streamlines
 
 vt_status vtv_vector_field_create(vt_engine* engine, const vtv_vector_field_desc* desc, vtv_vector_field* out)
 {
@@ -631,8 +621,7 @@ vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field fiel
         if (!target) {
             return fail(VT_ERROR_NOT_FOUND, "no vector field " + std::to_string(field) + " in this engine");
         }
-        // Decoded aside first, so a refused desc leaves the field as it was; then in place, with a
-        // new version, so the streamlines holding it retrace.
+        // Decoded aside, then replaced in place with a new version so the streamlines retrace.
         vis::VectorField3D replacement;
         if (const vt_status status = fieldFrom(desc, replacement); status != VT_OK) {
             return status;
@@ -718,7 +707,7 @@ vt_status vtv_streamlines_set_seeds(vt_engine* engine, const vt_entity entity, c
     });
 }
 
-// ---- Pathlines, stream surfaces and seeds ------------------------------------------------------
+// Pathlines, stream surfaces and seeds
 
 vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity, const vtv_vector_field field)
 {
@@ -834,7 +823,7 @@ vt_status vtv_entity_set_seeds(vt_engine* engine, const vt_entity entity, const 
     });
 }
 
-// ---- Quantities and units ---------------------------------------------------------------------
+// Quantities and units
 
 vt_status vtv_data_set_quantity(vt_engine* engine, const uint64_t data, const char* quantity, const char* unit)
 {
@@ -878,12 +867,11 @@ vt_status vtv_data_get_unit(vt_engine* engine, const uint64_t data, char* buffer
     });
 }
 
-// ---- Axes of a box of data ----------------------------------------------------------------------
+// Axes of a box of data
 
 namespace
 {
-    // An axis's name and unit in a volume or a vector field of this engine (ids are unique across
-    // both kinds), or a status. The pointers are into the object `keep` holds.
+    // Ids are unique across volumes and vector fields. The pointers are into the object `keep` holds.
     vt_status axisOf(vt_engine* engine, const uint64_t data, const int axis, std::shared_ptr<void>& keep,
         std::string*& name, std::string*& unit)
     {
@@ -955,7 +943,7 @@ vt_status vtv_data_get_axis_unit(vt_engine* engine, const uint64_t data, const i
     });
 }
 
-// ---- Lines coloured by a volume ---------------------------------------------------------------
+// Lines coloured by a volume
 
 vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity, const vtv_volume volume)
 {
@@ -988,11 +976,10 @@ vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity,
     });
 }
 
-// ---- Transfer functions given by hand ---------------------------------------------------------
+// Transfer functions given by hand
 
 namespace
 {
-    // The stops of a C transfer function, checked, as the library's own.
     vt_status stopsFrom(const vtv_color_stop* stops, const size_t count, const vtv_stop_space space,
         std::vector<vis::TFStop>& placed, vis::VolumeRender::StopSpace& placedSpace)
     {
@@ -1015,7 +1002,7 @@ namespace
         return VT_OK;
     }
 
-    // The entity's volumeRender, and that `channel` is one of its channels; or a status.
+    // The entity's volumeRender, with `channel` checked; or a status.
     vt_status channelOf(vt_engine* engine, const vt_entity entity, const int channel, vis::VolumeRender*& render)
     {
         Entity* e = nullptr;
@@ -1033,7 +1020,7 @@ namespace
         return VT_OK;
     }
 
-    // The presets' names, kept for the process's life so a C caller can hold one.
+    // Kept for the process's lifetime so a C caller can hold the pointers.
     const std::vector<std::string>& presetNames()
     {
         static const std::vector<std::string> names = vis::presets::names();
@@ -1065,7 +1052,6 @@ vt_status vtv_volume_render_set_transfer_function(vt_engine* engine, const vt_en
 
 namespace
 {
-    // An opacity function's stops for an entity's volumeRender, checked, handed to `set`.
     template <class Set>
     vt_status opacityStops(vt_engine* engine, const vt_entity entity, const vtv_opacity_stop* stops, const size_t count,
         const vtv_stop_space space, Set&& set)
@@ -1118,7 +1104,7 @@ vt_status vtv_volume_render_set_gradient_opacity_function(vt_engine* engine, con
         });
 }
 
-// ---- Tensor fields and hyperstreamlines ---------------------------------------------------------
+// Tensor fields and hyperstreamlines
 
 vt_status vtv_tensor_field_create(vt_engine* engine, const vtv_tensor_field_desc* desc, vtv_tensor_field* out)
 {
@@ -1251,7 +1237,7 @@ vt_status vtv_hyperstreamlines_set_seeds(vt_engine* engine, const vt_entity enti
     });
 }
 
-// ---- Slices, glyphs and unstructured grids ------------------------------------------------------
+// Slices, glyphs and unstructured grids
 
 vt_status vtv_entity_set_tensor_field(vt_engine* engine, const vt_entity entity, const vtv_tensor_field field)
 {
@@ -1286,7 +1272,6 @@ vt_status vtv_entity_set_tensor_field(vt_engine* engine, const vt_entity entity,
 
 namespace
 {
-    // Keeps a grid under a new id.
     vt_status keepGrid(EngineVolumes& volumes, std::shared_ptr<vis::UnstructuredScalarField3D> field, std::string quantity,
         std::string unit, vtv_unstructured_grid* out)
     {
@@ -1488,7 +1473,7 @@ vt_status vtv_entity_set_unstructured_grid(vt_engine* engine, const vt_entity en
     });
 }
 
-// ---- Several volumes in one march ---------------------------------------------------------------
+// Several volumes in one march
 
 vt_status vtv_volume_render_set_channel(vt_engine* engine, const vt_entity entity, const int channel, const vtv_volume volume)
 {
@@ -1613,11 +1598,10 @@ vt_status vtv_volume_render_set_channel_transfer_function(vt_engine* engine, con
     });
 }
 
-// ---- Line integral convolution -------------------------------------------------------------------
+// Line integral convolution
 
 namespace
 {
-    // A vector field of this engine, or a status.
     vt_status fieldOf(vt_engine* engine, const uint64_t field, EngineVolumes*& volumes, std::shared_ptr<vis::VectorField3D>& out)
     {
         if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
@@ -1730,7 +1714,7 @@ vt_status vtv_volume_render_set_detail(vt_engine* engine, const vt_entity entity
     });
 }
 
-// ---- Selections -------------------------------------------------------------------------------
+// Selections
 
 vt_status vtv_selection_create(vt_engine* engine, vtv_selection* out)
 {
@@ -1880,7 +1864,7 @@ vt_status vtv_entity_line_at(vt_engine* engine, const vt_entity entity, const vt
         // The lines are in the entity's own space: the point goes there through its transform.
         const Vector3 local = e->worldTransform().inverse().transformPoint(Vector3(point.x, point.y, point.z));
         const vis::Vec3f p{local.getX(), local.getY(), local.getZ()};
-        // The nearer of the two kinds' nearest, when the entity has both.
+        // The nearer of the two kinds' nearest hits.
         float best = std::numeric_limits<float>::max();
         *found = 0;
         for (const vis::TracedLines* traced : {static_cast<const vis::TracedLines*>(lines), static_cast<const vis::TracedLines*>(paths)}) {
@@ -1896,7 +1880,7 @@ vt_status vtv_entity_line_at(vt_engine* engine, const vt_entity entity, const vt
     });
 }
 
-// ---- Why lines end ----------------------------------------------------------------------------
+// Why lines end
 
 vt_status vtv_entity_lines_ending(vt_engine* engine, const vt_entity entity, const vtv_line_end reason, uint32_t* buffer,
     const size_t capacity, size_t* count)

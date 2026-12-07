@@ -1,18 +1,6 @@
 //
-// Dataflow node: particle system for dense flow visualization.
-//
-// Input port 0:  VectorField3D (velocity field for advection)
-// Output port 0: shared_ptr<ParticleRenderData> (alive particles with colors)
-//
-// The node manages a ParticleSystem3D internally.  On each evaluate():
-//   1. Emit new particles (if running)
-//   2. Advect all alive particles through the velocity field
-//   3. Generate render data (age-based coloring via transfer function)
-//   4. Return the render data for the bridge layer
-//
-// Temporal support:
-//   When setUseContextTime(true), the node reads dt from EvalContext
-//   instead of using the fixed params.dt.
+// Dataflow node running a ParticleSystem3D: advects particles through the input VectorField3D and
+// outputs ParticleRenderData each evaluate(). setUseContextTime takes timing from EvalContext.
 //
 #pragma once
 
@@ -29,14 +17,13 @@
 namespace vis
 {
 
-/// Wrapper around the render data for passing through AnyData.
 struct ParticleRenderData
 {
     std::vector<RenderParticle> renderParticles;
     ParticleSystemStats stats;
     uint32_t aliveCount = 0;
 
-    /// Reference to the full particle array (for bridge metadata).
+    /// The full particle array, for bridge metadata.
     const std::vector<GPUParticle>* particles = nullptr;
     uint32_t maxParticles = 0;
 };
@@ -44,8 +31,6 @@ struct ParticleRenderData
 class ParticleSystemNode final : public DataflowNode
 {
 public:
-    // ─── Construction ─────────────────────────────────────────────────
-
     explicit ParticleSystemNode(const std::string& name = "ParticleSystem")
     {
         in_[0] = PortDesc{"vectorField", type_id<VectorField3D>()};
@@ -53,12 +38,10 @@ public:
         name_ = name;
     }
 
-    // ─── Configuration ────────────────────────────────────────────────
-
     void setParams(const ParticleSystemParams& p)
     {
         if (p.maxParticles != system_.params().maxParticles) {
-            // Need to recreate system if capacity changes
+            // Capacity changes require recreating the system.
             system_ = ParticleSystem3D(p);
         } else {
             system_.setParams(p);
@@ -68,19 +51,15 @@ public:
     ParticleSystemParams& params() { return system_.params(); }
     const ParticleSystemParams& params() const { return system_.params(); }
 
-    /// Set transfer function for particle coloring.
     void setTransferFunction(const TransferFunction1D& tf) { system_.setTransferFunction(tf); }
 
-    /// Set seed configuration.
     void setVolumeSeed(const VolumeSeedConfig& config) { system_.setVolumeSeed(config); }
     void setSurfaceSeed(const SurfaceSeedConfig& config) { system_.setSurfaceSeed(config); }
     void setGridSeed(const GridSeedConfig& config) { system_.setGridSeed(config); }
     void setManualSeed(const ManualSeedConfig& config) { system_.setManualSeed(config); }
 
-    /// Emit an initial burst of particles.
     void seedInitial(uint32_t count) { system_.seedInitial(count); }
 
-    /// Clear all particles.
     void clear() { system_.clear(); running_ = false; }
 
     /// Start/stop continuous emission and advection.
@@ -89,8 +68,6 @@ public:
 
     /// Read dt from EvalContext instead of params.dt.
     void setUseContextTime(bool use) { useContextTime_ = use; }
-
-    // ─── DataflowNode Interface ───────────────────────────────────────
 
     std::span<const PortDesc> inputPorts() const override
     {
@@ -106,7 +83,6 @@ public:
     {
         if (outIdx != 0) return {};
 
-        // Fetch velocity field from input
         if (!vectorFieldInput_) return {};
 
         const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
@@ -115,25 +91,19 @@ public:
         auto fieldPtr = fieldAny.get<VectorField3D>();
         if (!fieldPtr || !fieldPtr->valid()) return {};
 
-        // Determine timestep
         float dt = system_.params().dt;
         if (useContextTime_ && ctx.frame > 0) {
-            // Use context time difference if available
-            dt = system_.params().dt;  // Keep fixed dt; context provides frame timing
+            dt = system_.params().dt;   // context provides frame timing only
         }
 
-        // Emit new particles
         if (running_) {
             system_.emit(dt);
         }
 
-        // Advect
         system_.advect(*fieldPtr, dt);
 
-        // Generate render data
         const auto& renderParticles = system_.generateRenderData();
 
-        // Package output
         auto result = std::make_shared<ParticleRenderData>();
         result->renderParticles = renderParticles;
         result->stats = system_.stats();
@@ -143,8 +113,6 @@ public:
 
         return AnyData::make(std::move(result));
     }
-
-    // ─── Access ───────────────────────────────────────────────────────
 
     void setVectorFieldInput(std::shared_ptr<DataflowNode> input)
     {

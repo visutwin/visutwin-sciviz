@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-//
 #include "pvmLoader.h"
 
 #include <algorithm>
@@ -37,7 +36,6 @@ namespace vis
             [[nodiscard]] bool atEnd() const { return pos >= size; }
             [[nodiscard]] size_t remaining() const { return pos < size ? size - pos : 0; }
 
-            /// Skip whitespace characters.
             void skipWhitespace()
             {
                 while (pos < size) {
@@ -66,21 +64,18 @@ namespace vis
                 return !out.empty();
             }
 
-            /// Skip to after the next newline.
             void skipLine()
             {
                 while (pos < size && static_cast<char>(data[pos]) != '\n') ++pos;
                 if (pos < size) ++pos;  // skip the newline
             }
 
-            /// Get a pointer to the current position (for raw voxel data access).
             [[nodiscard]] const uint8_t* current() const
             {
                 return (pos < size) ? data + pos : nullptr;
             }
         };
 
-        /// Read the entire file into a byte vector.
         [[nodiscard]] inline std::vector<uint8_t> readEntireFile(const std::string& path)
         {
             std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -103,8 +98,7 @@ namespace vis
         ///   PVM2:  "PVM2\n" "{w} {h} {d}\n" "{sx} {sy} {sz}\n" "{comp}\n" [voxels]
         ///   PVM3:  "PVM3\n" "{w} {h} {d}\n" "{sx} {sy} {sz}\n" "{comp}\n" [voxels] [desc\0 court\0 param\0 comment\0]
         ///
-        /// Note: PVM2/PVM3 have scale on a separate line BEFORE components.
-        /// PVM3 metadata strings are appended AFTER the voxel data as null-terminated C strings.
+        /// PVM2/3 put scale BEFORE components; PVM3 metadata strings follow the voxel data.
         [[nodiscard]] inline PvmLoadResult parsePvmBuffer(
             const uint8_t* data, size_t size, bool wasCompressed)
         {
@@ -121,7 +115,6 @@ namespace vis
             cur.data = data;
             cur.size = size;
 
-            // Read magic token (first line)
             std::string magic;
             if (!cur.readToken(magic)) {
                 result.error = "Failed to read PVM magic";
@@ -156,7 +149,6 @@ namespace vis
                 }
             }
 
-            // Read dimensions: "{width} {height} {depth}\n"
             std::string tok;
             if (!cur.readToken(tok)) { result.error = "Missing width";  spdlog::error("[PVM] {}", result.error); return result; }
             result.header.width = std::stoi(tok);
@@ -172,11 +164,9 @@ namespace vis
                 if (cur.readToken(tok)) result.header.scaleZ = std::stof(tok);
             }
 
-            // Read components (on its own line): "{components}\n"
             if (!cur.readToken(tok)) { result.error = "Missing components"; spdlog::error("[PVM] {}", result.error); return result; }
             result.header.components = std::stoi(tok);
 
-            // Validate dimensions
             const int w    = result.header.width;
             const int h    = result.header.height;
             const int d    = result.header.depth;
@@ -202,7 +192,6 @@ namespace vis
             const size_t voxelCount = static_cast<size_t>(w) * static_cast<size_t>(h) * static_cast<size_t>(d);
             const size_t dataBytes  = voxelCount * static_cast<size_t>(comp);
 
-            // Get pointer to raw voxel data (everything after the header lines)
             const uint8_t* voxelPtr = cur.current();
             const size_t available = cur.remaining();
 
@@ -212,8 +201,6 @@ namespace vis
                 return result;
             }
 
-            // PVM3: metadata strings are appended AFTER the voxel data as
-            // null-terminated C strings: description\0 courtesy\0 parameter\0 comment\0
             if (result.header.headerVersion >= 3 && available > dataBytes) {
                 const uint8_t* metaStart = voxelPtr + dataBytes;
                 const size_t metaAvail = available - dataBytes;
@@ -248,7 +235,6 @@ namespace vis
                     dataBytes, available);
             }
 
-            // Create Volume3D
             auto vol = std::make_shared<Volume3D>();
             vol->dims = {w, h, d};
             vol->spacing = {result.header.scaleX, result.header.scaleY, result.header.scaleZ};
@@ -262,11 +248,9 @@ namespace vis
 
             vol->data.resize(voxelCount);
 
-            // Convert voxels to normalized float [0, 1]
             const size_t safeBytes = std::min(available, dataBytes);
 
             if (comp == 1) {
-                // uint8 -> float
                 for (size_t i = 0; i < voxelCount; ++i) {
                     const float v = (i < safeBytes)
                         ? static_cast<float>(voxelPtr[i]) / 255.0f
@@ -300,7 +284,6 @@ namespace vis
 
             vol->touch();
 
-            // Compute value range
             float minVal = 1.0f, maxVal = 0.0f;
             for (const float v : vol->data) {
                 minVal = std::min(minVal, v);
@@ -319,7 +302,6 @@ namespace vis
     {
         PvmLoadResult result;
 
-        // Step 1: Read the entire file into memory
         auto fileData = detail_pvm::readEntireFile(path);
         if (fileData.empty()) {
             result.error = "Cannot open or read file: " + path;
@@ -329,7 +311,6 @@ namespace vis
 
         spdlog::info("[PVM] Reading {} ({} bytes)", path, fileData.size());
 
-        // Step 2: Check if DDS-compressed and decompress if needed
         const int ddsVersion = dds::identifyVersion(fileData.data(), fileData.size());
 
         if (ddsVersion > 0) {
@@ -343,12 +324,10 @@ namespace vis
                 return result;
             }
 
-            // Parse the decompressed PVM data
             return detail_pvm::parsePvmBuffer(
                 decompressed.data(), decompressed.size(), /*wasCompressed=*/true);
         }
 
-        // Step 3: Not compressed — parse directly
         return detail_pvm::parsePvmBuffer(
             fileData.data(), fileData.size(), /*wasCompressed=*/false);
     }

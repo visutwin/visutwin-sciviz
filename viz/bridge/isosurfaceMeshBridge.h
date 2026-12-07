@@ -1,20 +1,5 @@
-//
-// Bridge: vis::IsosurfaceMesh -> VisuTwin Engine Mesh/MeshInstance/Entity.
-//
-// Packs IsosurfaceVertex data into the engine's standard interleaved vertex layout
-// and creates GPU buffers, mesh, material, and MeshInstance ready for the forward renderer.
-//
-// Vertex layout (14 floats = 56 bytes, interleaved):
-//   attribute(0) float3  position    offset  0
-//   attribute(1) float3  normal      offset 12
-//   attribute(2) float2  uv0         offset 24
-//   attribute(3) float4  tangent     offset 32
-//   attribute(4) float2  uv1         offset 48
-//   stride = 56
-//
-// Unlike tubeMeshBridge (18 floats, 72 bytes with vertex colors), isosurfaces
-// use the standard 14-float layout without vertex colors.
-//
+// Uploads an IsosurfaceMesh as an engine mesh and material, in the standard 14-float layout
+// (position, normal, uv0, tangent, uv1; no vertex colours).
 
 #pragma once
 
@@ -39,20 +24,16 @@
 
 namespace vis
 {
-    /// Parameters for creating the engine-side material for isosurface meshes.
     struct IsosurfaceMaterialParams
     {
         visutwin::canvas::Color baseColor{0.8f, 0.8f, 0.8f, 1.0f};
         float metalness = 0.0f;
         float gloss = 0.6f;        // 0 = rough, 1 = mirror
-        bool twoSidedLighting = true;  // isosurfaces often viewed from both sides
-        /// If < 1.0, the material is rendered with alpha blending and the given
-        /// opacity. Useful for overlaying an isosurface on top of other geometry
-        /// (e.g. FTLE ridges over streamline tubes).
+        bool twoSidedLighting = true;
+        /// Below 1, the material is alpha-blended (for overlays such as FTLE ridges).
         float opacity = 1.0f;
     };
 
-    /// Result of bridging an IsosurfaceMesh to the engine.
     struct IsosurfaceBridgeResult
     {
         std::shared_ptr<visutwin::canvas::Mesh> mesh;
@@ -61,8 +42,6 @@ namespace vis
         std::shared_ptr<visutwin::canvas::IndexBuffer> indexBuffer;
     };
 
-    /// Convert a vis::IsosurfaceMesh into an engine Mesh + StandardMaterial ready for rendering.
-    /// The vertex buffer uses a 14-float interleaved layout (standard, no vertex colors).
     inline IsosurfaceBridgeResult createIsosurfaceMesh(
         visutwin::canvas::GraphicsDevice* device,
         const IsosurfaceMesh& isoMesh,
@@ -78,9 +57,8 @@ namespace vis
 
         const int vertexCount = static_cast<int>(isoMesh.vertexCount());
         constexpr int floatsPerVertex = 14; // pos3 + normal3 + uv02 + tangent4 + uv12
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 56
+        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        // ── Pack interleaved vertex data ────────────────────────────────
         std::vector<float> interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);
 
@@ -103,22 +81,18 @@ namespace vis
             const float ny = iv.normal[1];
             const float nz = iv.normal[2];
 
-            // Isosurfaces don't have natural UV parameterization
             constexpr float u0 = 0.0f;
             constexpr float v0 = 0.0f;
 
-            // Compute tangent from normal (cross with up or right)
-            // Same approach as tubeMeshBridge: T = normalize(N x up), fallback to right.
+            // T = normalize(N x up), falling back to right when N is parallel to up.
             float tx, ty, tz;
             {
-                // Cross normal with world-up (0,1,0)
                 float cx = -nz;
                 float cy = 0.0f;
                 float cz = nx;
                 float len = std::sqrt(cx * cx + cy * cy + cz * cz);
 
                 if (len < 1.0e-6f) {
-                    // Normal is parallel to up — use right axis instead
                     cx = 0.0f;
                     cy = -nz;
                     cz = ny;
@@ -136,9 +110,8 @@ namespace vis
                     tz = 0.0f;
                 }
             }
-            constexpr float tw = 1.0f; // tangent handedness
+            constexpr float tw = 1.0f; // handedness
 
-            // Mirror UV0 into UV1
             constexpr float u1 = 0.0f;
             constexpr float v1 = 0.0f;
 
@@ -160,7 +133,6 @@ namespace vis
             });
         }
 
-        // ── Create vertex buffer ────────────────────────────────────────
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
 
@@ -170,13 +142,11 @@ namespace vis
         auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
         auto vertexBuffer = device->createVertexBuffer(vertexFormat, vertexCount, vbOptions);
 
-        // ── Create index buffer ─────────────────────────────────────────
         const int indexCount = static_cast<int>(isoMesh.indices.size());
         std::vector<uint8_t> indexBytes(isoMesh.indices.size() * sizeof(uint32_t));
         std::memcpy(indexBytes.data(), isoMesh.indices.data(), indexBytes.size());
         auto indexBuffer = device->createIndexBuffer(INDEXFORMAT_UINT32, indexCount, indexBytes);
 
-        // ── Create mesh ─────────────────────────────────────────────────
         auto mesh = std::make_shared<Mesh>();
         mesh->setVertexBuffer(vertexBuffer);
         mesh->setIndexBuffer(indexBuffer, 0);
@@ -196,7 +166,6 @@ namespace vis
         bounds.setHalfExtents(halfExtents);
         mesh->setAabb(bounds);
 
-        // ── Create material ─────────────────────────────────────────────
         auto material = std::make_shared<StandardMaterial>();
         material->setName("isosurfaceMeshMaterial");
         material->setDiffuse(matParams.baseColor);
@@ -205,20 +174,14 @@ namespace vis
         material->setGloss(matParams.gloss);
         material->setTwoSidedLighting(matParams.twoSidedLighting);
 
-        // Enable alpha blending if requested (FTLE / density envelope
-        // overlay use cases). setAlphaMode(BLEND) wires up the proper
-        // GPU blend state AND disables depth-write, which matters because
-        // otherwise overlapping translucent surfaces occlude each other
-        // instead of blending. Just calling setTransparent() flips a flag
-        // without configuring the pipeline.
+        // setAlphaMode(BLEND), not setTransparent(): it also sets blend state and disables depth
+        // write, so overlapping translucent surfaces blend instead of occluding.
         if (matParams.opacity < 1.0f) {
             material->setOpacity(matParams.opacity);
             material->setAlphaMode(visutwin::canvas::AlphaMode::BLEND);
         }
 
-        // No vertex colors bit — standard 14-float layout
 
-        // ── Assemble result ─────────────────────────────────────────────
         result.mesh = std::move(mesh);
         result.material = std::move(material);
         result.vertexBuffer = std::move(vertexBuffer);
@@ -227,8 +190,7 @@ namespace vis
         return result;
     }
 
-    /// Create a MeshInstance from a bridge result, attached to a graph node.
-    /// Caller owns the returned MeshInstance pointer.
+    /// Caller owns the returned MeshInstance.
     inline visutwin::canvas::MeshInstance* createIsosurfaceMeshInstance(
         const IsosurfaceBridgeResult& bridgeResult,
         visutwin::canvas::GraphNode* node = nullptr)

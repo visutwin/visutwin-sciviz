@@ -27,7 +27,7 @@ namespace vis::detail_components
     {
         auto material = std::make_shared<StandardMaterial>();
         material->setName(name);
-        material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));   // the vertex colours carry the colour
+        material->setDiffuse(Color(1.0f, 1.0f, 1.0f, 1.0f));   // vertex colours carry the colour
         material->setMetalness(0.0f);
         material->setUseMetalness(true);
         material->setGloss(gloss);

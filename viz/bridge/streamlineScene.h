@@ -1,24 +1,8 @@
+// A traced line set drawn as lit tube meshes or as cheap screen-space wide lines, switchable at runtime.
 //
-// A traced line set, drawn either way, with the switch between them.
-//
-// Everything downstream of tracing is the same whatever field produced the
-// lines, so it lives here and the field-specific scenes (tornado, Navier-Stokes
-// core) supply only the lines.
-//
-//   TUBES     each line is swept into a mesh, lit by the standard material.
-//             Solid, shadow-casting, and the right choice when a line has to
-//             read as an object in the scene. Costs geometry per line.
-//   WIDELINES each line is a screen-space expanded strip, the whole set in one
-//             instanced draw. Cheap, and a pixel width keeps thin lines visible
-//             at any distance, but they are unlit flat ribbons.
-//
-// Both can be built from one trace and swapped at runtime.
-//
-// Usage:
 //   auto scene = vis::buildStreamlineScene(engine.get(), device, lines, params);
 //   scene->setRepresentation(vis::LineRepresentation::WideLines);
-//   ... every frame:  scene->update();
-//
+//   scene->update();   // every frame
 
 #pragma once
 
@@ -39,10 +23,8 @@
 
 namespace vis
 {
-    /// How a traced line set is drawn.
     enum class LineRepresentation { Tubes, WideLines };
 
-    /// Everything about turning traced lines into something on screen.
     struct StreamlineSceneParams
     {
         // Tube mesh
@@ -63,17 +45,13 @@ namespace vis
             .twoSidedLighting = false
         };
 
-        /// Which representations to build. Building both costs one extra upload
-        /// and lets setRepresentation swap them without retracing the field.
+        /// Representations to build; both lets setRepresentation swap without retracing.
         bool buildTubes = true;
         bool buildWideLines = false;
 
-        /// Shown first when both are built.
         LineRepresentation initialRepresentation = LineRepresentation::Tubes;
 
-        /// Wide-line appearance. Its placement fields are overwritten from the
-        /// entity transform below, so the two representations land in the same
-        /// place; everything else is yours.
+        /// Wide-line appearance. Placement fields are overwritten from the entity transform below.
         WideLineStyle wideLineStyle{
             .minWidth = 1.2f,
             .maxWidth = 4.5f,
@@ -87,16 +65,14 @@ namespace vis
         float scale = 10.0f;
     };
 
-    /// A tube entity plus the GPU resources behind it. The RenderComponent holds
-    /// only raw pointers into `resources`, so the two have to live together.
+    /// A tube entity plus its GPU resources; the RenderComponent holds raw pointers into `resources`.
     struct StreamlineTubes
     {
         visutwin::canvas::Entity* entity = nullptr;
         TubeMeshBridgeResult resources{};
     };
 
-    /// Sweep the lines into a tube mesh. Pure CPU, so this is the half that can
-    /// run somewhere other than the thread owning the graphics device.
+    /// Sweeps the lines into a tube mesh. CPU only, so it may run off the graphics thread.
     inline TubeMesh generateStreamlineTubeMesh(const LineSet3D& lines,
                                                const StreamlineSceneParams& params)
     {
@@ -115,8 +91,7 @@ namespace vis
         return mesh;
     }
 
-    /// Upload an already swept tube mesh and wrap it in an unparented entity.
-    /// This is the half that has to run on the graphics thread.
+    /// Uploads a swept tube mesh as an unparented entity. Graphics thread only.
     inline StreamlineTubes uploadStreamlineTubes(visutwin::canvas::GraphicsDevice* device,
                                                  const TubeMesh& tubeMesh,
                                                  const StreamlineSceneParams& params)
@@ -157,7 +132,7 @@ namespace vis
         return {entity, std::move(bridgeResult)};
     }
 
-    /// Sweep and upload in one go, on the graphics thread.
+    /// Sweep and upload, on the graphics thread.
     inline StreamlineTubes createStreamlineTubes(visutwin::canvas::GraphicsDevice* device,
                                                  const LineSet3D& lines,
                                                  const StreamlineSceneParams& params)
@@ -177,14 +152,8 @@ namespace vis
         TubeMesh tubeMesh,
         const StreamlineSceneParams& params);
 
-    /**
-     * Both representations of one traced line set, with the lines that produced
-     * them.
-     *
-     * Whichever representations were asked for are attached to the engine root on
-     * construction and detached on destruction, so this object is the lifetime of
-     * the visualization: keep it alive for as long as it should be on screen.
-     */
+    /// Both representations of one traced line set. They are attached to the engine root on
+    /// construction and detached on destruction: keep this alive while it should be on screen.
     class StreamlineScene
     {
     public:
@@ -208,9 +177,7 @@ namespace vis
 
         [[nodiscard]] visutwin::canvas::Entity* tubeEntity() const { return _tubeEntity; }
 
-        /// The tube material, for a caller that has to reach past the standard
-        /// parameters — a shader chunk override, or a uniform driven per frame.
-        /// Null when tubes were not built.
+        /// The tube material, for shader-chunk overrides or per-frame uniforms; null without tubes.
         [[nodiscard]] visutwin::canvas::StandardMaterial* tubeMaterial() const
         {
             return _tubeResources.material.get();
@@ -219,8 +186,7 @@ namespace vis
 
         [[nodiscard]] LineRepresentation representation() const { return _representation; }
 
-        /// Show one representation and hide the other. Asking for one that was not
-        /// built leaves the scene as it is and says so.
+        /// Shows one representation and hides the other; a request for one not built is logged and ignored.
         void setRepresentation(const LineRepresentation representation)
         {
             const bool wantTubes = representation == LineRepresentation::Tubes;
@@ -239,7 +205,6 @@ namespace vis
             }
         }
 
-        /// Swap to the other representation, if it was built.
         void toggleRepresentation()
         {
             setRepresentation(_representation == LineRepresentation::Tubes
@@ -247,10 +212,8 @@ namespace vis
                 : LineRepresentation::Tubes);
         }
 
-        /// Rebuild the wide lines from a different set of points, keeping the
-        /// style. For a caller whose geometry moves without being retraced: the
-        /// tubes can be deformed in their vertex stage, the wide lines cannot,
-        /// because they are expanded from the points rather than swept from them.
+        /// Rebuilds the wide lines from new points, keeping the style. Tubes can be deformed in their
+        /// vertex stage, wide lines cannot, since they are expanded from the points.
         void rebuildWideLines(const LineSet3D& lines) const
         {
             if (_wideLines) {
@@ -258,8 +221,7 @@ namespace vis
             }
         }
 
-        /// Rebuild the wide lines with a new style — a different colour source, a
-        /// different width ramp. The tubes and the traced lines are untouched.
+        /// Rebuilds the wide lines with a new style; tubes and traced lines are untouched.
         void restyleWideLines(WideLineStyle style)
         {
             if (!_wideLines) {
@@ -302,12 +264,8 @@ namespace vis
         LineRepresentation _representation = LineRepresentation::Tubes;
     };
 
-    /// Build whichever representations the params ask for from an already traced
-    /// line set, attaching each to the engine root. Returns null when the set is
-    /// empty or nothing was requested.
-    ///
-    /// `tubeMesh` may be a mesh already swept elsewhere — on a worker thread, say.
-    /// Pass an empty one to sweep it here.
+    /// Builds the requested representations and attaches them to the engine root; null when the set
+    /// is empty or nothing was requested. `tubeMesh` may be pre-swept (e.g. on a worker); pass empty to sweep here.
     inline std::unique_ptr<StreamlineScene> buildStreamlineScene(
         visutwin::canvas::Engine* engine,
         std::shared_ptr<visutwin::canvas::GraphicsDevice> device,
@@ -345,9 +303,7 @@ namespace vis
         }
 
         if (params.buildWideLines) {
-            // The wide-line shader works from world-space points and ignores the
-            // renderer entity's transform, so the tube entity's placement has to be
-            // baked into the points instead.
+            // The wide-line shader ignores the entity transform, so the tube placement is baked into the points.
             scene->_style = params.wideLineStyle;
             scene->_style.scale = params.scale;
             scene->_style.translation = {params.posX, params.posY, params.posZ};

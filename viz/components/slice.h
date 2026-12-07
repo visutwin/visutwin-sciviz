@@ -3,15 +3,10 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
-// A slice through a scalar volume, as a component of an entity: the plane through `position` (as
-// fractions of the volume's box) across `normal`, cut to the box and coloured by the volume's
-// value through a transfer function, with contour lines of the value drawn on it when asked for
-// (`contours` of them, evenly spaced across the window).
-//
-// The colours span the value window: the volume's range unless autoWindow is off, so a slice and
-// a volume rendering of one volume agree on what a colour means. Sampled on the CPU
-// (algorithms/cuttingPlane3d.h, contourExtractor3d.h), and only when the volume, the plane or the
-// look change. Registered as "slice".
+// A slice component ("slice"): a plane through a scalar volume, cut to its box, coloured through a
+// transfer function over the value window, with optional contour lines. The window follows the
+// volume's range by default so slice and volume rendering colours agree. Rebuilt on the CPU only
+// when the volume, plane or look change.
 //
 #pragma once
 
@@ -42,22 +37,21 @@ namespace vis
         Slice();
         ~Slice() override;
 
-        /// The volume sliced; null draws nothing. Changing its data in place must be followed by
-        /// Volume3D::touch() for the slice to follow.
+        /// Null draws nothing. After changing its data in place, call Volume3D::touch().
         void setVolume(std::shared_ptr<const Volume3D> volume) { _volume = std::move(volume); }
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
 
-        /// A point the plane passes through, as fractions (0 to 1) of the volume's box.
+        /// A point on the plane, as fractions (0 to 1) of the volume's box.
         [[nodiscard]] visutwin::canvas::Vector3 position() const { return {_position[0], _position[1], _position[2]}; }
         void setPosition(const visutwin::canvas::Vector3& value);
-        /// The direction the plane is across, in the volume's coordinates (any length; z as it comes).
+        /// The plane normal in volume coordinates (any length).
         [[nodiscard]] visutwin::canvas::Vector3 normal() const { return {_normal[0], _normal[1], _normal[2]}; }
         void setNormal(const visutwin::canvas::Vector3& value);
         /// Samples across the slice's longer side.
         [[nodiscard]] int resolution() const { return _resolution; }
         void setResolution(int value) { _resolution = std::clamp(value, 8, 2048); }
 
-        /// The colours: an index into presets::names().
+        /// Index into presets::names().
         [[nodiscard]] int transferFunction() const { return _transferFunction; }
         void setTransferFunction(int value);
         /// The value window follows the volume's range; off, windowMin / windowMax hold.
@@ -68,13 +62,12 @@ namespace vis
         [[nodiscard]] float windowMax() const { return _windowMax; }
         void setWindowMax(float value) { _windowMax = value; _autoWindow = false; }
 
-        /// Contour lines drawn on the slice, evenly spaced across the window (its ends left out);
-        /// 0 for none.
+        /// Contour lines evenly spaced inside the window (ends excluded); 0 for none.
         [[nodiscard]] int contours() const { return _contours; }
         void setContours(int value) { _contours = std::clamp(value, 0, 256); }
         [[nodiscard]] visutwin::canvas::Color contourColor() const { return _contourColor; }
         void setContourColor(const visutwin::canvas::Color& value) { _contourColor = value; }
-        /// The lines' half-width, as a fraction of the box's longest side.
+        /// Half-width, as a fraction of the box's longest side.
         [[nodiscard]] float contourWidth() const { return _contourWidth; }
         void setContourWidth(float value) { _contourWidth = std::clamp(value, 1.0e-5f, 0.1f); }
 
@@ -83,10 +76,9 @@ namespace vis
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
 
-        /// What the colours mean now. Not valid with no volume.
+        /// Invalid with no volume.
         [[nodiscard]] ColorScale colorScale() const;
 
-        /// The volume's values on the slice, at their least and their largest.
         [[nodiscard]] float valueMin() const { return _valueMin; }
         [[nodiscard]] float valueMax() const { return _valueMax; }
         [[nodiscard]] int triangleCount() const { return _triangleCount; }

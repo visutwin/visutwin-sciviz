@@ -20,37 +20,25 @@
 
 namespace vis
 {
-    /// Scalar volume on a structured 3D grid.
-    /// Stores a single float per voxel with optional spacing and domain.
-    /// Inspired by Inviwo VolumeRAMPrecision<float>.
+    /// Float scalar volume on a structured 3D grid (inspired by Inviwo VolumeRAMPrecision<float>).
     struct Volume3D : public IScalarField3D
     {
         Vec3i dims{128, 128, 128};
         Vec3f spacing{1.0f, 1.0f, 1.0f};
         Domain3D domain{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
         std::vector<float> data;
-        /// Samples that hold no value (land in an atmosphere model, outside a scan): 1 where
-        /// missing, one entry per sample; empty when every sample is present. Sampling leaves
-        /// them out, and the isosurface extractors skip the cells that touch them, so a surface
-        /// ends at a gap instead of bending toward a made-up value. See markMissing().
+        /// 1 per missing sample; empty when all are present. Sampling and isosurfaces skip them.
         std::vector<uint8_t> missing;
-        /// What the samples measure ("temperature") and the unit they are in ("K"); either may be
-        /// empty. Carried, never interpreted: readers fill them where a file says, a legend or an
-        /// axis shows them. Changing them alone needs no touch(), the samples being as they were.
+        /// Display metadata only; changing it needs no touch().
         std::string quantity;
         std::string unit;
-        /// What the box's three axes are called ("x", "depth") and the unit of distance along each
-        /// ("Angstrom", "km"); any may be empty. Carried like quantity and unit: a reader fills
-        /// them where a file says, the volume's axes (volumeAxes) title themselves with them.
+        /// Axis names and distance units, used by volumeAxes titles.
         std::array<std::string, 3> axisNames;
         std::array<std::string, 3> axisUnits;
-        /// Identifies the contents for caches (a GPU texture, an extracted surface): no two
-        /// volumes of the process are ever given the same value, so a cache keyed on it cannot
-        /// mistake one volume for another. 0 means "never stamped" and matches nothing. Call
-        /// touch() after changing dims, domain or data; resize() does it.
+        /// Process-unique cache key for the contents; 0 means "never stamped".
+        /// Call touch() after changing dims, domain or data (resize() does it).
         uint64_t version = 0;
 
-        /// A version no volume in the process has had yet.
         [[nodiscard]] static uint64_t nextVersion()
         {
             static std::atomic<uint64_t> counter{0};
@@ -96,13 +84,10 @@ namespace vis
             touch();
         }
 
-        // ── Missing values ───────────────────────────────────────────────
-
         [[nodiscard]] bool hasMissing() const { return !missing.empty(); }
         [[nodiscard]] bool isMissing(const size_t i) const { return !missing.empty() && missing[i] != 0; }
 
-        /// Marks every sample `isMissing(value)` says holds nothing (a sentinel, a NaN), and
-        /// returns how many. Their data is left as it is; the mask is dropped when none is.
+        /// Marks samples for which isMissing(value) holds; returns the count. Data is left as is.
         template <class Predicate>
         size_t markMissing(Predicate&& isMissingValue)
         {
@@ -173,8 +158,7 @@ namespace vis
             const float tz = fz - static_cast<float>(z0);
 
             if (hasMissing()) {
-                // The present corners only, their trilinear weights renormalised: a sample next
-                // to a gap takes its neighbours' values, and one with no present corner is 0.
+                // Renormalise over present corners; 0 when none is present.
                 float sum = 0.0f, weightSum = 0.0f;
                 for (int c = 0; c < 8; ++c) {
                     const int x = c & 1 ? x1 : x0, y = c & 2 ? y1 : y0, z = c & 4 ? z1 : z0;

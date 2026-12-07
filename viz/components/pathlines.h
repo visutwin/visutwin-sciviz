@@ -3,18 +3,9 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// Pathlines of a vector field that changes in time, as a component of an entity: give it a
-// series of VectorField3D snapshots and their times, and the entity draws the paths particles
-// released at `startTime` actually take while the field changes under them (where streamlines
-// freeze the field at one instant). Seeding, drawing and colouring are TracedLines'; coloured by
-// time, a line shows when the particle was where.
-//
-// The field between two snapshots is interpolated linearly in time (trilinearly in space). Each
-// line is integrated with RK4 steps of `stepSize` (a fraction of the series' time span), for at
-// most `duration` (0: as far as the series goes) and `maxSteps` steps, and ends where it leaves
-// the box, where the field vanishes or holds no number (missing data), or where the series ends:
-// time beyond the first and last snapshot is never made up. Registered as "pathlines".
-//
+// Pathlines through a time series of VectorField3D snapshots (linear in time), traced by RK4 from
+// `startTime`. Lines stop at the box, at zero or missing velocity, or at the series' ends; there is
+// no extrapolation in time. Seeding and drawing come from TracedLines.
 #pragma once
 
 #include <algorithm>
@@ -34,25 +25,23 @@ namespace vis
 
         Pathlines();
 
-        /// The snapshots and the time each holds (strictly increasing, one per snapshot). False,
-        /// and nothing changed, when the two do not match; an empty series draws nothing.
+        /// Times strictly increasing, one per snapshot; false (unchanged) when they do not match.
         bool setFields(std::vector<std::shared_ptr<const VectorField3D>> fields, std::vector<float> times);
         [[nodiscard]] const std::vector<std::shared_ptr<const VectorField3D>>& fields() const { return _fields; }
         [[nodiscard]] const std::vector<float>& times() const { return _times; }
 
-        /// When the particles are released, in the series' time (clamped into it).
+        /// Clamped into the series' time range.
         [[nodiscard]] float startTime() const { return _startTime; }
         void setStartTime(float value) { _startTime = value; }
 
-        /// How long they are followed; 0 follows them as far as the series goes.
+        /// 0 follows particles to the end of the series.
         [[nodiscard]] float duration() const { return _duration; }
         void setDuration(float value) { _duration = std::max(value, 0.0f); }
 
-        /// One step, as a fraction of the series' time span.
+        /// A fraction of the series' time span.
         [[nodiscard]] float stepSize() const { return _stepSize; }
         void setStepSize(float value);
 
-        /// The series' first and last time (0 and 0 without one).
         [[nodiscard]] float timeMin() const { return _times.empty() ? 0.0f : _times.front(); }
         [[nodiscard]] float timeMax() const { return _times.empty() ? 0.0f : _times.back(); }
 

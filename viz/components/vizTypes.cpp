@@ -53,10 +53,8 @@ namespace vis
             if (scriptOf<S>(entity)) {
                 return true;
             }
-            // The script's factory goes into this engine's own registry, not the engine's
-            // process-wide ScriptFactories: that one is a static in an inline function, so an
-            // extension library that hides its inline symbols (as a C library over the shared
-            // engine does) would fill a copy the engine never reads.
+            // Register in this engine's registry, not the process-wide ScriptFactories static: a
+            // library hiding its inline symbols would fill a copy the engine never reads.
             Engine* engine = entity.findEngine();
             if (!engine || !engine->scripts()) {
                 return false;
@@ -171,8 +169,7 @@ namespace vis
             }
             type.property("enabled", [](const VolumeRender& s) { return s.enabled(); },
                     [](VolumeRender& s, const bool value) { s.setEnabled(value); })
-                // Through an enum type: the table makes an Enum property (named options) of a getter
-                // returning one, an Int property of an int getter.
+                // Through an enum type, so the table makes an Enum property rather than an Int.
                 .property("transferFunction", [](const VolumeRender& r) { return PresetIndex(r.transferFunction()); },
                     [](VolumeRender& r, const PresetIndex value) { r.setTransferFunction(static_cast<int>(value)); })
                     .options(transfer)

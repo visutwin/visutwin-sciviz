@@ -3,18 +3,10 @@
 //
 // Created by Arnis Lektauers on 12.11.2026
 //
-// Streamlines of a vector field, as a component of an entity: give it a VectorField3D and the
-// entity draws the lines a massless particle follows through it with the field frozen, as tubes.
-// Seeding, drawing and colouring are TracedLines'.
-//
-// A script on the entity's script component, drawing through its render component (added when
-// the entity has none), like the isosurface. Registered with the engine's property table as
-// "streamlines" (vis::registerVizTypes).
-//
-// Lines are traced with RK4 steps of even length (`stepSize`, a fraction of the box's longest
-// side), up to `maxSteps` each way, until they leave the box, reach a point where the field
-// vanishes (or holds no number: missing data stops a line), or come back to their seed (an orbit
-// ends where it closes). Time along a line is its arc length.
+// Streamlines of a VectorField3D as an entity component, drawn as tubes (seeding, drawing and
+// colouring come from TracedLines). Registered as "streamlines". RK4 with even steps (`stepSize`,
+// a fraction of the box's longest side), up to `maxSteps` each way, stopping at the box, at zero or
+// missing velocity, or when the line closes on its seed. Line time is arc length.
 //
 #pragma once
 

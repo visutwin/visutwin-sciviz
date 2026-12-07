@@ -3,26 +3,10 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Line Integral Convolution Through A Volume
-//
-// The direction of a flow everywhere at once, as Inviwo's lic3d workspace shows it: noise smeared
-// along the field's lines (algorithms/lic3d.h) gives a volume of streaks, and a volume rendering
-// of the field's speed takes it as its detail, so the streaks carry the speed's colours and the
-// slow parts of the box stay clear.
-//
-//   VectorField3D -> speed volume  -> volumeRender (the volume)  -> colorLegend
-//                 -> LIC volume    -> volumeRender (its detail)
-//
-// Two fields: a tornado (a funnel whose centre wanders with height) and the ABC flow (a steady
-// solution of the Euler equations whose lines are chaotic).
-//
-// Controls:
-//   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
-//   F  focus    R  reset camera    ESC  quit
-//   N  the next field                        K  shorter / longer streaks (12, 24, 48 steps)
-//   S  other streaks (another seed)          D  the streaks on / off (the speed alone)
-//   C  cycle the transfer function           -  =  thinner / denser
-//   X  cut the volume open (half of it)
+// LIC through a volume (as Inviwo's lic3d workspace): noise smeared along the field's lines is
+// the detail volume of a speed volume rendering. Fields: a tornado and the ABC flow.
+// Keys: N field, K streak length, S seed, D streaks on/off, C transfer function, -/= density,
+// X cut open; F/R camera.
 //
 
 #include <algorithm>
@@ -45,12 +29,11 @@ using namespace visutwin::canvas;
 
 namespace
 {
-    constexpr int kFieldSamples = 64;       // the field's grid, a side
-    constexpr int kLicSamples = 112;        // the streaks' grid: finer, for finer streaks
+    constexpr int kFieldSamples = 64;       // grid side
+    constexpr int kLicSamples = 112;        // finer grid for finer streaks
     constexpr const char* kFieldNames[2] = {"tornado", "ABC flow"};
 
-    /// A field sampled on a grid: 0 the tornado over (-1, 1)^3, 1 the ABC flow over a period,
-    /// (-pi, pi)^3.
+    /// 0: tornado over (-1, 1)^3; 1: ABC flow over one period, (-pi, pi)^3.
     std::shared_ptr<vis::VectorField3D> makeField(const int which)
     {
         const int n = kFieldSamples;
@@ -102,8 +85,6 @@ int main()
     // The tornado's z is up; the engine's up is y.
     flowEntity->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
 
-    // ── The field, its speed and its streaks ────────────────────────────
-
     int which = 0;
     int steps = 24;
     uint32_t seed = 1;
@@ -132,8 +113,6 @@ int main()
     };
     setField();
 
-    // ── The legend and the axes ─────────────────────────────────────────
-
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
         legend->setSource(flowEntity->id());
@@ -150,14 +129,10 @@ int main()
         axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
     }
 
-    // ── Camera ──────────────────────────────────────────────────────────
-
     // Framed for the tornado's box; the ABC flow's is three times as wide (F frames it).
     const BoundingBox box(Vector3(0.0f, 0.0f, 0.0f), Vector3(1.0f, 1.0f, 1.0f));
     auto& camera = app->addOrbitCamera(box, Vector3(2.2f, 1.6f, 3.2f), 2.4f, 2.2f);
     camera.focusDistance = 4.0f;
-
-    // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("LIC: N field, K streak length, S seed, D streaks on/off, C transfer function, - = density, X cut open");

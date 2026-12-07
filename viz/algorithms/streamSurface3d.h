@@ -3,16 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Stream surfaces: the surface a curve of seeds sweeps through a steady vector field, built as
-// an advancing front (Hultquist). Each step advances every front point by one RK4 step and
-// stitches the old front to the new one with triangles; where two neighbours on the new front
-// are farther apart than maxGap, a new streamline is started from the midpoint of the pair they
-// came from, so the surface keeps its resolution as the flow spreads. A point that leaves the
-// field's domain or stagnates ends its part of the front, and the surface tears there.
-//
-// Triangles are wound one way throughout: counter-clockwise seen from the side the cross product
-// (along the seed curve) x (along the flow) points to, which is where the normals point.
-//
+// Stream surfaces by advancing front (Hultquist): each RK4 step stitches old front to new and
+// inserts a streamline where neighbours drift farther apart than maxGap. Points that leave the
+// domain or stagnate tear the surface. Triangles are CCW seen from (seed curve) x (flow), the normal side.
 #pragma once
 
 #include <cmath>
@@ -27,7 +20,7 @@ namespace vis
 {
     struct StreamSurfaceParams
     {
-        int steps = 200;              ///< Front advances.
+        int steps = 200;
         float stepSize = 0.01f;       ///< Integration step, in the field's time units.
         float maxGap = 0.05f;         ///< World distance past which the front is refined.
         float minSpeed = 1.0e-6f;     ///< Below this a point is stagnant and stops.

@@ -1,19 +1,5 @@
 //
-// Preset transfer functions for scientific visualization.
-//
-// Each preset returns a TransferFunction1D with carefully chosen color stops.
-// The stop values approximate well-known scientific colormaps from matplotlib,
-// Inviwo, and ParaView.
-//
-// Available presets:
-//   viridis    - perceptually uniform, blue→green→yellow (default for scientific viz)
-//   plasma     - perceptually uniform, purple→orange→yellow
-//   inferno    - perceptually uniform, black→purple→orange→yellow
-//   coolwarm   - diverging, blue→white→red (centered at 0.5)
-//   rainbow    - classic spectral, blue→cyan→green→yellow→red
-//   heat       - sequential, blue→cyan→green→yellow→red (4-stop, matches legacy)
-//   grayscale  - linear black→white
-//   turbo      - improved rainbow, dark blue→cyan→green→yellow→red→dark red
+// Preset transfer functions approximating well-known colormaps (matplotlib, Inviwo, ParaView).
 //
 
 #pragma once
@@ -34,26 +20,23 @@ namespace vis::presets
         }
         return TransferFunction1D(std::move(stops), name);
     }
-    /// Viridis: perceptually uniform sequential colormap (colormaps::kViridis, from matplotlib).
+
     inline TransferFunction1D viridis()
     {
         return fromTable(colormaps::kViridis, "viridis");
     }
 
-    /// Plasma: perceptually uniform sequential colormap (colormaps::kPlasma, from matplotlib).
     inline TransferFunction1D plasma()
     {
         return fromTable(colormaps::kPlasma, "plasma");
     }
 
-    /// Inferno: perceptually uniform sequential colormap (colormaps::kInferno, from matplotlib).
     inline TransferFunction1D inferno()
     {
         return fromTable(colormaps::kInferno, "inferno");
     }
 
-    /// Coolwarm: diverging colormap centered at 0.5.
-    /// Blue (cold) → White (neutral) → Red (warm).
+    /// Diverging, centred at 0.5.
     inline TransferFunction1D coolwarm()
     {
         return TransferFunction1D({
@@ -65,8 +48,6 @@ namespace vis::presets
         }, "coolwarm");
     }
 
-    /// Rainbow: classic spectral colormap.
-    /// Blue → Cyan → Green → Yellow → Red.
     inline TransferFunction1D rainbow()
     {
         return TransferFunction1D({
@@ -78,8 +59,7 @@ namespace vis::presets
         }, "rainbow");
     }
 
-    /// Heat: blue → cyan → green → yellow → red (matches legacy heatTransferFunction).
-    /// Identical to the original 4-segment heat colormap from tubeMeshGenerator.h.
+    /// Matches the legacy 4-segment heat colormap.
     inline TransferFunction1D heat()
     {
         return TransferFunction1D({
@@ -91,7 +71,6 @@ namespace vis::presets
         }, "heat");
     }
 
-    /// Grayscale: linear black → white.
     inline TransferFunction1D grayscale()
     {
         return TransferFunction1D({
@@ -100,8 +79,7 @@ namespace vis::presets
         }, "grayscale");
     }
 
-    /// Turbo: improved rainbow with better perceptual uniformity.
-    /// Approximated with 9 control points from the Google turbo colormap.
+    /// Turbo (Google): 9-stop approximation.
     inline TransferFunction1D turbo()
     {
         return TransferFunction1D({
@@ -117,11 +95,9 @@ namespace vis::presets
         }, "turbo");
     }
 
-    /// Get a preset by name (case-insensitive).
-    /// Returns viridis as default if name is not recognized.
+    /// Case-insensitive; unknown names give viridis.
     inline TransferFunction1D byName(const std::string& name)
     {
-        // Simple case-insensitive comparison
         auto lower = [](std::string s) {
             std::transform(s.begin(), s.end(), s.begin(),
                 [](unsigned char c) { return std::tolower(c); });
@@ -142,7 +118,6 @@ namespace vis::presets
         return viridis();  // default
     }
 
-    /// List all available preset names.
     inline std::vector<std::string> names()
     {
         return {"viridis", "plasma", "inferno", "coolwarm", "rainbow", "heat", "grayscale", "turbo"};

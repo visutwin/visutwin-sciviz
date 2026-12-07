@@ -1,7 +1,6 @@
 //
-// Marker base and concept for GPU representations used by DataHandle.
-// Inspired by Inviwo's DataRepresentation<Owner> but vastly simplified:
-// no owner back-pointer, no validity tracking, no factory registration.
+// Marker base and concept for GPU representations held by DataHandle (a much simplified take on
+// Inviwo's DataRepresentation).
 //
 
 #pragma once
@@ -13,15 +12,13 @@ namespace visutwin::canvas { class GraphicsDevice; }
 
 namespace vis
 {
-    /// Marker base for GPU representations stored in DataHandle.
     /// Exists only for type-erased shared_ptr<GpuRepresentationBase> storage.
     struct GpuRepresentationBase
     {
         virtual ~GpuRepresentationBase() = default;
     };
 
-    /// Concept: a GPU representation must inherit GpuRepresentationBase and
-    /// provide a static factory method `createFrom(cpuData, device)`.
+    /// Must derive from GpuRepresentationBase and provide static `createFrom(cpuData, device)`.
     template <typename Repr, typename CpuData>
     concept GpuRepresentation =
         std::derived_from<Repr, GpuRepresentationBase> &&

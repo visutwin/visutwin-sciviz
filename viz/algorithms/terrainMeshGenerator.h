@@ -1,16 +1,5 @@
-//
-// Terrain mesh generator — Heightfield2D → colored triangle mesh.
-//
-// Produces a standard heightfield triangulation (2 tris per cell) with
-// central-difference normals and per-vertex elevation coloring via a
-// viridis-style scientific colormap.
-//
-// Output uses the GlyphVertex-compatible layout (position, normal, uv, color)
-// for bridging via the 18-float vertex-color path (terrainMeshBridge.h).
-//
-// Optional skirt geometry creates vertical walls at the grid boundary to
-// prevent seeing underneath the terrain from oblique camera angles.
-//
+// Heightfield2D to a viridis-coloured triangle mesh in the GlyphVertex layout (terrainMeshBridge.h).
+// An optional skirt hides the underside at oblique angles.
 
 #pragma once
 
@@ -28,8 +17,6 @@
 
 namespace vis
 {
-    // ── Output types ─────────────────────────────────────────────────
-
     struct TerrainVertex
     {
         Vec3f position{0, 0, 0};
@@ -48,21 +35,18 @@ namespace vis
         [[nodiscard]] size_t triangleCount() const { return indices.size() / 3; }
     };
 
-    // ── Parameters ───────────────────────────────────────────────────
-
     struct TerrainMeshParams
     {
-        int downsampleFactor = 1;       ///< Reduce resolution before meshing.
-        float verticalScale = 1.0f;     ///< Vertical exaggeration.
-        float colorMinElev = 0.0f;      ///< Transfer function min (auto if min >= max).
-        float colorMaxElev = 0.0f;      ///< Transfer function max.
-        bool generateSkirt = true;      ///< Vertical walls at edges.
-        float skirtDrop = 5.0f;         ///< Skirt depth below lowest elevation (meters).
+        int downsampleFactor = 1;
+        float verticalScale = 1.0f;
+        float colorMinElev = 0.0f;      ///< Auto range if min >= max.
+        float colorMaxElev = 0.0f;
+        bool generateSkirt = true;
+        float skirtDrop = 5.0f;         ///< Metres below the lowest elevation.
     };
 
     namespace detail_terrain
     {
-        /// Compute surface normal via central differences on the heightfield.
         inline Vec3f computeNormal(
             const Heightfield2D& hf,
             const int col, const int row,
@@ -77,7 +61,6 @@ namespace vis
             const float dzdx = (hf.at(c1, row) - hf.at(c0, row)) * verticalScale / (cellSize * static_cast<float>(c1 - c0));
             const float dzdy = (hf.at(col, r1) - hf.at(col, r0)) * verticalScale / (cellSize * static_cast<float>(r1 - r0));
 
-            // Normal = normalize(-dzdx, -dzdy, 1)
             const float nx = -dzdx;
             const float ny = -dzdy;
             constexpr float nz = 1.0f;
@@ -88,9 +71,6 @@ namespace vis
         }
     }
 
-    // ── Generator ────────────────────────────────────────────────────
-
-    /// Generate a triangle mesh from a heightfield with per-vertex viridis coloring.
     inline TerrainMesh generateTerrainMesh(
         const Heightfield2D& srcHf,
         const TerrainMeshParams& params = TerrainMeshParams{})
@@ -102,7 +82,6 @@ namespace vis
             return result;
         }
 
-        // Optionally downsample
         const Heightfield2D hf = (params.downsampleFactor > 1)
             ? srcHf.downsample(params.downsampleFactor)
             : srcHf;
@@ -118,7 +97,6 @@ namespace vis
         const auto cellSize = static_cast<float>(hf.cellsize);
         const float vs = params.verticalScale;
 
-        // Auto-detect elevation range if not specified
         float colorMin = params.colorMinElev;
         float colorMax = params.colorMaxElev;
         if (colorMin >= colorMax) {
@@ -131,7 +109,6 @@ namespace vis
         spdlog::info("[TerrainMesh] Generating {}x{} mesh (downsample={}), elev=[{:.1f}, {:.1f}]",
             nx, ny, params.downsampleFactor, colorMin, colorMax);
 
-        // ── Allocate vertices ────────────────────────────────────────
 
         const size_t vertCount = static_cast<size_t>(nx) * static_cast<size_t>(ny);
         const size_t triCount = static_cast<size_t>(nx - 1) * static_cast<size_t>(ny - 1) * 2;
@@ -139,7 +116,6 @@ namespace vis
         result.vertices.resize(vertCount);
         result.indices.reserve(triCount * 3);
 
-        // ── Fill vertices ────────────────────────────────────────────
 
         const auto originX = static_cast<float>(hf.xllcorner);
         const auto originY = static_cast<float>(hf.yllcorner);
@@ -171,7 +147,6 @@ namespace vis
             }
         }
 
-        // ── Fill indices (2 triangles per cell) ──────────────────────
 
         for (int row = 0; row < ny - 1; ++row) {
             for (int col = 0; col < nx - 1; ++col) {
@@ -180,19 +155,16 @@ namespace vis
                 const auto i01 = static_cast<uint32_t>((row + 1) * nx + col);
                 const auto i11 = static_cast<uint32_t>((row + 1) * nx + col + 1);
 
-                // Triangle 1: (00, 10, 01)
                 result.indices.push_back(i00);
                 result.indices.push_back(i10);
                 result.indices.push_back(i01);
 
-                // Triangle 2: (10, 11, 01)
                 result.indices.push_back(i10);
                 result.indices.push_back(i11);
                 result.indices.push_back(i01);
             }
         }
 
-        // ── Optional skirt geometry ──────────────────────────────────
 
         if (params.generateSkirt) {
             const auto [eMin, eMax] = hf.elevationRange();
@@ -208,14 +180,13 @@ namespace vis
                 v0bot.position = {p0[0], p0[1], skirtZ};
                 v0bot.normal = outNormal;
                 v0bot.uv = {0, 0};
-                v0bot.color = {0.15f, 0.15f, 0.15f, 1.0f};  // dark gray skirt
+                v0bot.color = {0.15f, 0.15f, 0.15f, 1.0f};
 
                 v1bot.position = {p1[0], p1[1], skirtZ};
                 v1bot.normal = outNormal;
                 v1bot.uv = {0, 0};
                 v1bot.color = {0.15f, 0.15f, 0.15f, 1.0f};
 
-                // Duplicate top vertices with skirt normal
                 TerrainVertex v0top = result.vertices[topIdx0];
                 v0top.normal = outNormal;
                 TerrainVertex v1top = result.vertices[topIdx1];

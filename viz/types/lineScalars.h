@@ -1,10 +1,5 @@
 //
-// Per-point scalars over a traced polyline, and the range mapping that turns
-// one into the [0, 1] a colour ramp or a width ramp is indexed by.
-//
-// Both line representations need this. Wide lines colour and widen per point;
-// tubes colour per ring. Neither is the natural owner, so it lives with the
-// line types they share.
+// Per-point scalars over traced polylines, and their mapping to [0, 1] for colour/width ramps.
 //
 
 #pragma once
@@ -21,15 +16,12 @@
 
 namespace vis
 {
-    /// Picks the scalar at one point of a polyline. Taking the whole line rather
-    /// than the vertex lets a selector use neighbouring points — curvature, or
-    /// the rotation rate of a swirling field.
+    /// Picks the scalar at one point of a polyline; gets the whole line so a selector can
+    /// use neighbouring points.
     using LineScalarFn = std::function<float(const Polyline3D& line, size_t index)>;
 
-    /// Ready-made scalar selectors.
     namespace lineScalars
     {
-        /// Speed as recorded by the tracer.
         inline LineScalarFn speed()
         {
             return [](const Polyline3D& line, const size_t index) {
@@ -37,17 +29,13 @@ namespace vis
             };
         }
 
-        /// Angular rotation rate about `axis` through `origin`: the tangential part
-        /// of the velocity divided by the distance from the axis. Two points can
-        /// share a speed and still rotate at very different rates, which is what
-        /// separates a tight inner core from a slow outer swirl.
+    /// Angular rotation rate about `axis` through `origin`: tangential speed / distance from axis.
         inline LineScalarFn angularRate(const Vec3f& origin = {0.0f, 0.0f, 0.0f},
                                         const Vec3f& axis = {0.0f, 1.0f, 0.0f})
         {
             return [origin, axis](const Polyline3D& line, const size_t index) {
                 const auto& vertex = line.vertices[index];
 
-                // Split the offset from the axis into its axial and radial parts.
                 const float dx = vertex.position[0] - origin[0];
                 const float dy = vertex.position[1] - origin[1];
                 const float dz = vertex.position[2] - origin[2];
@@ -60,7 +48,6 @@ namespace vis
                     return 0.0f;
                 }
 
-                // The azimuthal direction is the axis crossed with the radial one.
                 const float ax = axis[1] * rz - axis[2] * ry;
                 const float ay = axis[2] * rx - axis[0] * rz;
                 const float az = axis[0] * ry - axis[1] * rx;
@@ -71,12 +58,7 @@ namespace vis
             };
         }
 
-        /// Distance from the plane through `origin` perpendicular to `axis`.
-        ///
-        /// For a column standing on its dividing plane this is how far along the
-        /// axis the fluid has escaped, which is a different question from how
-        /// fast it is going: colour by this and the picture separates the disc
-        /// where fluid arrives from the column it leaves along.
+    /// Distance from the plane through `origin` perpendicular to `axis`.
         inline LineScalarFn axialDistance(const Vec3f& origin = {0.0f, 0.0f, 0.0f},
                                           const Vec3f& axis = {0.0f, 1.0f, 0.0f})
         {
@@ -88,20 +70,9 @@ namespace vis
             };
         }
 
-        /// Total angle the point has turned about `axis` since the start of its
-        /// line, in radians, signed and unwrapped — so a trajectory that has gone
-        /// round three times reads 6*pi, not zero.
-        ///
-        /// This is an accumulation, not a property of one vertex, so it cannot be
-        /// evaluated from the vertex alone: every step from the seed contributes.
-        /// The prefix sums for one line are built on first touch and kept until
-        /// the caller moves to another, which makes a front-to-back sweep linear
-        /// and a random probe no worse than one rebuild.
-        ///
-        /// Unwrapping is by principal value per step, which is right exactly while
-        /// no single step turns more than half a revolution. A tracer stepping
-        /// that coarsely has already lost the trajectory, so the assumption costs
-        /// nothing here.
+        /// Signed, unwrapped angle (radians) turned about `axis` since the line's start.
+        /// Prefix sums are cached per line, so a front-to-back sweep is linear. Assumes no
+        /// single step turns more than half a revolution.
         inline LineScalarFn windingAngle(const Vec3f& origin = {0.0f, 0.0f, 0.0f},
                                          const Vec3f& axis = {0.0f, 1.0f, 0.0f})
         {
@@ -112,22 +83,13 @@ namespace vis
             };
             auto cache = std::make_shared<Cache>();
 
-            // A frame in the plane the turning happens in. Built once: the axis is
-            // fixed, so the basis is too.
-            //
-            // The SENSE matters and is fixed here: the angle is atan2 of the second
-            // basis vector against the first, with the second taken as the first
-            // crossed INTO the axis. For the +y axis that makes the frame (x, z),
-            // so the angle is atan2(z, x) and a positive step turns x toward z.
-            // Anything that consumes this — a shader rotating the same points by a
-            // multiple of it — has to turn the same way, and there is no way to
-            // recover the intended sense from the accumulated number alone.
+            // Sense is fixed: angle = atan2(e2, e1) with e2 = e1 x axis; for +y that is atan2(z, x).
+            // Consumers (e.g. a shader rotating by it) must turn the same way.
             Vec3f n = axis;
             const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
             n = len > 1.0e-12f ? Vec3f{n[0] / len, n[1] / len, n[2] / len} : Vec3f{0.0f, 1.0f, 0.0f};
 
-            // Start from whichever axis the normal leans on least, so the two are
-            // never near-parallel and the frame never degenerates.
+            // Seed from the axis the normal leans on least, so the frame never degenerates.
             const Vec3f pick = std::abs(n[0]) < 0.9f ? Vec3f{1.0f, 0.0f, 0.0f} : Vec3f{0.0f, 0.0f, 1.0f};
             const float along = pick[0] * n[0] + pick[1] * n[1] + pick[2] * n[2];
             Vec3f e1{pick[0] - along * n[0], pick[1] - along * n[1], pick[2] - along * n[2]};
@@ -166,8 +128,7 @@ namespace vis
             };
         }
 
-        /// Position along the line, from 0 at the first point to 1 at the last.
-        /// Useful for fading a trajectory into its own tail.
+        /// 0 at the first point to 1 at the last.
         inline LineScalarFn arcFraction()
         {
             return [](const Polyline3D& line, const size_t index) {
@@ -197,31 +158,21 @@ namespace vis
         }
     };
 
-    /// How the range a mapping covers is chosen.
     struct ScalarRangeParams
     {
-        /// Explicit range. Leave them equal to take the range from the set, which
-        /// is what you want unless several sets must share a legend.
+        /// Explicit range; leave equal to take it from the data (set it to share a legend).
         float scalarMin = 0.0f;
         float scalarMax = 0.0f;
 
-        /// Spread the ramp over the logarithm of the scalar instead of the scalar.
-        /// A quantity concentrated near a singularity — angular rate in a vortex
-        /// core, speed near a blowup — covers many decades, and a linear ramp puts
-        /// all but a handful of points in the bottom bin.
+        /// Ramp over log10 of the scalar, for quantities spanning many decades.
         bool logScalar = false;
 
-        /// Fraction trimmed from each end when the range is taken from the set.
-        /// A handful of points at the extremes is enough to stretch a min-to-max
-        /// range so wide that everything else lands in one colour, and a traced
-        /// field almost always has them: one trajectory that strayed far enough
-        /// out for the rate to collapse. Trimming a few percent puts the ramp
-        /// across the bulk instead. Zero uses the true minimum and maximum.
+        /// Fraction trimmed from each end when the range comes from the data, so a few
+        /// outliers don't squash everything else into one colour. Zero uses true min/max.
         float clipFraction = 0.02f;
     };
 
-    /// Resolve the range a set of lines spans under one scalar, sampling every
-    /// `stride`th point.
+    /// Resolves the range a set of lines spans under one scalar, sampling every `stride`th point.
     inline ScalarMapping resolveScalarMapping(const LineSet3D& set,
                                               const LineScalarFn& scalar,
                                               const ScalarRangeParams& range,
@@ -257,9 +208,7 @@ namespace vis
             high = samples[highIndex];
         }
 
-        // A logarithm needs a positive argument, and a rate can be exactly zero on
-        // the axis. The floor only guards that; the clip above is what actually
-        // decides how wide the ramp is.
+        // The floor only guards log(0) (rates are zero on the axis); the clip sets the ramp width.
         if (mapping.logarithmic) {
             mapping.floorValue = std::max(high, 1.0e-30f) * 1.0e-6f;
             low = std::max(low, mapping.floorValue);
@@ -270,10 +219,7 @@ namespace vis
         return mapping;
     }
 
-    // ── Channels ───────────────────────────────────────────────────────
-
-    /// Works a scalar out at every vertex of the set and keeps it as the channel `name`
-    /// (replacing one of that name). Returns it.
+    /// Evaluates `scalar` at every vertex and stores it as channel `name`, replacing any existing one.
     inline const LineChannel& computeChannel(LineSet3D& set, std::string name, const LineScalarFn& scalar,
                                              std::string unit = {})
     {
@@ -290,10 +236,8 @@ namespace vis
         return *set.channel(name);
     }
 
-    /// Samples a scalar field at every vertex of the set and keeps it as the channel `name`:
-    /// temperature along streamlines, pressure along pathlines. The field is sampled where the
-    /// vertices are, so it must be in the coordinates the lines were traced in, and what it
-    /// gives outside its own box is the field's affair (a Volume3D clamps to its edge).
+    /// Samples a scalar field at every vertex into channel `name`. The field must be in the
+    /// lines' coordinates; out-of-box behaviour is the field's own (Volume3D clamps).
     inline const LineChannel& sampleChannel(LineSet3D& set, std::string name, const IScalarField3D& field,
                                             std::string unit = {})
     {

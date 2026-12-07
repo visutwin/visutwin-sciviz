@@ -3,20 +3,11 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Hyperstreamlines of a symmetric tensor field, as a component of an entity: lines that follow one
-// of the tensor's eigenvector fields (`along`: the major one as it comes, the direction of
-// greatest stress or of fastest diffusion), drawn as tubes whose cross-section is an ellipse along
-// the other two eigenvectors, as wide each way as that eigenvalue is large, and coloured by the
-// eigenvalue followed. One line shows the whole tensor along it (algorithms/hyperstreamlines3d.h).
-//
-// Seeds: `seedCount` points spread evenly through the box between `seedMin` and `seedMax`
-// (fractions of the field's box), or the points setSeeds gives, in the field's coordinates. A line
-// goes `steps` steps each way from its seed, each `stepSize` long (a fraction of the box's longest
-// side), and ends where it leaves the box or reaches a degenerate point, where the eigenvalue it
-// follows meets another. `radius` (the same fraction) is the half-width the largest cross
-// eigenvalue of all the lines is drawn with; the others are in proportion, or evened out by
-// `exponent` (widths and colours alike) where they span too wide a range to show. Traced on the CPU, in parallel over the seeds, and
-// only when the field, the seeds or the tracing change. Registered as "hyperstreamlines".
+// Hyperstreamlines of a symmetric tensor field as an entity component (algorithms/hyperstreamlines3d.h):
+// lines along one eigenvector field, drawn as tubes with an elliptical cross-section scaled by the
+// other two eigenvalues and coloured by the followed eigenvalue. Lengths (`stepSize`, `radius`) are
+// fractions of the box's longest side. Traced on the CPU only when field, seeds or tracing change.
+// Registered as "hyperstreamlines".
 //
 #pragma once
 
@@ -67,7 +58,6 @@ namespace vis
         [[nodiscard]] visutwin::canvas::Vector3 seedMax() const;
         void setSeedMax(const visutwin::canvas::Vector3& value);
 
-        /// The eigenvector field followed.
         [[nodiscard]] TensorEigenvector along() const { return _along; }
         void setAlong(TensorEigenvector value) { _along = value; }
         /// Steps each way from the seed, at most.
@@ -81,16 +71,11 @@ namespace vis
         /// field's longest side.
         [[nodiscard]] float radius() const { return _radius; }
         void setRadius(float value) { _radius = std::clamp(value, 1.0e-5f, 1.0f); }
-        /// How eigenvalues are drawn across a wide range, in width and in colour alike. At 1
-        /// half-widths are in proportion to their eigenvalues and colours run evenly over the
-        /// eigenvalue followed; below it (0.5: square roots; down to 0.05) the small ones are
-        /// given more: a half-width is the radius times its eigenvalue's share of the largest to
-        /// this power, a colour is taken at the eigenvalue's way across its range to this power.
-        /// For a field where all but the largest tubes would be threads in one colour. The
-        /// colour scale (and a legend showing it) follows.
+        /// Power applied to eigenvalue shares for widths and colours alike: 1 is proportional,
+        /// lower (down to 0.05) boosts small eigenvalues so thin tubes stay visible.
         [[nodiscard]] float exponent() const { return _exponent; }
         void setExponent(float value) { _exponent = std::clamp(value, 0.05f, 1.0f); }
-        /// Round a tube's cross-section.
+        /// Segments around a tube's cross-section.
         [[nodiscard]] int segments() const { return _segments; }
         void setSegments(int value) { _segments = std::clamp(value, 3, 64); }
 
@@ -112,7 +97,6 @@ namespace vis
         /// The eigenvalue followed, at its least and its largest along the lines.
         [[nodiscard]] float valueMin() const { return _valueMin; }
         [[nodiscard]] float valueMax() const { return _valueMax; }
-        /// The lines as traced, in the field's coordinates.
         [[nodiscard]] const HyperStreamlineSet& lines() const { return _lines; }
         /// How many times they were traced, and how many times the tubes were built (a change of
         /// look builds them without tracing).

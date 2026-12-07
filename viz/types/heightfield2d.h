@@ -1,18 +1,5 @@
-//
-// 2D structured heightfield for DEM (Digital Elevation Model) data.
-//
-// Stores a regular grid of elevation values with CRS-aware origin.
-// Provides bilinear interpolation for elevation queries at arbitrary world
-// positions, and box-average downsampling for creating coarser LODs.
-//
-// Row 0 = southern-most row (Y-up convention).
-// Storage: row-major [row * cols + col].
-//
-// Coordinate system:
-//   World X = xllcorner + col * cellsize
-//   World Y = yllcorner + row * cellsize
-//   World Z = elevation value at (col, row)
-//
+// Regular DEM grid with a CRS-aware origin, bilinear sampling and box-average downsampling.
+// Row-major, row 0 is the southernmost; world X = xllcorner + col * cellsize, Y likewise, Z = elevation.
 
 #pragma once
 
@@ -30,22 +17,18 @@ namespace vis
     {
         int cols = 0;
         int rows = 0;
-        double xllcorner = 0.0;     ///< Lower-left X in CRS units (e.g., meters for LKS-92).
-        double yllcorner = 0.0;     ///< Lower-left Y in CRS units.
-        double cellsize = 1.0;      ///< Grid spacing in CRS units.
-        float nodata = -9999.0f;    ///< NODATA sentinel value.
-        std::vector<float> data;    ///< Row-major: data[row * cols + col], row 0 = south.
+        double xllcorner = 0.0;     ///< CRS units (e.g. metres for LKS-92).
+        double yllcorner = 0.0;
+        double cellsize = 1.0;      ///< CRS units.
+        float nodata = -9999.0f;
+        std::vector<float> data;
         uint64_t version = 0;
-
-        // ── Validity ─────────────────────────────────────────────────
 
         [[nodiscard]] bool valid() const
         {
             return cols > 0 && rows > 0 &&
                    data.size() == static_cast<size_t>(cols) * static_cast<size_t>(rows);
         }
-
-        // ── Element access ───────────────────────────────────────────
 
         [[nodiscard]] float at(const int col, const int row) const
         {
@@ -59,45 +42,36 @@ namespace vis
                          static_cast<size_t>(col)];
         }
 
-        // ── World coordinate helpers ─────────────────────────────────
-
-        /// World X of a column index.
         [[nodiscard]] double worldX(const int col) const
         {
             return xllcorner + static_cast<double>(col) * cellsize;
         }
 
-        /// World Y of a row index.
         [[nodiscard]] double worldY(const int row) const
         {
             return yllcorner + static_cast<double>(row) * cellsize;
         }
 
-        /// Total extent in X (meters).
+        /// Extent in X (metres).
         [[nodiscard]] double extentX() const
         {
             return static_cast<double>(cols - 1) * cellsize;
         }
 
-        /// Total extent in Y (meters).
+        /// Extent in Y (metres).
         [[nodiscard]] double extentY() const
         {
             return static_cast<double>(rows - 1) * cellsize;
         }
 
-        // ── Bilinear interpolation ───────────────────────────────────
-
-        /// Sample elevation at an arbitrary world position via bilinear interpolation.
-        /// Returns nodata if the position is outside the grid.
+        /// Bilinear elevation at a world position; nodata outside the grid.
         [[nodiscard]] float sampleBilinear(const double worldXPos, const double worldYPos) const
         {
             if (!valid()) return nodata;
 
-            // World → fractional grid index
             const double fx = (worldXPos - xllcorner) / cellsize;
             const double fy = (worldYPos - yllcorner) / cellsize;
 
-            // Clamp to grid bounds
             const double cfx = std::clamp(fx, 0.0, static_cast<double>(cols - 1));
             const double cfy = std::clamp(fy, 0.0, static_cast<double>(rows - 1));
 
@@ -114,9 +88,8 @@ namespace vis
             const float v01 = at(x0, y1);
             const float v11 = at(x1, y1);
 
-            // Skip NODATA cells — fall back to nearest valid
+            // NODATA corners fall back to the nearest valid value.
             if (v00 == nodata || v10 == nodata || v01 == nodata || v11 == nodata) {
-                // Return nearest non-NODATA value
                 const int nearX = (tx < 0.5f) ? x0 : x1;
                 const int nearY = (ty < 0.5f) ? y0 : y1;
                 const float nearest = at(nearX, nearY);
@@ -128,9 +101,6 @@ namespace vis
             return a + (b - a) * ty;
         }
 
-        // ── Elevation range ──────────────────────────────────────────
-
-        /// Compute min and max elevation, skipping NODATA values.
         [[nodiscard]] std::pair<float, float> elevationRange() const
         {
             float minE = std::numeric_limits<float>::max();
@@ -148,9 +118,6 @@ namespace vis
             return {minE, maxE};
         }
 
-        // ── 3D domain ────────────────────────────────────────────────
-
-        /// Compute a 3D bounding box (XY from grid extent, Z from elevation range).
         [[nodiscard]] Domain3D domain3D(const float zPad = 2.0f) const
         {
             const auto [minElev, maxElev] = elevationRange();
@@ -164,10 +131,7 @@ namespace vis
             };
         }
 
-        // ── Downsampling ─────────────────────────────────────────────
-
-        /// Downsample by an integer factor using box-average filtering.
-        /// NODATA cells are excluded from averaging.
+        /// Box-average downsampling by an integer factor, excluding NODATA cells.
         [[nodiscard]] Heightfield2D downsample(const int factor) const
         {
             if (factor <= 1 || !valid()) {
@@ -211,5 +175,4 @@ namespace vis
             return result;
         }
     };
-
 }  // namespace vis

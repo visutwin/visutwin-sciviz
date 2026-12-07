@@ -1,20 +1,6 @@
 //
-// 3D pathline tracer for time-varying velocity fields:
-//   dx/dt = v(x(t), t)
-//
-// Unlike streamlines (which integrate with time frozen), pathlines advance
-// physical time with each step so the velocity field may change as the
-// particle moves.
-//
-// Integration is delegated to IOdeIntegrator3D — either RK4 (fixed-step)
-// or Dormand-Prince RK4(5) (adaptive). This file is now essentially the
-// outer loop + termination logic; the numerical kernels live in
-// odeIntegrator3d.h.
-//
-// References:
-//   - McLoughlin et al., "Over Two Decades of Integration-Based, Geometric
-//     Flow Visualization" (2010) — Table 1: pathline vs streamline
-//   - VTK vtkParticlePathFilter / vtkStreamTracer internals
+// Pathlines of a time-varying velocity field, dx/dt = v(x(t), t): time advances with each step.
+// The integrators live in odeIntegrator3d.h; this is the outer loop and termination.
 //
 
 #pragma once
@@ -33,69 +19,50 @@
 
 namespace vis
 {
-    // ── Integration scheme ──────────────────────────────────────────────
-
     enum class PathlineIntegrationScheme
     {
-        RK4,                ///< Fixed-step classical RK4 (time-coupled).
-        DormandPrince45     ///< Adaptive Dormand-Prince RK4(5).
+        RK4,                ///< Fixed step.
+        DormandPrince45     ///< Adaptive.
     };
-
-    // ── Parameters ──────────────────────────────────────────────────────
 
     struct PathlineTraceParams
     {
-        /// Maximum number of integration steps.
         int maxSteps = 500;
 
-        /// Initial step size (in time units).
-        /// For RK4: used as fixed step size.
-        /// For Dormand-Prince: used as initial step, then adapted.
+        /// In time units: RK4's fixed step, or Dormand-Prince's first step.
         float initialStepSize = 0.05f;
 
-        /// Minimum step size for adaptive integrators.
         float minStepSize = 1.0e-6f;
 
-        /// Maximum step size for adaptive integrators.
         float maxStepSize = 1.0f;
 
-        /// Local error tolerance for adaptive step control.
-        /// Smaller values give more accurate trajectories but use more steps.
         float tolerance = 1.0e-5f;
 
-        /// Safety factor for adaptive step sizing (0 < S < 1).
+        /// In (0, 1).
         float safetyFactor = 0.9f;
 
-        /// Minimum velocity magnitude below which tracing stops (stagnation).
+        /// Tracing stops below this speed (stagnation).
         float minVelocity = 1.0e-8f;
 
-        /// Minimum number of points for a valid pathline.
         size_t minPoints = 2;
 
-        /// Integration scheme.
         PathlineIntegrationScheme scheme = PathlineIntegrationScheme::DormandPrince45;
 
-        /// Tracing direction in time.
         TraceDirection3D direction = TraceDirection3D::Forward;
 
-        /// Whether to normalize velocity samples (unit-speed pathlines).
+        /// Unit-speed pathlines.
         bool normalizeSamples = false;
 
-        /// Start time for the pathline.  Particles are seeded at this time.
+        /// Seeding time.
         float startTime = 0.0f;
 
-        /// Maximum integration time span (absolute).
         /// Tracing stops when |t - startTime| > maxTimeSpan.
         float maxTimeSpan = 48.0f;
     };
 
-    // ── PathlineTracer3D ────────────────────────────────────────────────
-
     class PathlineTracer3D
     {
     public:
-        // ── Trace single seed ────────────────────────────────────────
-
         [[nodiscard]] Polyline3D trace(
             const TimeVaryingSampler3D& sampler,
             const Domain3D& domain,
@@ -139,8 +106,6 @@ namespace vis
             return line;
         }
 
-        // ── Trace from seed set ──────────────────────────────────────
-
         [[nodiscard]] LineSet3D trace(
             const TimeVaryingSampler3D& sampler,
             const Domain3D& domain,
@@ -165,8 +130,6 @@ namespace vis
             return out;
         }
 
-        // ── Convenience: trace with AnalyticVectorField3D ────────────
-
         [[nodiscard]] Polyline3D trace(
             const AnalyticVectorField3D& field,
             const Vec3f& seedWorld,
@@ -189,8 +152,6 @@ namespace vis
         }
 
     private:
-        // ── Core integration loop ────────────────────────────────────
-
         [[nodiscard]] static std::vector<LineVertex3D> traceOneDirection(
             const TimeVaryingSampler3D& sampler,
             const Domain3D& domain,
@@ -213,11 +174,8 @@ namespace vis
             out.push_back(LineVertex3D{
                 .position = pos, .velocity = v, .speed = speed, .time = t});
 
-            // Pathline samplers are already TimeVaryingSampler3D
-            // (= std::function<Vec3f(Vec3f, float)> = TimedSampler3D alias).
             const TimedSampler3D& f = sampler;
 
-            // Pick integrator (stack-allocated, stateless).
             const RK4Integrator3D              rk4;
             const DormandPrince45Integrator3D  dp45;
             const IOdeIntegrator3D& integrator =
@@ -235,11 +193,9 @@ namespace vis
             float h = sign * params.initialStepSize;
 
             for (int step = 0; step < params.maxSteps; ++step) {
-                // Time-span termination.
                 const float elapsed = std::abs(t - params.startTime);
                 if (elapsed >= params.maxTimeSpan) { why = LineEnd::TimeLimit; break; }
 
-                // Clamp h so we don't overshoot maxTimeSpan.
                 const float remaining = params.maxTimeSpan - elapsed;
                 if (std::abs(h) > remaining) {
                     h = sign * remaining;
@@ -248,7 +204,6 @@ namespace vis
                 const OdeStepResult3D r = integrator.step(f, pos, t, h, stepParams);
 
                 if (!r.accepted) {
-                    // Adaptive rejected the step; retry with suggested h.
                     h = r.hNext;
                     continue;
                 }
@@ -275,8 +230,6 @@ namespace vis
             return out;
         }
 
-        // ── Coordinate conversion ────────────────────────────────────
-
         [[nodiscard]] static Vec3f dataToWorld(const Domain3D& domain, const Vec3f& data)
         {
             const float u = std::clamp(data[0], 0.0f, 1.0f);
@@ -288,8 +241,6 @@ namespace vis
                 domain.min[2] + w * domain.extentZ()
             };
         }
-
-        // ── Vector math helpers ──────────────────────────────────────
 
         [[nodiscard]] static float vecLength(const Vec3f& v)
         {

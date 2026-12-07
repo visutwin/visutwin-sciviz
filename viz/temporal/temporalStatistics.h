@@ -1,12 +1,5 @@
-//
-// Temporal statistics over sliding time windows.
-//
-// Computes per-voxel statistics across cached timesteps:
-//   Mean, Variance, StdDev, Min, Max, Range, Gradient (dV/dt), Anomaly (z-score)
-//
-// Output is a Volume3D that feeds directly into MarchingCubes / rendering.
-// CPU-only — GPU acceleration is future work.
-//
+// Per-voxel statistics (mean, variance, min/max, dV/dt, z-score anomaly, ...) over a sliding
+// window of cached timesteps, as a Volume3D. CPU only.
 
 #pragma once
 
@@ -57,7 +50,7 @@ namespace vis
         TemporalStatType type{};
         int windowSize = 0;
         int centerTimestep = 0;
-        int actualSamples = 0;      ///< How many timesteps were actually available.
+        int actualSamples = 0;      ///< Timesteps actually available.
         double computeTimeMs = 0.0;
     };
 
@@ -69,9 +62,7 @@ namespace vis
         {
         }
 
-        /// Compute a temporal statistic centered at a given timestep.
-        /// The window spans [centerTimestep - halfW, centerTimestep + halfW],
-        /// clamped to [0, totalTimesteps).  Missing (un-cached) timesteps are skipped.
+        /// Window [center - halfW, center + halfW], clamped; un-cached timesteps are skipped.
         [[nodiscard]] TemporalStatResult compute(
             TemporalStatType type, int centerTimestep, int windowSize) const
         {
@@ -82,7 +73,6 @@ namespace vis
             result.windowSize = windowSize;
             result.centerTimestep = centerTimestep;
 
-            // Gather available timesteps in the window
             const int halfW = windowSize / 2;
             const int lo = std::max(0, centerTimestep - halfW);
             const int hi = std::min(cache_->config().totalTimesteps - 1, centerTimestep + halfW);
@@ -175,7 +165,6 @@ namespace vis
         static std::shared_ptr<Volume3D> computeVariance(
             const std::vector<std::shared_ptr<Volume3D>>& vols)
         {
-            // Two-pass: first compute mean, then compute variance
             auto mean = computeMean(vols);
             auto out = makeResultLike(*vols[0]);
             const size_t count = out->data.size();
@@ -212,7 +201,6 @@ namespace vis
             auto out = makeResultLike(*vols[0]);
             const size_t count = out->data.size();
 
-            // Initialize with first volume
             std::copy(vols[0]->data.begin(), vols[0]->data.end(), out->data.begin());
 
             for (size_t v = 1; v < vols.size(); ++v) {
@@ -258,7 +246,7 @@ namespace vis
             return minVol;
         }
 
-        /// Central difference: dV/dt = (V_{i+1} - V_{i-1}) / 2
+        /// Central difference.
         [[nodiscard]] std::shared_ptr<Volume3D> computeGradient(int centerTimestep) const
         {
             const int prev = std::max(0, centerTimestep - 1);
@@ -272,14 +260,13 @@ namespace vis
             auto out = makeResultLike(*volPrev);
             const size_t count = out->data.size();
 
-            // dt = number of timestep gaps (1 for central diff, 2 if prev != next - 1)
             const float invTwoDt = (prev == next) ? 0.0f : 0.5f / static_cast<float>(next - prev);
 
             for (size_t i = 0; i < count; ++i) {
                 out->data[i] = (volNext->data[i] - volPrev->data[i]) * invTwoDt;
             }
 
-            // Normalize gradient to [0,1] for visualization
+            // Normalized to [0,1] for display.
             float minG = std::numeric_limits<float>::max();
             float maxG = std::numeric_limits<float>::lowest();
             for (const auto& v : out->data) {
@@ -297,8 +284,7 @@ namespace vis
             return out;
         }
 
-        /// Anomaly = (current - mean) / stddev (z-score).
-        /// Normalized to [0,1] for visualization.
+        /// z-score, normalized to [0,1] for display.
         [[nodiscard]] std::shared_ptr<Volume3D> computeAnomaly(
             const std::vector<std::shared_ptr<Volume3D>>& vols,
             int centerTimestep) const
@@ -321,7 +307,7 @@ namespace vis
                 }
             }
 
-            // Map z-scores to [0,1]: clamp to [-3, 3] then normalize
+            // Clamp z to [-3, 3] then map to [0,1].
             for (auto& v : out->data) {
                 v = std::clamp(v, -3.0f, 3.0f);
                 v = (v + 3.0f) / 6.0f;

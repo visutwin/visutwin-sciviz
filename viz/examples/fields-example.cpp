@@ -3,19 +3,9 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
-// Slices, Glyphs And An Unstructured Grid
-//
-// Three ways of looking into a field, each a component of its own, one scene for each:
-//
-//   slice              a plane through a scalar volume, coloured by its value, with contour lines;
-//                      a faint isosurface of the same volume shows where the plane is in it
-//   glyphs             an arrow at every few samples of a vector field (a tornado), or an
-//                      ellipsoid for a tensor field (a bar in tension and torsion)
-//   unstructuredGrid   a mesh of hexahedra, wedges and pyramids with a value at every point:
-//                      its surface, the cells of a value range, the part beyond a plane with the
-//                      field on the cut, or an isosurface
-//
-// A colour legend and ticked axes follow whichever is shown.
+// Three scenes, one component each: a slice with contours through a scalar volume, glyphs of a
+// vector or tensor field, and an unstructured grid (surface, threshold, clip or isosurface).
+// A colour legend and axes follow the scene on show.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -99,8 +89,7 @@ namespace
         return field;
     }
 
-    /// A bar along z, pulled and twisted: tension along it, shear growing with the distance from
-    /// its axis.
+    /// A bar along z under tension and torsion: shear grows with distance from the axis.
     std::shared_ptr<vis::TensorField3D> makeTensors()
     {
         const int n = 17;
@@ -120,10 +109,8 @@ namespace
         return field;
     }
 
-    /// A bent block of n^3 boxes, each a hexahedron, two wedges, or six pyramids about a point at
-    /// its centre (whole columns are wedges, so wedges meet in triangles; the rest alternate
-    /// hexahedra and pyramids, which meet everything in quadrilaterals). The field is the
-    /// distance from a point inside it.
+    /// A bent block of n^3 boxes mixing hexahedra, wedges and pyramids so every face pairing occurs;
+    /// the field is the distance from an interior point.
     std::shared_ptr<vis::UnstructuredScalarField3D> makeGrid()
     {
         const int n = 14;
@@ -191,8 +178,6 @@ int main(const int argc, char** argv)
     }
     app->setLook({.ambient = Color(0.35f, 0.35f, 0.4f, 1.0f), .exposure = 1.0f, .skyboxMip = 3, .skyboxIntensity = 0.25f});
 
-    // ── The three scenes, each an entity (the slice's with a second one for its isosurface) ──
-
     Entity* sliceEntity = nullptr;
     Entity* shellEntity = nullptr;
     Entity* glyphEntity = nullptr;
@@ -227,8 +212,6 @@ int main(const int argc, char** argv)
     grid->setClipNormal(Vector3(0.3f, 0.1f, -1.0f));
     grid->setIsovalue(0.7f);
 
-    // ── The legend and the axes, which follow the scene on show ─────────
-
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
         legend->setFontFile(vis::example::canvasAsset("fonts/roboto-regular.json"));
@@ -243,7 +226,7 @@ int main(const int argc, char** argv)
         axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
     }
 
-    // The scene to start in can be given on the command line: 1, 2 or 3.
+    // Optional starting scene on the command line: 1, 2 or 3.
     int scene = argc > 1 ? std::clamp(std::atoi(argv[1]), 1, 3) - 1 : 0;
     const auto showScene = [&] {
         sliceEntity->setEnabled(scene == 0);
@@ -256,8 +239,6 @@ int main(const int argc, char** argv)
         spdlog::info("Scene: {}", kSceneNames[scene]);
     };
     showScene();
-
-    // ── Camera ──────────────────────────────────────────────────────────
 
     const BoundingBox box(Vector3(0.0f, 0.0f, 0.0f), Vector3(1.0f, 1.0f, 1.0f));
     auto& camera = app->addOrbitCamera(box, Vector3(2.4f, 1.8f, 3.0f), 2.4f, 2.2f);

@@ -1,9 +1,5 @@
-//
-// 3D vector field generator dataflow node.
-// Wraps procedural generators (tornado, Lorenz, ABC flow, etc.)
-// as dataflow-compatible nodes, producing either AnalyticVectorField3D
-// or discretized VectorField3D.
-//
+// Dataflow node wrapping procedural vector-field generators (tornado, Lorenz, ABC flow, ...),
+// producing an analytic or discretized field.
 
 #pragma once
 
@@ -65,7 +61,6 @@ namespace vis
         void setDomain(const Domain3D& domain) { domain_ = domain; }
         void setPreset(const VectorFieldPreset3D preset) { preset_ = preset; }
 
-        // Parameter accessors for the different presets
         fieldGenerators3d::TornadoParams& tornadoParams() { return tornadoParams_; }
         fieldGenerators3d::LorenzParams& lorenzParams() { return lorenzParams_; }
         fieldGenerators3d::ABCFlowParams& abcFlowParams() { return abcFlowParams_; }

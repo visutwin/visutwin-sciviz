@@ -1,20 +1,5 @@
-//
-// Bridge: vis::GlyphMesh / GlyphLineMesh → VisuTwin Engine Mesh.
-//
-// Converts batched glyph geometry into engine-compatible GPU resources.
-//
-// Two output types:
-//   1. Triangle glyphs (arrows, ellipsoids) → PRIMITIVE_TRIANGLES
-//      Uses 18-float vertex layout with vertex colors.
-//
-//   2. Line glyphs (hedgehog plots) → PRIMITIVE_LINES
-//      Uses 18-float vertex layout with vertex colors.
-//
-// Follows the TubeMeshBridge pattern exactly:
-//   - 18-float interleaved vertex layout (72 bytes/vertex)
-//   - PC_FEATURE_VERTEX_COLORS via shader variant bit 21
-//   - StandardMaterial with configurable PBR properties
-//
+// Bridges GlyphMesh (triangles: arrows, ellipsoids) and GlyphLineMesh (hedgehog lines) to engine
+// meshes, using the 18-float vertex layout with vertex colours (shader variant bit 21).
 #pragma once
 
 #include <cstring>
@@ -38,16 +23,14 @@
 
 namespace vis
 {
-    /// Material parameters for glyph rendering.
     struct GlyphMaterialParams
     {
         visutwin::canvas::Color baseColor{1.0f, 1.0f, 1.0f, 1.0f};
         float metalness = 0.0f;
-        float gloss     = 0.5f;    // arrows/ellipsoids benefit from some specular
+        float gloss     = 0.5f;
         bool  twoSidedLighting = true;
     };
 
-    /// Result of bridging a GlyphMesh to the engine.
     struct GlyphBridgeResult
     {
         std::shared_ptr<visutwin::canvas::Mesh> mesh;
@@ -57,7 +40,7 @@ namespace vis
         uint32_t glyphCount = 0;
     };
 
-    // ─── Helper: pack GlyphVertex into 18-float interleaved layout ────
+    // Packs a GlyphVertex into the 18-float interleaved layout.
 
     namespace detail
     {
@@ -74,7 +57,7 @@ namespace vis
             // attribute(2) float2 uv0
             out.push_back(gv.uv[0]);
             out.push_back(gv.uv[1]);
-            // attribute(3) float4 tangent — not meaningful for glyphs
+            // attribute(3) float4 tangent (unused)
             out.push_back(0.0f);
             out.push_back(0.0f);
             out.push_back(0.0f);
@@ -90,11 +73,6 @@ namespace vis
         }
     } // namespace detail
 
-    // ═══════════════════════════════════════════════════════════════════
-    // Triangle Glyph Mesh (arrows, ellipsoids)
-    // ═══════════════════════════════════════════════════════════════════
-
-    /// Create an engine Mesh from a batched triangle GlyphMesh.
     inline GlyphBridgeResult createGlyphMesh(
         visutwin::canvas::GraphicsDevice* device,
         const GlyphMesh& glyphMesh,
@@ -108,7 +86,6 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        // ── Pack interleaved vertex data ──────────────────────────────
         std::vector<float> interleaved;
         interleaved.reserve(glyphMesh.vertexCount() * floatsPerVertex);
 
@@ -130,7 +107,6 @@ namespace vis
             detail::packGlyphVertex(interleaved, gv);
         }
 
-        // ── Create vertex buffer ──────────────────────────────────────
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
 
@@ -142,9 +118,8 @@ namespace vis
             vertexFormat, static_cast<int>(glyphMesh.vertexCount()), vbOptions);
         if (!result.vertexBuffer) return result;
 
-        // ── Create index buffer ───────────────────────────────────────
         const auto indexCount = static_cast<int>(glyphMesh.indexCount());
-        // Use 32-bit indices (glyph meshes can exceed 65K vertices)
+        // 32-bit indices: glyph meshes can exceed 65K vertices.
         result.indexBuffer = device->createIndexBuffer(INDEXFORMAT_UINT32, indexCount);
         if (result.indexBuffer) {
             std::vector<uint8_t> indexBytes(indexCount * sizeof(uint32_t));
@@ -152,7 +127,6 @@ namespace vis
             result.indexBuffer->setData(indexBytes);
         }
 
-        // ── Create mesh ───────────────────────────────────────────────
         result.mesh = std::make_shared<Mesh>();
         result.mesh->setVertexBuffer(result.vertexBuffer);
         if (result.indexBuffer) {
@@ -167,7 +141,6 @@ namespace vis
         primitive.indexed = true;
         result.mesh->setPrimitive(primitive, 0);
 
-        // AABB
         BoundingBox bounds;
         bounds.setCenter(Vector3(
             (bboxMinX + bboxMaxX) * 0.5f,
@@ -179,7 +152,6 @@ namespace vis
             (bboxMaxZ - bboxMinZ) * 0.5f + 0.01f));
         result.mesh->setAabb(bounds);
 
-        // ── Create material ───────────────────────────────────────────
         result.material = std::make_shared<StandardMaterial>();
         result.material->setName("glyphMaterial");
         result.material->setDiffuse(matParams.baseColor);
@@ -198,12 +170,7 @@ namespace vis
         return result;
     }
 
-    // ═══════════════════════════════════════════════════════════════════
-    // Line Glyph Mesh (hedgehog plots)
-    // ═══════════════════════════════════════════════════════════════════
-
-    /// Create an engine Mesh from a hedgehog GlyphLineMesh.
-    /// Renders as PRIMITIVE_LINES (non-indexed).
+    /// Creates a non-indexed PRIMITIVE_LINES mesh from a hedgehog GlyphLineMesh.
     inline GlyphBridgeResult createHedgehogMesh(
         visutwin::canvas::GraphicsDevice* device,
         const GlyphLineMesh& lineMesh,
@@ -217,7 +184,6 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
-        // ── Pack interleaved vertex data ──────────────────────────────
         std::vector<float> interleaved;
         interleaved.reserve(lineMesh.vertexCount() * floatsPerVertex);
 
@@ -239,7 +205,6 @@ namespace vis
             detail::packGlyphVertex(interleaved, gv);
         }
 
-        // ── Create vertex buffer ──────────────────────────────────────
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
 
@@ -251,7 +216,6 @@ namespace vis
             vertexFormat, static_cast<int>(lineMesh.vertexCount()), vbOptions);
         if (!result.vertexBuffer) return result;
 
-        // ── Create mesh (non-indexed lines) ───────────────────────────
         result.mesh = std::make_shared<Mesh>();
         result.mesh->setVertexBuffer(result.vertexBuffer);
 
@@ -274,13 +238,12 @@ namespace vis
             (bboxMaxZ - bboxMinZ) * 0.5f + 0.01f));
         result.mesh->setAabb(bounds);
 
-        // ── Create material ───────────────────────────────────────────
         result.material = std::make_shared<StandardMaterial>();
         result.material->setName("hedgehogMaterial");
         result.material->setDiffuse(matParams.baseColor);
         result.material->setMetalness(matParams.metalness);
         result.material->setUseMetalness(true);
-        result.material->setGloss(0.1f);  // lines look better with low gloss
+        result.material->setGloss(0.1f);
         result.material->setTwoSidedLighting(true);
 
         constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
@@ -293,7 +256,6 @@ namespace vis
         return result;
     }
 
-    /// Create a MeshInstance from a glyph bridge result for entity attachment.
     inline visutwin::canvas::MeshInstance* createGlyphMeshInstance(
         const GlyphBridgeResult& result,
         visutwin::canvas::Entity* node = nullptr)
@@ -304,5 +266,4 @@ namespace vis
         mi->setCastShadows(false);
         return mi;
     }
-
 } // namespace vis

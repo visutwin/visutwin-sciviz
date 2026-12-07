@@ -1,26 +1,5 @@
-//
-// Curvilinear 3D grids: structured (i,j,k) connectivity with explicit vertex positions.
-//
-// Each vertex at index (i,j,k) has an arbitrary world position stored in the
-// positions array.  This is the standard representation for body-fitted meshes
-// around complex geometry (airfoils, turbine blades, etc.) in CFD simulations.
-//
-// Point location (world -> parametric) requires Newton iteration to invert the
-// trilinear mapping within each cell.  The initial cell guess uses a simple
-// linear mapping from the bounding box, then iteratively walks to neighbors
-// if the parametric coordinates fall outside [0,1]^3.
-//
-// Coordinate spaces:
-//   Index space:       integer (i,j,k) in [0, dimX) x [0, dimY) x [0, dimZ)
-//   Parametric space:  (u,v,w) in [0,1]^3 within each cell
-//   World space:       arbitrary positions stored in positions[]
-//
-// Storage is row-major: i varies fastest, then j, then k.
-//   index(i, j, k) = k * (dimY * dimX) + j * dimX + i
-//
-// The vector and the scalar field are one implementation
-// (detail_curvilinear::CurvilinearGrid3D) over their value type.
-//
+// Curvilinear (body-fitted) 3D grids: structured (i,j,k) connectivity with explicit vertex
+// positions, i fastest. Point location inverts each cell's trilinear map by Newton iteration.
 
 #pragma once
 
@@ -44,9 +23,9 @@ namespace vis
         struct CurvilinearGrid3D
         {
             Vec3i dims{0, 0, 0};
-            std::vector<Vec3f> positions;   ///< Vertex world positions, row-major
-            std::vector<Value> values;      ///< Field values at each vertex, row-major
-            Domain3D domain{};              ///< Cached bounding box of all positions
+            std::vector<Vec3f> positions;
+            std::vector<Value> values;
+            Domain3D domain{};              ///< Cached bounds of positions.
             uint64_t version = 0;
 
             [[nodiscard]] bool valid() const
@@ -57,7 +36,6 @@ namespace vis
 
             [[nodiscard]] size_t size() const { return values.size(); }
 
-            /// Recompute the bounding box from all vertex positions.
             void updateDomain()
             {
                 if (positions.empty()) {
@@ -86,9 +64,7 @@ namespace vis
             [[nodiscard]] const Value& valueAt(const int i, const int j, const int k) const { return values[index(i, j, k)]; }
             [[nodiscard]] const Value& at(const int i, const int j, const int k) const { return valueAt(i, j, k); }
 
-            /// The field at a world position: the containing cell is found by Newton iteration
-            /// on its trilinear mapping (walking to neighbours), then interpolated. Zero outside
-            /// the grid.
+            /// Zero outside the grid.
             [[nodiscard]] Value sampleTrilinear(const Vec3f& worldPos) const
             {
                 int ci = 0, cj = 0, ck = 0;
@@ -99,8 +75,7 @@ namespace vis
                 return interpolate(ci, cj, ck, std::clamp(u, 0.0f, 1.0f), std::clamp(v, 0.0f, 1.0f), std::clamp(w, 0.0f, 1.0f), values);
             }
 
-            /// The size of the cell holding a world position: the diagonal of the bounding box
-            /// of its eight corners. 0 outside the grid.
+            /// Diagonal of the containing cell's bounding box; 0 outside the grid.
             [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
             {
                 int ci = 0, cj = 0, ck = 0;
@@ -120,15 +95,13 @@ namespace vis
             }
 
         private:
-            /// The cell holding a world position and its parametric coordinates in it; false
-            /// outside the grid.
+            /// False outside the grid.
             [[nodiscard]] bool locate(const Vec3f& worldPos, int& ci, int& cj, int& ck, float& u, float& v, float& w) const
             {
                 if (!valid() || !domain.contains(worldPos)) {
                     return false;
                 }
 
-                // First guess: the bounding box mapped linearly onto the index space.
                 auto guess = [&](const int axis, const float extent) {
                     const float f = (worldPos[axis] - domain.min[axis]) / std::max(extent, 1.0e-20f) *
                                     static_cast<float>(dims[axis] - 1);
@@ -162,11 +135,8 @@ namespace vis
                 return false;
             }
 
-            /// Newton iteration for (u, v, w) such that cell (ci, cj, ck) maps them to worldPos.
-            /// Converged once the residual is within what the positions can resolve: a fraction of
-            /// the cell, or a few float steps at the point's magnitude, whichever is larger. (An
-            /// absolute tolerance fails far from the origin, where float positions are coarser
-            /// than it, and a point there could never be located.)
+            /// Tolerance is the larger of a cell fraction and a few float ulps at the point's
+            /// magnitude; an absolute one would never converge far from the origin.
             [[nodiscard]] bool newtonInCell(const int ci, const int cj, const int ck, const Vec3f& worldPos,
                 float& u, float& v, float& w) const
             {
@@ -220,7 +190,6 @@ namespace vis
                 return J;
             }
 
-            /// Trilinear interpolation of per-vertex data (positions or values) in a cell.
             template <class T>
             [[nodiscard]] T interpolate(const int ci, const int cj, const int ck, const float u, const float v,
                 const float w, const std::vector<T>& data) const
@@ -234,7 +203,6 @@ namespace vis
         };
     }
 
-    /// Curvilinear 3D vector field: body-fitted grid with Vec3f data.
     struct CurvilinearVectorField3D : public IVectorField3D, public detail_curvilinear::CurvilinearGrid3D<Vec3f>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }
@@ -243,7 +211,6 @@ namespace vis
         [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const override { return CurvilinearGrid3D::cellLengthAt(worldPos); }
     };
 
-    /// Curvilinear 3D scalar field: body-fitted grid with float data.
     struct CurvilinearScalarField3D : public IScalarField3D, public detail_curvilinear::CurvilinearGrid3D<float>
     {
         [[nodiscard]] bool isValid() const override { return valid(); }

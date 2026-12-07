@@ -1,20 +1,7 @@
 //
-// Time-varying 3D velocity sampler for pathline tracing.
-//
-// A pathline integrates dx/dt = v(x(t), t) — physical time advances
-// with the particle.  Unlike the steady-state VelocitySampler3D
-// (which ignores time), this sampler takes both position and time.
-//
-// Factory functions build samplers from:
-//   - AnalyticVectorField3D  (procedural: tornado, ABC, Lorenz)
-//   - A pair of VectorField3D snapshots  (linear temporal interpolation)
-//   - TimestepCache<VectorField3D>  (arbitrary time, 3+ cached snapshots)
-//
-// Design:
-//   - Pointwise sampling: interpolates spatially AND temporally at the
-//     requested (x, t) without ever constructing full blended grids.
-//   - A single RK4 step at t=5.8 with h=0.4 samples at {5.8, 6.0, 6.0, 6.2},
-//     touching up to 3 timesteps — TimestepCache handles this naturally.
+// Time-varying 3D samplers v(x, t) for pathline tracing, from an analytic field, snapshot pairs,
+// snapshot vectors or a TimestepCache. Interpolation is pointwise (trilinear in space, linear in
+// time); full grids are never blended. One RK4 step can touch up to three timesteps.
 //
 
 #pragma once
@@ -32,22 +19,13 @@
 
 namespace vis
 {
-    // ── Core type ───────────────────────────────────────────────────────
 
-    /// Samples a 3D velocity field at a given spatial position and time.
-    /// This is the fundamental building block for pathline integration.
     using TimeVaryingSampler3D = std::function<Vec3f(const Vec3f& pos, float time)>;
 
-    // ── Factory: analytic field ─────────────────────────────────────────
-
-    /// Build a time-varying sampler from an AnalyticVectorField3D.
-    /// The analytic field's SampleFn already accepts a time parameter,
-    /// so this is a straightforward adapter.
     [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(
         const AnalyticVectorField3D& field,
         bool normalize = false)
     {
-        // Capture by value: SampleFn and userData are small and long-lived.
         auto fn       = field.sampleFn;
         auto userData = field.userData;
 
@@ -63,13 +41,7 @@ namespace vis
         };
     }
 
-    // ── Factory: two-snapshot linear interpolation ──────────────────────
-
-    /// Build a time-varying sampler from two discrete VectorField3D
-    /// snapshots at times t0 and t1.  Temporal interpolation is linear;
-    /// spatial interpolation uses trilinear (VectorField3D::sampleTrilinear).
-    ///
-    /// Useful for simple cases where you only have two consecutive timesteps.
+    /// Two snapshots at t0 and t1, linear in time.
     [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(
         std::shared_ptr<const VectorField3D> fieldA, float tA,
         std::shared_ptr<const VectorField3D> fieldB, float tB,
@@ -79,7 +51,6 @@ namespace vis
         assert(std::abs(tB - tA) > 1.0e-12f);
 
         return [fieldA, fieldB, tA, tB, normalize](const Vec3f& pos, float time) -> Vec3f {
-            // Temporal interpolation weight
             const float alpha = std::clamp(
                 (time - tA) / (tB - tA), 0.0f, 1.0f);
 
@@ -102,18 +73,7 @@ namespace vis
         };
     }
 
-    // ── Factory: TimestepCache-backed ───────────────────────────────────
-
-    /// Build a time-varying sampler backed by a TimestepCache<VectorField3D>.
-    ///
-    /// At each sample, this:
-    ///   1. Maps continuous time t to bracketing integer timesteps i0, i1
-    ///   2. Retrieves both from the cache (returns zero if not loaded)
-    ///   3. Interpolates spatially (trilinear) on each snapshot
-    ///   4. Interpolates temporally (linear) between the two results
-    ///
-    /// This is more efficient than blending entire grids: only the
-    /// requested voxel neighborhood is touched per sample.
+    /// Backed by a TimestepCache; a sample is zero when neither bracketing timestep is loaded.
     template <typename CacheT>
     [[nodiscard]] TimeVaryingSampler3D makeTimeVaryingSamplerFromCache(
         CacheT* cache,
@@ -128,7 +88,6 @@ namespace vis
         return [cache, totalTimesteps, timestepDuration, normalize](
                    const Vec3f& pos, float time) -> Vec3f {
 
-            // Map continuous time to timestep units
             const float tUnits = time / timestepDuration;
             const float maxT   = static_cast<float>(totalTimesteps - 1);
             const float clamped = std::clamp(tUnits, 0.0f, maxT);
@@ -137,7 +96,6 @@ namespace vis
             const int i1 = std::clamp(i0 + 1, 0, totalTimesteps - 1);
             const float alpha = clamped - static_cast<float>(i0);
 
-            // Get cached snapshots
             auto snap0 = cache->getTimestep(i0);
             auto snap1 = (i0 != i1) ? cache->getTimestep(i1) : snap0;
 
@@ -145,7 +103,6 @@ namespace vis
                 return {0.0f, 0.0f, 0.0f};
             }
 
-            // If only one is available, use it directly
             if (!snap0) snap0 = snap1;
             if (!snap1) snap1 = snap0;
 
@@ -168,11 +125,7 @@ namespace vis
         };
     }
 
-    // ── Factory: vector of snapshots (indexed by timestep) ─────────────
-
-    /// Build a time-varying sampler from a pre-loaded vector of VectorField3D
-    /// snapshots.  Timestep i is at time i * timestepDuration.
-    /// Linear temporal + trilinear spatial interpolation.
+    /// Pre-loaded snapshots; timestep i is at time i * timestepDuration.
     [[nodiscard]] inline TimeVaryingSampler3D makeTimeVaryingSampler(
         const std::vector<std::shared_ptr<const VectorField3D>>& snapshots,
         float timestepDuration = 1.0f,
@@ -224,14 +177,8 @@ namespace vis
         };
     }
 
-    // ── Scalars ─────────────────────────────────────────────────────────
-    //
-    // The same three ways for a scalar quantity (temperature, pressure, a density over time):
-    // interpolated trilinearly in space and linearly in time, pointwise, without blending whole
-    // volumes. Missing samples (Volume3D::missing) are left out as Volume3D::sampleTrilinear
-    // leaves them out.
+    // Scalar samplers: same scheme; missing samples are skipped as in Volume3D::sampleTrilinear.
 
-    /// Samples a scalar field at a position and a time.
     using TimeVaryingScalarSampler3D = std::function<float(const Vec3f& pos, float time)>;
 
     /// A steady field: the same volume at every time.
@@ -242,7 +189,7 @@ namespace vis
         return [volume](const Vec3f& pos, float) { return volume->sampleTrilinear(pos); };
     }
 
-    /// Two snapshots at times tA and tB, linear between them and held beyond them.
+    /// Two snapshots at tA and tB, linear between, held beyond.
     [[nodiscard]] inline TimeVaryingScalarSampler3D makeTimeVaryingScalarSampler(
         std::shared_ptr<const Volume3D> volumeA, const float tA,
         std::shared_ptr<const Volume3D> volumeB, const float tB)
@@ -257,9 +204,8 @@ namespace vis
         };
     }
 
-    /// Backed by a TimestepCache<Volume3D>: timestep i at time i * timestepDuration, linear
-    /// between the two around the requested time. A timestep not loaded yet falls back to its
-    /// neighbour; with neither loaded the sample is 0.
+    /// Backed by a TimestepCache<Volume3D> (timestep i at i * timestepDuration). An unloaded timestep
+    /// falls back to its neighbour; with neither loaded the sample is 0.
     template <typename CacheT>
     [[nodiscard]] TimeVaryingScalarSampler3D makeTimeVaryingScalarSamplerFromCache(
         CacheT* cache, const int totalTimesteps, const float timestepDuration = 1.0f)

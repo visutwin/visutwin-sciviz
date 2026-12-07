@@ -1,10 +1,5 @@
 //
-// 3D stream line tracing dataflow node.
-//
-// Accepts any registered vector field type (VectorField3D, Analytic,
-// Rectilinear, Curvilinear, Unstructured) via the IVectorField3D
-// interface — the concrete-type cascade that used to live here moved
-// into fieldInterfaceRegistry3d.h.
+// Dataflow node tracing 3D streamlines through any registered IVectorField3D.
 //
 
 #pragma once
@@ -54,18 +49,12 @@ namespace vis
                 return {};
             }
 
-            // Single dispatch for all registered vector-field types.
-            // Adding a new grid variant (e.g. AMR, particle) is a one-line
-            // change in fieldInterfaceRegistry3d.h — this node stays
-            // untouched.
             const auto field = asVectorField3D(fieldAny);
             if (!field || !field->isValid()) {
                 return {};
             }
 
-            // Build a sampler that forwards through the interface, with
-            // optional normalization applied on top. Captures a
-            // shared_ptr by value so the field outlives the sampler.
+            // The sampler holds the field's shared_ptr so the field outlives it.
             const bool normalize = traceParams_.normalizeSamples;
             auto sampler = [field, normalize](const Vec3f& pos) -> Vec3f {
                 Vec3f v = field->sampleAt(pos);
@@ -88,9 +77,6 @@ namespace vis
         IntegralLineTrace3DParams traceParams_{};
         IntegralLineTracer3D tracer_{};
 
-        // Port type is the abstract interface — any field implementing
-        // IVectorField3D is accepted regardless of the concrete backing
-        // grid type.
         PortDesc in_[2]{{"vectorField", type_id<IVectorField3D>()},
                         {"seedSet",     type_id<SeedSet3D>()}};
         PortDesc out_[1]{{"streamLines", type_id<LineSet3D>()}};

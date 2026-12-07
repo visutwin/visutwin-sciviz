@@ -7,9 +7,8 @@ namespace vis
 {
 namespace detail
 {
-    /// body(mesh, iz) for each z plane iz = 0, stride, 2 stride ... below dimZ, in parallel, every
-    /// thread into its own mesh; the meshes are joined in plane order, so the result is the serial
-    /// one.
+    /// Runs body(mesh, iz) for each z plane in parallel, one mesh per thread, then joins them in
+    /// plane order so the result matches a serial run.
     template <class Body>
     GlyphMesh glyphPlanes(const int dimZ, const int stride, Body&& body)
     {
@@ -22,8 +21,7 @@ namespace detail
                 body(parts[chunk], static_cast<int>(plane) * step);
             }
         });
-        // Joined in parallel too: glyph meshes are large (tens of bytes a vertex, dozens of
-        // vertices a glyph), and a serial copy would cost as much as building them.
+        // Joined in parallel too: a serial copy of large glyph meshes costs as much as building them.
         std::vector<size_t> vertexAt(chunks + 1, 0), indexAt(chunks + 1, 0);
         GlyphMesh result;
         for (unsigned c = 0; c < chunks; ++c) {
@@ -48,10 +46,6 @@ namespace detail
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════
-// Template Geometry Generation
-// ═══════════════════════════════════════════════════════════════════════
-
 namespace detail
 {
     /// Unit arrow template: shaft along +Y from 0 to (1-coneFraction), cone tip to 1.
@@ -68,8 +62,7 @@ namespace detail
         const float shaftLen = 1.0f - coneFraction;
         const float pi2 = 2.0f * 3.14159265358979f;
 
-        // ── Shaft cylinder ──────────────────────────────────────────
-        // Bottom ring (y = 0) + top ring (y = shaftLen)
+        // Shaft: bottom ring (y = 0) + top ring (y = shaftLen).
         for (int ring = 0; ring < 2; ++ring) {
             const float y = (ring == 0) ? 0.0f : shaftLen;
             for (int i = 0; i <= segments; ++i) {
@@ -81,7 +74,6 @@ namespace detail
             }
         }
 
-        // Shaft quads
         const int ringVerts = segments + 1;
         for (int i = 0; i < segments; ++i) {
             const uint32_t bl = static_cast<uint32_t>(i);
@@ -92,33 +84,29 @@ namespace detail
             indices.push_back(br); indices.push_back(tl); indices.push_back(tr);
         }
 
-        // ── Cone tip ────────────────────────────────────────────────
+        // Cone tip.
         const auto coneBaseStart = static_cast<uint32_t>(positions.size());
-        // Cone base ring (y = shaftLen)
         for (int i = 0; i <= segments; ++i) {
             const float angle = static_cast<float>(i) / segments * pi2;
             const float cx = std::cos(angle) * coneRadius;
             const float cz = std::sin(angle) * coneRadius;
-            // Cone normal: outward + upward
             const float ny = coneRadius / coneFraction; // slope
             const float nLen = std::sqrt(1.0f + ny * ny);
             positions.push_back({cx, shaftLen, cz});
             normals.push_back({std::cos(angle) / nLen, ny / nLen, std::sin(angle) / nLen});
         }
 
-        // Cone apex (y = 1.0)
         const auto apexIdx = static_cast<uint32_t>(positions.size());
         positions.push_back({0.0f, 1.0f, 0.0f});
         normals.push_back({0.0f, 1.0f, 0.0f});
 
-        // Cone triangles
         for (int i = 0; i < segments; ++i) {
             indices.push_back(coneBaseStart + i);
             indices.push_back(apexIdx);
             indices.push_back(coneBaseStart + i + 1);
         }
 
-        // ── Shaft bottom cap ────────────────────────────────────────
+        // Shaft bottom cap.
         const auto capCenter = static_cast<uint32_t>(positions.size());
         positions.push_back({0.0f, 0.0f, 0.0f});
         normals.push_back({0.0f, -1.0f, 0.0f});
@@ -140,7 +128,6 @@ namespace detail
         normals.clear();
         indices.clear();
 
-        // ── Base icosahedron ────────────────────────────────────────
         const float phi = (1.0f + std::sqrt(5.0f)) / 2.0f;
         const float invLen = 1.0f / std::sqrt(1.0f + phi * phi);
         const float a = invLen;
@@ -159,12 +146,11 @@ namespace detail
             4,9,5,   2,4,11,  6,2,10,  8,6,7,   9,8,1
         };
 
-        // ── Subdivision ─────────────────────────────────────────────
         for (int sub = 0; sub < subdivisions; ++sub) {
             std::vector<uint32_t> newIndices;
             newIndices.reserve(indices.size() * 4);
 
-            // Edge midpoint cache: key = min(i,j)*N + max(i,j)
+            // Edge midpoint cache: key = min(i,j)*N + max(i,j).
             std::unordered_map<uint64_t, uint32_t> midpointCache;
 
             auto getMidpoint = [&](uint32_t i0, uint32_t i1) -> uint32_t {
@@ -175,7 +161,6 @@ namespace detail
                 const auto& p0 = positions[i0];
                 const auto& p1 = positions[i1];
                 Vec3f mid{(p0[0]+p1[0])*0.5f, (p0[1]+p1[1])*0.5f, (p0[2]+p1[2])*0.5f};
-                // Project onto unit sphere
                 const float len = std::sqrt(mid[0]*mid[0] + mid[1]*mid[1] + mid[2]*mid[2]);
                 if (len > 1e-8f) { mid[0]/=len; mid[1]/=len; mid[2]/=len; }
 
@@ -199,15 +184,14 @@ namespace detail
             indices = std::move(newIndices);
         }
 
-        // Normals = positions (for unit sphere, position = normal)
+        // On a unit sphere the normal equals the position.
         normals.resize(positions.size());
         for (size_t i = 0; i < positions.size(); ++i) {
             normals[i] = positions[i];
         }
     }
 
-    /// Transform a template vertex by rotation matrix R, scale s, and translation t.
-    /// R is column-major: R[col][row] — columns are the rotated basis vectors.
+    /// p' = R*(s*p) + t, with R column-major (R[col][row]; columns are the rotated basis).
     inline Vec3f transformVertex(const Vec3f& v, const std::array<Vec3f, 3>& R,
                                  const Vec3f& scale, const Vec3f& translate)
     {
@@ -218,9 +202,7 @@ namespace detail
         };
     }
 
-    /// Transform a normal by rotation matrix R (scale is not applied to normals
-    /// for uniform scaling; for non-uniform, inverse-transpose would be needed,
-    /// but for glyphs this approximation is acceptable).
+    /// Rotation only: exact for uniform scale, an accepted approximation for ellipsoid glyphs.
     inline Vec3f transformNormal(const Vec3f& n, const std::array<Vec3f, 3>& R)
     {
         Vec3f result{
@@ -233,7 +215,7 @@ namespace detail
         return result;
     }
 
-    /// Build a rotation matrix that maps +Y to the given direction.
+    /// Rotation matrix mapping +Y to `dir`.
     inline std::array<Vec3f, 3> rotationFromDirection(const Vec3f& dir)
     {
         const float len = std::sqrt(dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2]);
@@ -242,13 +224,11 @@ namespace detail
         }
         const Vec3f y{dir[0]/len, dir[1]/len, dir[2]/len};
 
-        // Find a non-parallel reference vector
         Vec3f ref{0.0f, 0.0f, 1.0f};
         if (std::abs(y[0]*ref[0] + y[1]*ref[1] + y[2]*ref[2]) > 0.99f) {
             ref = {1.0f, 0.0f, 0.0f};
         }
 
-        // Cross product: x = y × ref
         Vec3f x{
             y[1]*ref[2] - y[2]*ref[1],
             y[2]*ref[0] - y[0]*ref[2],
@@ -257,14 +237,13 @@ namespace detail
         float xLen = std::sqrt(x[0]*x[0] + x[1]*x[1] + x[2]*x[2]);
         if (xLen > 1e-8f) { x[0]/=xLen; x[1]/=xLen; x[2]/=xLen; }
 
-        // z = x × y
         Vec3f z{
             x[1]*y[2] - x[2]*y[1],
             x[2]*y[0] - x[0]*y[2],
             x[0]*y[1] - x[1]*y[0]
         };
 
-        return {x, y, z}; // columns of rotation matrix
+        return {x, y, z};
     }
 
 } // namespace detail
@@ -278,7 +257,6 @@ GlyphMesh generateArrowGlyphs(
     GlyphMesh result;
     if (!field.valid()) return result;
 
-    // Generate template arrow
     std::vector<Vec3f> templatePos, templateNrm;
     std::vector<uint32_t> templateIdx;
     detail::generateArrowTemplate(templatePos, templateNrm, templateIdx,
@@ -293,7 +271,6 @@ GlyphMesh generateArrowGlyphs(
     result = detail::glyphPlanes(field.dims[2], placement.stride[2], [&](GlyphMesh& result, const int iz) {
         for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
             for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
-                // Grid position
                 const float px = field.domain.min[0] + (static_cast<float>(ix) + 0.5f) /
                     field.dims[0] * field.domain.extentX();
                 const float py = field.domain.min[1] + (static_cast<float>(iy) + 0.5f) /
@@ -302,28 +279,24 @@ GlyphMesh generateArrowGlyphs(
                     field.dims[2] * field.domain.extentZ();
                 const Vec3f pos{px, py, pz};
 
-                // Sample velocity
                 const Vec3f vel = field.values[field.index(ix, iy, iz)];
                 const float speed = std::sqrt(vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2]);
 
                 if (!(speed >= 1e-8f)) continue; // skip points with no velocity, or none that is a number
 
-                // Arrow scale
                 float arrowScale = params.scale;
                 if (params.scaleByMagnitude) {
                     const float t = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
-                    arrowScale *= (0.3f + 0.7f * t); // 30-100% of base scale
+                    arrowScale *= (0.3f + 0.7f * t);
                 }
 
-                // Rotation: +Y → velocity direction
+                // Rotation: +Y -> velocity direction.
                 const auto R = detail::rotationFromDirection(vel);
                 const Vec3f scale{arrowScale, arrowScale, arrowScale};
 
-                // Color from TF
                 const float tNorm = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
                 const Vec4f color = tf.sample(tNorm);
 
-                // Instantiate template
                 const auto baseVertex = static_cast<uint32_t>(result.vertices.size());
                 for (uint32_t vi = 0; vi < templateVertCount; ++vi) {
                     GlyphVertex gv;
@@ -355,7 +328,6 @@ GlyphMesh generateTensorGlyphs(
     GlyphMesh result;
     if (!field.valid()) return result;
 
-    // Generate template icosphere
     std::vector<Vec3f> templatePos, templateNrm;
     std::vector<uint32_t> templateIdx;
     detail::generateIcosphereTemplate(templatePos, templateNrm, templateIdx, params.subdivisions);
@@ -377,11 +349,9 @@ GlyphMesh generateTensorGlyphs(
                     field.dims[2] * field.domain.extentZ();
                 const Vec3f pos{px, py, pz};
 
-                // Sample tensor and decompose
                 const Vec6f t = field.values[field.index(ix, iy, iz)];
                 const auto eigen = tensor::eigendecompose(t);
 
-                // Ellipsoid semi-axes from eigenvalues
                 Vec3f scale;
                 if (params.scaleByEigen) {
                     for (int d = 0; d < 3; ++d) {
@@ -393,15 +363,14 @@ GlyphMesh generateTensorGlyphs(
                     scale = {params.scale, params.scale, params.scale};
                 }
 
-                // Rotation from eigenvectors (columns of rotation matrix)
-                const auto& R = eigen.eigenvectors; // already orthonormal
+                // Rotation from eigenvectors (columns of rotation matrix).
+                const auto& R = eigen.eigenvectors;
 
-                // Color from Von Mises stress
+                // Color from von Mises stress.
                 const float vm = tensor::vonMises(t);
                 const float tNorm = std::clamp(vm / eigenRange, 0.0f, 1.0f);
                 const Vec4f color = tf.sample(tNorm);
 
-                // Instantiate template
                 const auto baseVertex = static_cast<uint32_t>(result.vertices.size());
                 for (uint32_t vi = 0; vi < templateVertCount; ++vi) {
                     GlyphVertex gv;
@@ -435,7 +404,6 @@ GlyphLineMesh generateHedgehogPlot(
 
     const float speedRange = std::max(params.speedMax - params.speedMin, 1e-6f);
 
-    // Count sample points for reservation
     int countX = (field.dims[0] + std::max(placement.stride[0], 1) - 1) / std::max(placement.stride[0], 1);
     int countY = (field.dims[1] + std::max(placement.stride[1], 1) - 1) / std::max(placement.stride[1], 1);
     int countZ = (field.dims[2] + std::max(placement.stride[2], 1) - 1) / std::max(placement.stride[2], 1);
@@ -456,28 +424,23 @@ GlyphLineMesh generateHedgehogPlot(
 
                 if (!(speed >= 1e-8f)) continue;
 
-                // Line scale
                 float lineScale = params.scale;
                 if (params.scaleByMagnitude) {
                     const float t = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
                     lineScale *= (0.2f + 0.8f * t);
                 }
 
-                // Color from TF
                 const float tNorm = std::clamp((speed - params.speedMin) / speedRange, 0.0f, 1.0f);
                 const Vec4f color = tf.sample(tNorm);
 
-                // Direction normalized
                 const Vec3f dir{vel[0]/speed, vel[1]/speed, vel[2]/speed};
 
-                // Start vertex (at grid point)
                 GlyphVertex start;
                 start.position = {px, py, pz};
                 start.normal = {0.0f, 1.0f, 0.0f};
                 start.uv = {tNorm, 0.0f};
                 start.color = color;
 
-                // End vertex (at grid point + direction * scale)
                 GlyphVertex end;
                 end.position = {
                     px + dir[0] * lineScale,

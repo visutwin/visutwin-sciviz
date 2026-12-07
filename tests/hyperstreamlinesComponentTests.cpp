@@ -3,15 +3,10 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// The hyperstreamlines component on a real engine with the engine's null graphics device, reached by
-// name through the property table as the C API and Julia reach it. What it must and must not
-// redo: a change to the field, the seeds or the tracing retraces; the radius and the colours
-// rebuild the tubes from the lines already traced; gloss and a frame with nothing changed cost
-// neither.
-//
-// The field is a uniform tensor with eigenvalues 3, 2 and 1 along x, y and z over [-1, 1]^3: the
-// major hyperstreamline through a seed is the line along x through it, from face to face, and
-// its tube an ellipse twice as wide in y as in z.
+// The hyperstreamlines component on the null graphics device: field, seed or tracing changes
+// retrace; radius and colour changes only rebuild tubes; gloss and idle frames do neither.
+// Field: a uniform tensor with eigenvalues 3, 2, 1 along x, y, z over [-1, 1]^3, so major lines
+// run along x with tubes twice as wide in y as in z.
 
 #include <cmath>
 #include <iostream>
@@ -140,8 +135,7 @@ int main()
         const auto box = mesh ? mesh->aabb() : BoundingBox{};
         const auto c = box.center();
         const auto h = box.halfExtents();
-        // The radius is a fraction of the longest side, 2: the largest cross eigenvalue (2, in
-        // y) gets 0.1, the other (1, in z) half of that.
+        // Radius is a fraction of the longest side (2): eigenvalue 2 (y) gets 0.1, eigenvalue 1 (z) half.
         check(mesh && near(c.getY(), 0.25f, 1e-3f) && near(c.getZ(), -0.5f, 1e-3f) && near(h.getX(), 1.0f, 0.03f) &&
                   near(h.getY(), 0.1f, 1e-3f) && near(h.getZ(), 0.05f, 1e-3f),
             "the tube runs along x through the seed, from face to face, an ellipse 2 : 1 across");
@@ -174,8 +168,7 @@ int main()
         check(lines->traceCount() == traces && lines->buildCount() == builds + 2 && mesh && near(h.getY(), 0.2f, 1e-3f) &&
                   near(h.getZ(), 0.2f * std::sqrt(0.5f), 1e-3f),
             "rebuilds them too, their widths by the eigenvalues' square roots");
-        // The colour scale is bunched the same way: at a quarter of the way across the values
-        // it shows the colour the plain one has halfway.
+        // The colour scale is bunched likewise: a quarter of the way shows the plain scale's midpoint colour.
         const ColorScale bunched = lines->colorScale();
         check(write(*e, "hyperstreamlines.exponent", 7.0f) && near(lines->exponent(), 1.0f, 1e-6f), "and is held to 1 at most");
         const ColorScale plain = lines->colorScale();
@@ -215,8 +208,7 @@ int main()
         const ColorScale scale = lines->colorScale();
         check(scale.valid && near(scale.min, 1.0f, 1e-4f) && near(scale.max, 1.0f, 1e-4f) && scale.quantity == "minor eigenvalue",
             "its colour scale is the eigenvalue followed, named");
-        // A colour legend given this entity as its source draws that scale; it keeps redrawing
-        // through updates without trouble.
+        // A colour legend sourced from this entity draws that scale across updates.
         const TypeDesc* legendType = registry.type("colorLegend");
         Entity* bar = addEntity(*engine, "Legend");
         check(legendType && legendType->addTo(*bar), "a colour legend");

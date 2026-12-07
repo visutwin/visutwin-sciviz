@@ -1,23 +1,6 @@
 //
-// Glyph-based visualization algorithms for vector and tensor fields.
-//
-// Three glyph types:
-//
-//   1. Arrow glyphs   — shaft (cylinder) + cone tip, oriented along vector
-//                        direction, optionally scaled by magnitude.
-//
-//   2. Tensor glyphs  — ellipsoids oriented by eigenvectors, scaled by
-//                        eigenvalues.  For symmetric 3×3 stress/strain tensors.
-//
-//   3. Hedgehog plots — line segments at grid points: start = grid position,
-//                        end = position + direction * scale.
-//
-// All generators produce batched geometry: one large vertex + index array
-// containing all glyphs.  Per-glyph coloring is applied via vertex colors
-// mapped through a transfer function.
-//
-// Geometry is output in the GlyphMesh format which can be fed to the
-// GlyphFieldBridge for GPU upload.
+// Glyphs for vector and tensor fields: arrows, eigenvector-oriented ellipsoids and hedgehog
+// lines, each batched into one mesh coloured through a transfer function (upload via GlyphFieldBridge).
 //
 #pragma once
 
@@ -36,10 +19,6 @@
 
 namespace vis
 {
-// ═══════════════════════════════════════════════════════════════════════
-// Glyph Vertex & Mesh
-// ═══════════════════════════════════════════════════════════════════════
-
 /// Per-vertex data for glyph geometry (matches TubeVertex layout).
 struct GlyphVertex
 {
@@ -49,7 +28,6 @@ struct GlyphVertex
     Vec4f color{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
-/// Batched glyph mesh containing all glyphs in one draw call.
 struct GlyphMesh
 {
     std::vector<GlyphVertex> vertices;
@@ -71,11 +49,6 @@ struct GlyphLineMesh
     [[nodiscard]] size_t vertexCount() const { return vertices.size(); }
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// Glyph Parameters
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Arrow glyph configuration.
 struct ArrowGlyphParams
 {
     float scale         = 0.1f;    ///< Base arrow length in world units.
@@ -88,7 +61,6 @@ struct ArrowGlyphParams
     float speedMax      = 10.0f;   ///< Maximum speed for normalization.
 };
 
-/// Tensor (ellipsoid) glyph configuration.
 struct TensorGlyphParams
 {
     float scale          = 0.08f;  ///< Base ellipsoid size.
@@ -98,7 +70,6 @@ struct TensorGlyphParams
     float eigenvalueMax  = 10.0f;  ///< Maximum eigenvalue for normalization.
 };
 
-/// Hedgehog plot configuration.
 struct HedgehogParams
 {
     float scale          = 0.1f;   ///< Line length multiplier.
@@ -116,44 +87,21 @@ struct GlyphPlacement
     float jitterAmount = 0.3f;     ///< Jitter as fraction of grid spacing.
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// Arrow Glyph Generator
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Generate arrow glyphs for a vector field.
-///
-/// Places one arrow at each sampled grid point, oriented along the
-/// local velocity vector and optionally scaled by speed magnitude.
-/// Per-glyph color is determined by speed → transfer function mapping.
+/// One arrow per sampled grid point along the local velocity, coloured by speed.
 GlyphMesh generateArrowGlyphs(
     const VectorField3D& field,
     const ArrowGlyphParams& params = {},
     const GlyphPlacement& placement = {},
     const TransferFunction1D& tf = presets::turbo());
 
-// ═══════════════════════════════════════════════════════════════════════
-// Tensor (Ellipsoid) Glyph Generator
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Generate ellipsoid glyphs for a symmetric tensor field.
-///
-/// Each glyph's semi-axes are proportional to the eigenvalues, and the
-/// orientation matches the eigenvectors.  Color is mapped from Von Mises
-/// equivalent stress.
+/// Ellipsoids with eigenvalue-scaled semi-axes along the eigenvectors, coloured by Von Mises stress.
 GlyphMesh generateTensorGlyphs(
     const TensorField3D& field,
     const TensorGlyphParams& params = {},
     const GlyphPlacement& placement = {},
     const TransferFunction1D& tf = presets::plasma());
 
-// ═══════════════════════════════════════════════════════════════════════
-// Hedgehog Plot Generator
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Generate hedgehog plot line segments for a vector field.
-///
-/// Each line: start = grid position, end = position + velocity * scale.
-/// Output is a line mesh (2 vertices per segment, PRIMITIVE_LINES).
+/// Hedgehog line segments: grid position to position + velocity * scale (PRIMITIVE_LINES).
 GlyphLineMesh generateHedgehogPlot(
     const VectorField3D& field,
     const HedgehogParams& params = {},

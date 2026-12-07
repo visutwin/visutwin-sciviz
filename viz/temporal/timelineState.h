@@ -1,11 +1,6 @@
 //
-// Playback and scrub state for temporal navigation.
-//
-// Manages continuous time position, play/pause, speed, direction,
-// looping, interpolation mode, and statistics toggle.
-//
-// Call update(dt) each frame to advance playback.
-// Call fillContext(ctx) to populate EvalContext temporal fields.
+// Timeline playback and scrub state. Call update(dt) each frame and fillContext(ctx) to fill
+// EvalContext's temporal fields.
 //
 
 #pragma once
@@ -22,30 +17,20 @@ namespace vis
 {
     struct TimelineState
     {
-        // ── Dataset properties ───────────────────────────────────────
-
-        int totalTimesteps = 48;        ///< Total timesteps in dataset.
+        int totalTimesteps = 48;
         double timestepDuration = 1.0;  ///< Physical time between consecutive steps.
 
-        // ── Playback state ───────────────────────────────────────────
-
         double currentTime = 0.0;       ///< Continuous time in timestep units.
-        bool playing = true;            ///< Auto-start playback.
+        bool playing = true;
         float playbackSpeed = 4.0f;     ///< Timesteps per wall-clock second.
         int direction = 1;              ///< +1 forward, -1 reverse.
         bool looping = true;            ///< Wrap around at boundaries.
 
-        // ── Interpolation ────────────────────────────────────────────
-
         TemporalInterpolation interpMode = TemporalInterpolation::Linear;
-
-        // ── Statistics ───────────────────────────────────────────────
 
         bool showStats = false;
         TemporalStatType statType = TemporalStatType::Mean;
         int statsWindowSize = 10;
-
-        // ── Methods ──────────────────────────────────────────────────
 
         [[nodiscard]] double maxTime() const
         {
@@ -68,7 +53,6 @@ namespace vis
                 }
             } else {
                 currentTime = std::clamp(currentTime, 0.0, maxTime());
-                // Auto-pause at boundaries
                 if (currentTime >= maxTime() || currentTime <= 0.0) {
                     playing = false;
                 }
@@ -78,7 +62,7 @@ namespace vis
         void togglePlayback()
         {
             playing = !playing;
-            // If at boundary and playing forward/backward, reset direction
+            // Restarting at the end of the playback direction rewinds to the other end.
             if (playing && currentTime >= maxTime() && direction > 0) {
                 currentTime = 0.0;
             } else if (playing && currentTime <= 0.0 && direction < 0) {
@@ -137,7 +121,6 @@ namespace vis
             statType = static_cast<TemporalStatType>((m + 1) % 8);
         }
 
-        /// Populate EvalContext with current temporal state.
         void fillContext(EvalContext& ctx) const
         {
             ctx.timestep = currentTime;
@@ -150,7 +133,6 @@ namespace vis
             ctx.statsWindowSize = statsWindowSize;
         }
 
-        /// Get a display string for current state.
         [[nodiscard]] std::string statusString() const
         {
             const int idx = std::clamp(

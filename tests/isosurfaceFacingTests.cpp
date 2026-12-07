@@ -3,14 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Which way an extracted isosurface faces (MarchingCubesParams::flipNormals), for both CPU
-// extractors: its normals and its triangles' counter-clockwise fronts must point the same way,
-// toward lower values by default and toward higher ones flipped. A renderer lights the front with
-// the normal and culls the back, so a mesh whose fronts and normals disagree is drawn inside out:
-// the near side culled, the far side lit as if seen from outside.
-//
-// Two fields, so "lower" is checked both ways: a peak (a density: high inside the surface), whose
-// default surface faces outward, and a distance (low inside), whose default surface faces inward.
+// Isosurface facing (MarchingCubesParams::flipNormals) for both CPU extractors: normals and CCW
+// fronts must agree (else the mesh renders inside out), facing lower values by default. Tested on
+// a peak (default faces out) and a distance field (default faces in).
 
 #include <cmath>
 #include <functional>

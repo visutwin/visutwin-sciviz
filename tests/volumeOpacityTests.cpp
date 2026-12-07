@@ -3,11 +3,8 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// The opacity functions of a volume rendering, apart from any GPU (data/transferFunction.h's
-// OpacityFunction1D, rendering/volumeOpacity.h): a function's value between and beyond its stops,
-// the table a lookup texture holds of it, gradient opacity's ramp, and a volume's largest
-// gradient, which must be what the raymarch shader measures: the difference of the samples a
-// voxel either side, over two voxels' width, in the volume's values for each unit of its box.
+// CPU tests of volume opacity: OpacityFunction1D evaluation and tables, gradient-opacity ramps, and
+// a volume's largest gradient, which must match the raymarch shader's central differences.
 
 #include <cmath>
 #include <iostream>

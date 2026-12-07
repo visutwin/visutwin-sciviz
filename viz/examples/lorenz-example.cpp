@@ -3,19 +3,8 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Lorenz Attractor Streamlines
-//
-// The Lorenz system (dx/dt = s(y - x), dy/dt = x(r - z) - y, dz/dt = xy - bz; s = 10, r = 28,
-// b = 8/3) sampled on a grid and drawn as stream tubes, as Inviwo's stream_tubes workspace does:
-// seeded through the box, every line is drawn onto the butterfly. The lines are coloured by
-// speed with a legend, share a selection (click a line to select it),
-// and say why they ended.
-//
-//   Lorenz system -> VectorField3D -> streamlines (Selection) -> colorLegend, volumeAxes
-//
-// Forward in time the system contracts, so lines run until their steps are spent; backward it
-// expands, so lines leave the box. The count of ends by reason, logged after every trace, shows
-// it.
+// Lorenz attractor (s = 10, r = 28, b = 8/3) sampled on a grid and drawn as selectable stream tubes
+// coloured by speed, with legend, axes and per-reason end counts.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -25,7 +14,6 @@
 //   K  colour by speed / time along the line
 //   D  trace forward / both ways / backward
 //   B  axes on / off
-//
 
 #include <algorithm>
 #include <cmath>
@@ -116,8 +104,6 @@ int main()
     app->setLook({.ambient = Color(0.3f, 0.3f, 0.35f, 1.0f), .exposure = 1.1f, .skyboxMip = 3, .skyboxIntensity = 0.12f});
     app->addKeyAndFillLights();
 
-    // ── The field and its lines ─────────────────────────────────────────
-
     const std::shared_ptr<vis::VectorField3D> field = makeLorenzGrid(64);
     const auto selection = std::make_shared<vis::Selection>();
 
@@ -136,15 +122,12 @@ int main()
     lines->setMaxSteps(1800);
     lines->setRadius(0.0035f);
     lines->setTransferFunction(1);      // plasma
-    // A fixed window: the fastest stretches are the first of lines seeded far from the attractor,
-    // several times anything on it, and would leave the butterfly itself in one colour.
+    // A fixed window: lines seeded far off the attractor start several times faster than anything on it.
     lines->setSpeedMin(0.0f);
     lines->setSpeedMax(150.0f);
     // The system's z is up; the engine's up is y.
     linesEntity->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
     lines->setSelection(selection);
-
-    // ── The legend ──────────────────────────────────────────────────────
 
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
@@ -156,8 +139,6 @@ int main()
         legend->setMargin(60.0f);
     }
 
-    // ── The axes ────────────────────────────────────────────────────────
-
     // Along the field's box, in the system's own x, y and z (the field names them).
     auto* axes = vis::example::addScriptEntity<vis::VolumeAxes>(app->engine(), "Axes");
     if (axes) {
@@ -167,14 +148,10 @@ int main()
         axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
     }
 
-    // ── Camera ──────────────────────────────────────────────────────────
-
     // The field's box as the entity turns it: (x, y, z) to (x, z, -y).
     const BoundingBox box(Vector3(0.0f, 27.5f, 0.0f), Vector3(25.0f, 27.5f, 30.0f));
     auto& camera = app->addOrbitCamera(box, Vector3(15.0f, 40.0f, 100.0f), 60.0f, 2.0f);
     camera.focusDistance = 95.0f;
-
-    // ── Main loop ───────────────────────────────────────────────────────
 
     spdlog::info("Controls: LMB/RMB orbit, Shift/MMB pan, Wheel zoom, F focus, R reset, ESC quit");
     spdlog::info("Lines: click to select, A clear, O hide those that left the box, K colour, D direction, B axes");

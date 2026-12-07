@@ -1,13 +1,6 @@
 //
-// Transfer function system for mapping scalar values to RGBA colors.
-//
-// Inspired by Inviwo's TFPrimitive / TFPrimitiveSet architecture, but
-// simplified to a single header with no UI, no serialization, and no
-// observer pattern.  Focuses on:
-//   - Ordered color/opacity stops with linear interpolation
-//   - Presets (viridis, plasma, inferno, coolwarm, rainbow, heat, etc.)
-//   - GPU-side lookup via 1D texture (see transferFunctionTexture.h)
-//   - Backward compatibility with the legacy TransferFunction function pointer
+// 1D transfer functions (scalar -> RGBA via linearly interpolated stops) and opacity functions.
+// Loosely after Inviwo's TFPrimitiveSet, without UI, serialization or observers.
 //
 
 #pragma once
@@ -24,31 +17,24 @@
 
 namespace vis
 {
-    /// A single color/opacity stop in a transfer function.
     struct TFStop
     {
-        float position;   ///< Parameter value in [0, 1]
-        Vec4f color;      ///< RGBA color at this stop (each channel in [0, 1])
+        float position;   ///< In [0, 1].
+        Vec4f color;      ///< RGBA, each channel in [0, 1].
     };
 
-    /// 1D transfer function: maps a normalized scalar [0,1] to an RGBA color.
+    /// Maps t in [0, 1] (clamped) to RGBA by linear interpolation between sorted stops.
     ///
-    /// Internally stored as a sorted array of TFStop values.  Sampling at
-    /// any parameter t linearly interpolates between the two nearest stops.
-    /// Values outside [0,1] are clamped.
-    ///
-    /// Usage:
     ///   TransferFunction1D tf;
-    ///   tf.addStop(0.0f, {0, 0, 1, 1});  // blue at 0
-    ///   tf.addStop(1.0f, {1, 0, 0, 1});  // red  at 1
-    ///   Vec4f color = tf.sample(0.5f);    // purple
-    ///
+    ///   tf.addStop(0.0f, {0, 0, 1, 1});
+    ///   tf.addStop(1.0f, {1, 0, 0, 1});
+    ///   Vec4f color = tf.sample(0.5f);
     class TransferFunction1D
     {
     public:
         TransferFunction1D() = default;
 
-        /// Construct from a list of stops (will be sorted by position).
+        /// Stops are sorted by position.
         explicit TransferFunction1D(std::vector<TFStop> stops, std::string name = {})
             : _stops(std::move(stops))
             , _name(std::move(name))
@@ -56,9 +42,7 @@ namespace vis
             sortStops();
         }
 
-        /// Construct from a legacy function pointer (sampled into N stops).
-        /// This allows backward compatibility with the existing
-        /// `Vec4f(*)(float t)` transfer function type.
+        /// Samples a legacy `Vec4f(*)(float t)` transfer function into `numStops` stops.
         explicit TransferFunction1D(Vec4f(*legacyFn)(float), int numStops = 256,
                                     std::string name = {})
             : _name(std::move(name))
@@ -73,28 +57,20 @@ namespace vis
             }
         }
 
-        // ── stops management ──────────────────────────────────────────────
-
-        /// Add a color/opacity stop.  Stops are kept sorted by position.
+        /// Position is clamped to [0, 1]; stops are kept sorted.
         void addStop(float position, const Vec4f& color)
         {
             _stops.push_back({std::clamp(position, 0.0f, 1.0f), color});
             sortStops();
         }
 
-        /// Clear all stops.
         void clear() { _stops.clear(); }
 
-        /// Number of stops.
         [[nodiscard]] size_t stopCount() const { return _stops.size(); }
 
-        /// Access stops (read-only).
         [[nodiscard]] const std::vector<TFStop>& stops() const { return _stops; }
 
-        // ── sampling ──────────────────────────────────────────────────────
-
-        /// Sample the transfer function at parameter t ∈ [0, 1].
-        /// Returns linearly interpolated RGBA between the two nearest stops.
+        /// White with no stops.
         [[nodiscard]] Vec4f sample(float t) const
         {
             if (_stops.empty()) {
@@ -103,17 +79,13 @@ namespace vis
 
             t = std::clamp(t, 0.0f, 1.0f);
 
-            // Before first stop
             if (t <= _stops.front().position) {
                 return _stops.front().color;
             }
-            // After last stop
             if (t >= _stops.back().position) {
                 return _stops.back().color;
             }
 
-            // Binary search for the interval containing t
-            // Find first stop with position > t
             auto it = std::upper_bound(
                 _stops.begin(), _stops.end(), t,
                 [](float val, const TFStop& stop) { return val < stop.position; });
@@ -129,14 +101,9 @@ namespace vis
             return lerpColor(low.color, high.color, frac);
         }
 
-        /// Sample the transfer function as a function object.
-        /// Allows `tf(0.5f)` syntax alongside `tf.sample(0.5f)`.
         Vec4f operator()(float t) const { return sample(t); }
 
-        // ── lookup table generation ───────────────────────────────────────
-
-        /// Pre-sample the transfer function into a uniform lookup table.
-        /// Each entry is Vec4f (RGBA).  Suitable for GPU 1D texture upload.
+        /// Uniform RGBA lookup table, e.g. for a 1D texture.
         [[nodiscard]] std::vector<Vec4f> generateLUT(int resolution = 256) const
         {
             assert(resolution > 0);
@@ -152,8 +119,7 @@ namespace vis
             return lut;
         }
 
-        /// Pre-sample into a flat float array [R,G,B,A, R,G,B,A, ...].
-        /// Suitable for direct upload to a RGBA32F or RGBA8 texture.
+        /// Flat [R,G,B,A, R,G,B,A, ...] lookup table for direct texture upload.
         [[nodiscard]] std::vector<float> generateLUTFlat(int resolution = 256) const
         {
             assert(resolution > 0);
@@ -172,8 +138,6 @@ namespace vis
             }
             return flat;
         }
-
-        // ── metadata ──────────────────────────────────────────────────────
 
         [[nodiscard]] const std::string& name() const { return _name; }
         void setName(const std::string& name) { _name = name; }
@@ -199,23 +163,20 @@ namespace vis
         std::string _name;
     };
 
-    /// One stop of an opacity function: the opacity (0 to 1) at a position.
     struct OpacityStop
     {
         float position;
         float opacity;
     };
 
-    /// An opacity as a function of one number (a data value, a gradient magnitude): stops, linear
-    /// between them, the first and the last held beyond. What a volume rendering's opacity is
-    /// taken from when it is given apart from the colours, and what gradient opacity scales a
-    /// sample by. With no stops it is 1 everywhere.
+    /// Opacity as a function of one value (data value or gradient magnitude): linear between stops,
+    /// held constant beyond the ends, 1 everywhere with no stops.
     class OpacityFunction1D
     {
     public:
         OpacityFunction1D() = default;
 
-        /// From stops in any order; those whose position is not finite are dropped.
+        /// Any order; non-finite positions are dropped.
         explicit OpacityFunction1D(std::vector<OpacityStop> stops)
             : _stops(std::move(stops))
         {

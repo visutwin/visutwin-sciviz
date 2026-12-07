@@ -16,7 +16,6 @@ namespace vis::io
     {
         constexpr size_t kMaxItems = size_t{1} << 31;
 
-        /// Tokens and binary blocks over the file's bytes.
         struct Cursor
         {
             const std::vector<uint8_t>& bytes;
@@ -60,8 +59,8 @@ namespace vis::io
                 }
             }
 
-            /// `count` numbers of the VTK `type`, ASCII or binary; empty with `error` set on
-            /// failure. The size is checked against the bytes left before anything is allocated.
+            /// `count` numbers of VTK `type`; empty with `error` set on failure. Size is checked
+            /// against the remaining bytes before allocating.
             std::vector<double> numbers(const size_t count, const std::string& type)
             {
                 std::vector<double> out;
@@ -144,15 +143,13 @@ namespace vis::io
 
     namespace detail_vtk
     {
-        /// A field's quantity from its array name: the name as the file has it, or nothing for
-        /// the placeholders the writers here give an unnamed field, which say nothing about it.
+        /// The array name as the field's quantity, or nothing for the writers' unnamed placeholders.
         std::string quantityOf(const std::string& name)
         {
             return name == "scalars" || name == "vectors" ? std::string{} : name;
         }
 
-        /// The array name a field is written under: `name` when given, else its quantity as one
-        /// token, else `fallback`.
+        /// `name` if given, else the quantity as one token, else `fallback`.
         std::string arrayName(const std::string& name, std::string quantity, const char* fallback)
         {
             if (!name.empty()) return name;
@@ -190,7 +187,6 @@ namespace vis::io
         std::vector<double> scalars, vectors;
         size_t pointCount = 0;
 
-        // Reads "n type" then n * width numbers.
         auto block = [&](const size_t width) -> std::vector<double> {
             long long n = 0;
             if (!in.integer(n) || n < 0) {
@@ -416,8 +412,6 @@ namespace vis::io
         }
         return {out, {}};
     }
-
-    // ── Writing ─────────────────────────────────────────────────────────
 
     namespace detail_vtk
     {

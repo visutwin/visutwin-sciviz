@@ -1,31 +1,6 @@
-//
-// GPU-accelerated particle system for dense flow visualization.
-//
-// Two execution paths:
-//
-//   CPU path  (~200K particles at 60 fps)
-//     ParticleSystem3D manages lifecycle, RK4 advection, age-based
-//     coloring on the CPU.  Each frame the alive particles are packed
-//     into an interleaved vertex buffer for rendering.
-//
-//   GPU path  (millions of particles)
-//     MetalParticleComputePass advects particles entirely on the GPU
-//     via a Metal compute kernel (RK4 with trilinear-interpolated 3D
-//     velocity texture).  The output is a vertex buffer ready for
-//     point-primitive rendering.
-//
-// Seeding strategies:
-//   - Volume   — uniform random within an axis-aligned box
-//   - Surface  — uniform random on a triangle mesh surface
-//   - Grid     — regular lattice within a domain
-//   - Manual   — user-specified positions
-//
-// Age-based coloring:
-//   Each particle's normalized age  t = age / lifetime  is mapped
-//   through a TransferFunction1D to produce an RGBA color.  A fade
-//   ramp  alpha *= smoothstep(1, fadeStart, t)  gives a soft fade-out
-//   at end of life.
-//
+// Particle system for dense flow visualization: CPU lifecycle and advection (ParticleSystem3D),
+// with a Metal compute path (MetalParticleComputePass) for millions of particles. Colour maps
+// normalized age (or speed) through a TransferFunction1D, fading alpha after fadeStart.
 #pragma once
 
 #include <algorithm>
@@ -46,74 +21,55 @@
 
 namespace vis
 {
-// ═══════════════════════════════════════════════════════════════════════
-// Enumerations
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Particle seeding strategy.
 enum class SeedStrategy : uint8_t
 {
-    Volume,   ///< Uniform random within an axis-aligned box.
-    Surface,  ///< Uniform random on a triangle mesh surface.
-    Grid,     ///< Regular lattice within a domain.
-    Manual    ///< User-specified positions.
+    Volume,
+    Surface,
+    Grid,
+    Manual
 };
 
-/// Behavior when a particle exits the velocity field domain.
 enum class BoundaryBehavior : uint8_t
 {
-    Respawn,  ///< Respawn at seed position with new lifetime.
-    Clamp,    ///< Clamp position to domain boundary.
-    Reflect,  ///< Reflect velocity at domain boundary.
-    Kill      ///< Mark as dead (no respawn).
+    Respawn,  ///< Respawn at the seed position with a new lifetime.
+    Clamp,
+    Reflect,
+    Kill      ///< Mark dead, no respawn.
 };
 
-/// Numerical integration scheme for advection.
 enum class AdvectionScheme : uint8_t
 {
-    Euler,    ///< Forward Euler  (1 sample/step).
-    RK2,     ///< Midpoint RK2   (2 samples/step).
-    RK4      ///< Classical RK4  (4 samples/step).
+    Euler,
+    RK2,
+    RK4
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// GPU Particle Layout
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Per-particle data laid out for Metal compute and rendering.
-/// 48 bytes, 16-byte aligned — compatible with `packed_float3` in MSL.
+/// Per-particle data shared with Metal: 48 bytes, 16-byte aligned (packed_float3 in MSL).
 struct alignas(16) GPUParticle
 {
-    float position[3];      ///< World-space position.
-    float age;              ///< Current age in seconds.
-    float velocity[3];      ///< Current velocity vector.
-    float lifetime;         ///< Total lifetime in seconds.
-    float seedPosition[3];  ///< Respawn position.
-    uint32_t flags;         ///< Bit 0: alive.  Bits 1-2: seed strategy.
+    float position[3];      ///< World space.
+    float age;              ///< Seconds.
+    float velocity[3];
+    float lifetime;         ///< Seconds.
+    float seedPosition[3];
+    uint32_t flags;         ///< Bit 0: alive. Bits 1-2: seed strategy.
 };
 static_assert(sizeof(GPUParticle) == 48, "GPUParticle must be 48 bytes");
 
-// ═══════════════════════════════════════════════════════════════════════
-// Seed Configurations
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Volume seed: random positions inside an axis-aligned box.
 struct VolumeSeedConfig
 {
     Vec3f domainMin{-1.0f, -1.0f, -1.0f};
     Vec3f domainMax{ 1.0f,  1.0f,  1.0f};
 };
 
-/// Surface seed: random barycentric positions on a triangle mesh.
 struct SurfaceSeedConfig
 {
     std::vector<Vec3f> vertices;
     std::vector<std::array<uint32_t, 3>> triangles;
 
-    /// Pre-computed cumulative area for triangle selection.
     std::vector<float> cumulativeArea;
 
-    /// Build cumulative area CDF for weighted random triangle selection.
+    /// Builds the area CDF for area-weighted triangle selection.
     void buildCDF()
     {
         cumulativeArea.resize(triangles.size());
@@ -123,7 +79,6 @@ struct SurfaceSeedConfig
             const auto& v0 = vertices[i0];
             const auto& v1 = vertices[i1];
             const auto& v2 = vertices[i2];
-            // Cross product magnitude / 2
             const float ex1 = v1[0]-v0[0], ey1 = v1[1]-v0[1], ez1 = v1[2]-v0[2];
             const float ex2 = v2[0]-v0[0], ey2 = v2[1]-v0[1], ez2 = v2[2]-v0[2];
             const float cx = ey1*ez2 - ez1*ey2;
@@ -132,14 +87,12 @@ struct SurfaceSeedConfig
             totalArea += 0.5f * std::sqrt(cx*cx + cy*cy + cz*cz);
             cumulativeArea[i] = totalArea;
         }
-        // Normalize
         if (totalArea > 0.0f) {
             for (auto& a : cumulativeArea) a /= totalArea;
         }
     }
 };
 
-/// Grid seed: regular lattice positions.
 struct GridSeedConfig
 {
     Vec3i resolution{10, 10, 10};
@@ -147,39 +100,29 @@ struct GridSeedConfig
     Vec3f domainMax{ 1.0f,  1.0f,  1.0f};
 };
 
-/// Manual seed: user-specified positions.
 struct ManualSeedConfig
 {
     std::vector<Vec3f> positions;
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// Particle System Parameters
-// ═══════════════════════════════════════════════════════════════════════
-
 struct ParticleSystemParams
 {
-    uint32_t maxParticles    = 500'000;  ///< Maximum particle count.
-    float    emitRate        = 5000.0f;  ///< Particles emitted per second.
-    float    minLifetime     = 2.0f;     ///< Minimum particle lifetime (seconds).
-    float    maxLifetime     = 8.0f;     ///< Maximum particle lifetime (seconds).
-    float    dt              = 1.0f / 60.0f; ///< Integration timestep.
+    uint32_t maxParticles    = 500'000;
+    float    emitRate        = 5000.0f;  ///< Per second.
+    float    minLifetime     = 2.0f;     ///< Seconds.
+    float    maxLifetime     = 8.0f;     ///< Seconds.
+    float    dt              = 1.0f / 60.0f;
 
     AdvectionScheme  scheme   = AdvectionScheme::RK4;
     BoundaryBehavior boundary = BoundaryBehavior::Respawn;
     SeedStrategy     seeding  = SeedStrategy::Volume;
 
-    // Rendering
-    float    particleSize   = 2.0f;    ///< Point size in pixels.
-    float    fadeStart       = 0.7f;    ///< Age ratio where alpha fade begins.
-    bool     velocityColoring = true;   ///< Color by speed magnitude (vs. age).
-    float    speedMin        = 0.0f;    ///< Minimum speed for TF mapping.
-    float    speedMax        = 10.0f;   ///< Maximum speed for TF mapping.
+    float    particleSize   = 2.0f;    ///< Pixels.
+    float    fadeStart       = 0.7f;    ///< Age ratio where the alpha fade begins.
+    bool     velocityColoring = true;   ///< Colour by speed instead of age.
+    float    speedMin        = 0.0f;
+    float    speedMax        = 10.0f;
 };
-
-// ═══════════════════════════════════════════════════════════════════════
-// Particle System Statistics
-// ═══════════════════════════════════════════════════════════════════════
 
 struct ParticleSystemStats
 {
@@ -193,31 +136,18 @@ struct ParticleSystemStats
     double   colorTimeMs   = 0.0;
 };
 
-// ═══════════════════════════════════════════════════════════════════════
-// Render-Ready Particle (for bridge upload)
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Compact per-particle vertex data for point-primitive rendering.
-/// 28 bytes: position (12) + color RGBA (16).
+/// Point-primitive vertex: position + linear premultiplied RGBA, 28 bytes.
 struct RenderParticle
 {
-    float px, py, pz;       ///< World position.
-    float cr, cg, cb, ca;   ///< RGBA color (linear, pre-multiplied alpha).
+    float px, py, pz;
+    float cr, cg, cb, ca;
 };
 static_assert(sizeof(RenderParticle) == 28, "RenderParticle must be 28 bytes");
-
-// ═══════════════════════════════════════════════════════════════════════
-// ParticleSystem3D — CPU-side particle management
-// ═══════════════════════════════════════════════════════════════════════
 
 class ParticleSystem3D
 {
 public:
-    // ─── Construction ─────────────────────────────────────────────────
-
     explicit ParticleSystem3D(const ParticleSystemParams& params = {});
-
-    // ─── Configuration ────────────────────────────────────────────────
 
     void setParams(const ParticleSystemParams& p) { params_ = p; }
     const ParticleSystemParams& params() const { return params_; }
@@ -228,25 +158,17 @@ public:
     void setGridSeed(const GridSeedConfig& config) { gridSeed_ = config; }
     void setManualSeed(const ManualSeedConfig& config) { manualSeed_ = config; }
 
-    /// Set transfer function for age/speed → color mapping.
     void setTransferFunction(const TransferFunction1D& tf) { tf_ = tf; }
 
-    // ─── Seeding ──────────────────────────────────────────────────────
-
-    /// Generate initial seed positions and emit a burst of particles.
     void seedInitial(uint32_t count);
 
-    /// Emit particles continuously (called each frame).
+    /// Emits particles continuously; call once per frame.
     void emit(float dt);
 
-    // ─── Advection ────────────────────────────────────────────────────
-
-    /// Advect all alive particles through the velocity field.
-    /// The sampler returns the velocity at a world-space position.
+    /// Advects alive particles; the sampler returns the velocity at a world-space position.
     void advect(const std::function<Vec3f(const Vec3f&)>& velocitySampler,
                 const Domain3D& domain, float dt);
 
-    /// Advect using a VectorField3D (concept-based overload).
     template <VectorFieldSamplable3D Field>
     void advect(const Field& field, float dt)
     {
@@ -254,13 +176,8 @@ public:
         advect(sampler, field.domain, dt);
     }
 
-    // ─── Color & Render ───────────────────────────────────────────────
-
-    /// Generate render-ready particle data with age-based coloring.
-    /// Returns the alive particles packed for vertex upload.
+    /// Alive particles packed for vertex upload, coloured by age or speed.
     const std::vector<RenderParticle>& generateRenderData();
-
-    // ─── Access ───────────────────────────────────────────────────────
 
     const std::vector<GPUParticle>& particles() const { return particles_; }
     std::vector<GPUParticle>& particles() { return particles_; }
@@ -268,15 +185,11 @@ public:
     const ParticleSystemStats& stats() const { return stats_; }
     const std::vector<RenderParticle>& renderParticles() const { return renderParticles_; }
 
-    /// Get indices of alive particles (computed on demand).
     const std::vector<uint32_t>& aliveIndices();
 
-    /// Reset all particles to dead state.
     void clear();
 
 private:
-    // ─── Seed Position Generation ─────────────────────────────────────
-
     Vec3f generateSeedPosition();
 
     Vec3f seedVolume();
@@ -286,8 +199,6 @@ private:
     Vec3f seedGrid();
 
     Vec3f seedManual();
-
-    // ─── Integration ──────────────────────────────────────────────────
 
     Vec3f integrateStep(const std::function<Vec3f(const Vec3f&)>& sampler,
                         const Vec3f& pos, float h) const;
@@ -301,17 +212,11 @@ private:
     static Vec3f integrateRK4(const std::function<Vec3f(const Vec3f&)>& s,
                               const Vec3f& p, float h);
 
-    // ─── Boundary & Lifecycle ─────────────────────────────────────────
-
     void handleExpired(GPUParticle& p, const Domain3D& domain);
 
     void handleBoundary(GPUParticle& p, Vec3f& newPos, const Domain3D& domain);
 
-    // ─── Utilities ────────────────────────────────────────────────────
-
     float randomFloat(float lo, float hi);
-
-    // ─── State ────────────────────────────────────────────────────────
 
     ParticleSystemParams params_;
 
@@ -322,7 +227,6 @@ private:
     uint32_t aliveCount_ = 0;
     float emitAccumulator_ = 0.0f;
 
-    // Seed configs
     VolumeSeedConfig volumeSeed_;
     SurfaceSeedConfig surfaceSeed_;
     GridSeedConfig gridSeed_;
@@ -330,13 +234,10 @@ private:
     uint32_t gridSeedIndex_ = 0;
     uint32_t manualSeedIndex_ = 0;
 
-    // Coloring
     TransferFunction1D tf_ = presets::turbo();
 
-    // Statistics
     ParticleSystemStats stats_{};
 
-    // RNG
     std::mt19937 rng_;
 };
 } // namespace vis

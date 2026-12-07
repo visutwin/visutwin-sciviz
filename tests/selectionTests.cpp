@@ -3,9 +3,7 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// A selection shared between views (viz/data/selection.h): what is selected, what is
-// highlighted, and what each source filters out, with a version that moves when, and only when,
-// something changes.
+// Selection state, per-source filters, and that `version` moves only on real changes.
 
 #include <iostream>
 #include <vector>

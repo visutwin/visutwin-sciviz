@@ -1,24 +1,7 @@
 //
-// DDS (Differential Data Stream) volume decompressor.
-//
-// Decompresses PVM volume files that use DDS compression
-// (magic headers "DDS v3d\n" or "DDS v3e\n").
-//
-// The DDS format is a differential encoding scheme by Stefan Roettger
-// used in the V^3 (Versatile Volume Viewer) / PVM tool chain. It stores
-// voxel data as run-length-coded differential bit-streams with optional
-// byte interleaving for improved compression.
-//
-// Two versions exist:
-//   DDS v3d (version 1) — no block-level interleaving
-//   DDS v3e (version 2) — block-level interleaving (block size = 1<<24)
-//
-// After decompression the output is identical to an uncompressed PVM file
-// (ASCII header + raw voxel bytes), which the existing PVM parser handles.
-//
-// Reference: Stefan Roettger, licensed under GPL 2+
-//   https://code.google.com/p/vvv/
-//   https://github.com/dc2/volrenderer/blob/master/Formats/DDSLoader.cpp
+// DDS volume decompressor for PVM files ("DDS v3d" / "DDS v3e"): run-length coded differential
+// bit streams with byte interleaving; the output is a plain PVM file.
+// Format by Stefan Roettger (V^3 / PVM tools); see github.com/dc2/volrenderer Formats/DDSLoader.cpp.
 //
 
 #pragma once
@@ -37,8 +20,6 @@ namespace vis
 {
     namespace dds
     {
-        // ── Constants ────────────────────────────────────────────────────
-
         inline constexpr uint32_t BLOCKSIZE  = 1u << 20;    // 1 MB allocation granularity
         inline constexpr uint32_t INTERLEAVE = 1u << 24;    // v3e block-interleave size
         inline constexpr uint32_t RL_BITS    = 7;           // run-length field width
@@ -46,9 +27,7 @@ namespace vis
         inline constexpr char ID_V3D[] = "DDS v3d\n";       // version 1 magic (8 bytes)
         inline constexpr char ID_V3E[] = "DDS v3e\n";       // version 2 magic (8 bytes)
 
-        // ── Bit reader ───────────────────────────────────────────────────
-
-        /// Stateful big-endian bit stream reader over a byte buffer.
+        /// Big-endian bit stream reader.
         struct BitReader
         {
             const uint8_t* data = nullptr;
@@ -66,7 +45,7 @@ namespace vis
                 bitsLeft = 0;
             }
 
-            /// Read `bits` bits from the stream (1..32). Returns the value.
+            /// 1..32 bits.
             [[nodiscard]] uint32_t read(uint32_t bits)
             {
                 uint32_t value;
@@ -77,7 +56,6 @@ namespace vis
                 } else {
                     value = safeShiftL(buffer, bits - bitsLeft);
 
-                    // Refill from data
                     if (pos >= dataSize) {
                         buffer = 0;
                     } else {
@@ -89,20 +67,16 @@ namespace vis
                     value |= safeShiftR(buffer, bitsLeft);
                 }
 
-                // Mask off consumed bits from buffer
                 buffer &= safeShiftL(1u, bitsLeft) - 1u;
                 return value;
             }
 
         private:
-            /// Load a big-endian uint32 from data at byte offset `off`.
             [[nodiscard]] uint32_t loadBE32(uint32_t off) const
             {
-                // Read 4 bytes; data is guaranteed padded to 4-byte alignment.
                 uint32_t raw;
                 std::memcpy(&raw, data + off, 4);
 
-                // Convert from big-endian to host order.
                 if constexpr (std::endian::native == std::endian::little) {
                     raw = ((raw & 0x000000FFu) << 24) |
                           ((raw & 0x0000FF00u) <<  8) |
@@ -119,15 +93,8 @@ namespace vis
             { return n >= 32 ? 0u : v >> n; }
         };
 
-        // ── Byte (de)interleaving ────────────────────────────────────────
-
-        /// Deinterleave (or restore-interleave) a byte buffer in place.
-        ///
-        /// When `restore == false`: rearranges bytes so that every `skip`-th
-        /// byte is grouped together (compression-friendly order).
-        /// When `restore == true`: reverses the above (restores original order).
-        ///
-        /// `block` controls block-level chunking (0 = whole buffer at once).
+        /// In-place byte (de)interleave by stride `skip`; `restore` inverts it. `block` chunks the
+        /// buffer (0 = whole buffer).
         inline void deinterleave(uint8_t* data, uint32_t bytes,
                                  uint32_t skip, uint32_t block = 0,
                                  bool restore = false)
@@ -135,7 +102,6 @@ namespace vis
             if (skip <= 1 || bytes == 0) return;
 
             if (block == 0) {
-                // Whole-buffer interleave
                 std::vector<uint8_t> tmp(bytes);
 
                 if (!restore) {
@@ -152,7 +118,6 @@ namespace vis
 
                 std::memcpy(data, tmp.data(), bytes);
             } else {
-                // Block-level interleave
                 const uint32_t chunkSize = skip * block;
                 const uint32_t allocSize = std::min(bytes, chunkSize);
                 std::vector<uint8_t> tmp(allocSize);
@@ -167,7 +132,6 @@ namespace vis
                                 *dst++ = data[k * chunkSize + j];
                         std::memcpy(data + k * chunkSize, tmp.data(), chunkSize);
                     }
-                    // Remainder
                     const uint32_t rem = bytes - fullBlocks * chunkSize;
                     if (rem > 0) {
                         uint8_t* dst = tmp.data();
@@ -196,25 +160,18 @@ namespace vis
             }
         }
 
-        /// Restore interleaved byte order (inverse of deinterleave).
         inline void interleave(uint8_t* data, uint32_t bytes,
                                uint32_t skip, uint32_t block = 0)
         {
             deinterleave(data, bytes, skip, block, /*restore=*/true);
         }
 
-        // ── Core DDS decode ──────────────────────────────────────────────
-
-        /// Decode a DDS-compressed chunk into raw bytes.
-        ///
-        /// @param chunk       Compressed data (after magic header)
-        /// @param chunkSize   Size of compressed data in bytes
-        /// @param block       Interleave block size (0 for v3d, INTERLEAVE for v3e)
-        /// @return            Decompressed byte buffer, or empty on failure
+        /// Decodes a DDS chunk (after the magic); block is 0 for v3d, INTERLEAVE for v3e.
+        /// Empty on failure.
         [[nodiscard]] inline std::vector<uint8_t> decode(
             const uint8_t* chunk, uint32_t chunkSize, uint32_t block = 0)
         {
-            // Pad the input to 4-byte alignment for the bit reader.
+            // The bit reader needs 4-byte padding.
             const uint32_t paddedSize = ((chunkSize + 3u) / 4u) * 4u;
             std::vector<uint8_t> padded(paddedSize, 0);
             std::memcpy(padded.data(), chunk, chunkSize);
@@ -234,8 +191,7 @@ namespace vis
                 const uint32_t runLen = reader.read(RL_BITS);
                 if (runLen == 0) break;  // end-of-stream marker
 
-                // Read bit-width for this run's deltas.
-                // Encoding: stored value v → actual bits = (v >= 1) ? v+1 : v
+                // Stored width v means v + 1 bits when v >= 1.
                 const uint32_t rawBits = reader.read(3);
                 const uint32_t bits = (rawBits >= 1) ? rawBits + 1 : rawBits;
 
@@ -245,11 +201,10 @@ namespace vis
                     const uint32_t idx = cnt + i;
 
                     if (strip == 1 || idx <= strip) {
-                        // Simple differential: delta around zero
                         act += static_cast<int>(reader.read(bits)) -
                                static_cast<int>(1u << bits) / 2;
                     } else {
-                        // Lorenzo predictor: use strip-distance neighbours
+                        // Lorenzo predictor over strip-distance neighbours
                         const int prev1 = static_cast<int>(output[idx - strip]);
                         const int prev2 = static_cast<int>(output[idx - strip - 1]);
                         act += prev1 - prev2 +
@@ -257,7 +212,6 @@ namespace vis
                                static_cast<int>(1u << bits) / 2;
                     }
 
-                    // Wrap to [0, 255]
                     while (act < 0)   act += 256;
                     while (act > 255) act -= 256;
 
@@ -265,7 +219,6 @@ namespace vis
                 }
             }
 
-            // Restore original byte order
             if (!output.empty()) {
                 interleave(output.data(), static_cast<uint32_t>(output.size()),
                            skip, block);
@@ -274,10 +227,7 @@ namespace vis
             return output;
         }
 
-        // ── File-level DDS decompression ─────────────────────────────────
-
-        /// Identify the DDS version from raw file bytes.
-        /// Returns 1 for v3d, 2 for v3e, 0 if not a DDS file.
+        /// 1 for v3d, 2 for v3e, 0 if not DDS.
         [[nodiscard]] inline int identifyVersion(const uint8_t* data, size_t size)
         {
             if (size >= 8 && std::memcmp(data, ID_V3D, 8) == 0) return 1;
@@ -285,11 +235,7 @@ namespace vis
             return 0;
         }
 
-        /// Decompress a complete DDS-compressed file buffer.
-        ///
-        /// @param fileData  Entire file contents (including magic header)
-        /// @param fileSize  Size in bytes
-        /// @return          Decompressed data (the PVM payload), or empty on error
+        /// Whole DDS file (magic included) to the PVM payload; empty on error.
         [[nodiscard]] inline std::vector<uint8_t> decompressFile(
             const uint8_t* fileData, size_t fileSize)
         {
@@ -299,7 +245,6 @@ namespace vis
                 return {};
             }
 
-            // Skip the 8-byte magic header
             const uint8_t* payload = fileData + 8;
             const uint32_t payloadSize = static_cast<uint32_t>(fileSize - 8);
 

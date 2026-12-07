@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
-//
-//
 #include "isabelDataLoader.h"
 
 #include <algorithm>
@@ -40,7 +38,6 @@ namespace vis
 
     namespace detail_isabel
     {
-        /// Byte-swap a 32-bit float from big-endian to host order.
         inline float swapFloat32(float val)
         {
             uint32_t bits;
@@ -54,14 +51,12 @@ namespace vis
             return result;
         }
 
-        /// Check system endianness.
         inline bool isLittleEndian()
         {
             const uint32_t test = 1;
             return *reinterpret_cast<const uint8_t*>(&test) == 1;
         }
 
-        /// Build filename for a given variable and timestep.
         inline std::string buildFilename(
             const std::string& dataDir,
             IsabelVariable var, int timestep)
@@ -74,8 +69,7 @@ namespace vis
             return std::string(buf);
         }
 
-        /// Read raw big-endian float32 data from a file.
-        /// Returns empty vector on failure.
+        /// Big-endian float32; empty on failure.
         [[nodiscard]] inline std::vector<float> readRawFloat32(
             const std::string& path,
             size_t expectedCount)
@@ -88,7 +82,6 @@ namespace vis
             const auto fileSize = static_cast<size_t>(file.tellg());
             file.seekg(0, std::ios::beg);
 
-            // Raw float32: 4 bytes per value
             const size_t expectedSize = expectedCount * sizeof(float);
             if (fileSize < expectedSize) {
                 spdlog::warn("[Isabel] File {} is {} bytes, expected {} — reading what's available",
@@ -100,7 +93,6 @@ namespace vis
             file.read(reinterpret_cast<char*>(data.data()),
                       static_cast<std::streamsize>(readCount * sizeof(float)));
 
-            // Byte-swap from big-endian if needed
             if (isLittleEndian()) {
                 for (auto& v : data) {
                     v = swapFloat32(v);
@@ -134,17 +126,11 @@ namespace vis
             return result;
         }
 
-        // Determine source grid dimensions after subsampling.
         const int srcW = IsabelConfig::fullWidth  / std::max(1, subsample);  // longitude
         const int srcH = IsabelConfig::fullHeight / std::max(1, subsample);  // latitude
         const int srcD = IsabelConfig::fullDepth  / std::max(1, subsample);  // altitude
 
-        // Remap axes for engine Y-up convention.
-        // Isabel grid: X=longitude, Y=latitude, Z=altitude (thin, 100 voxels).
-        // Engine:      X=right,     Y=up,       Z=depth.
-        // Mapping:     grid-X → vol dim 0 (engine X),
-        //              grid-Z → vol dim 1 (engine Y, up),
-        //              grid-Y → vol dim 2 (engine Z, depth).
+        // Engine is Y-up: grid (lon, lat, alt) maps to volume (x, z, y).
         const int outW = srcW;   // longitude  → engine X
         const int outH = srcD;   // altitude   → engine Y (up)
         const int outD = srcH;   // latitude   → engine Z (depth)
@@ -152,7 +138,7 @@ namespace vis
         auto vol = std::make_shared<Volume3D>();
         vol->dims = {outW, outH, outD};
 
-        // Domain centered at origin.  PVM header spacing: (4.0, 4.0, 3.0).
+        // Centred at the origin; spacing from the PVM header.
         constexpr float spacingLon = 4.0f;   // per grid-X voxel
         constexpr float spacingLat = 4.0f;   // per grid-Y voxel
         constexpr float spacingAlt = 3.0f;   // per grid-Z voxel
@@ -173,8 +159,6 @@ namespace vis
         float maxVal = std::numeric_limits<float>::lowest();
         size_t missing = 0;
 
-        // Read source data and remap: src(x,y,z) → vol(x, z, y)
-        // where src-x=longitude, src-y=latitude, src-z=altitude.
         for (int sz = 0; sz < srcD; ++sz) {            // source altitude
             const int fullZ = sz * subsample;
             for (int sy = 0; sy < srcH; ++sy) {        // source latitude
@@ -187,11 +171,9 @@ namespace vis
                             static_cast<size_t>(fullY) +
                             static_cast<size_t>(IsabelConfig::fullHeight) * static_cast<size_t>(fullZ));
 
-                    // Remap: vol(sx, sz, sy) — altitude→Y, latitude→Z
                     const size_t dstIdx = vol->index(sx, sz, sy);
                     float val = srcIdx < rawData.size() ? rawData[srcIdx] : NAN;
-                    // The sentinel (land, below ground) holds no value: it is marked missing,
-                    // not set to 0, which would be a real value inside the data's range.
+                    // Land sentinel is marked missing; 0 would be a valid in-range value.
                     if (std::abs(val) > IsabelConfig::missingThreshold || !std::isfinite(val)) {
                         vol->missing[dstIdx] = 1;
                         val = 0.0f;
@@ -209,7 +191,6 @@ namespace vis
             vol->missing.clear();
         }
 
-        // Normalize to [0, 1]
         if (maxVal > minVal) {
             const float invRange = 1.0f / (maxVal - minVal);
             for (auto& v : vol->data) {
@@ -244,7 +225,6 @@ namespace vis
                                  static_cast<size_t>(IsabelConfig::fullHeight) *
                                  static_cast<size_t>(IsabelConfig::fullDepth);
 
-        // Load all three components
         const std::string pathU = detail_isabel::buildFilename(config.dataDir, IsabelVariable::WindU, timestep);
         const std::string pathV = detail_isabel::buildFilename(config.dataDir, IsabelVariable::WindV, timestep);
         const std::string pathW = detail_isabel::buildFilename(config.dataDir, IsabelVariable::WindW, timestep);
@@ -259,7 +239,6 @@ namespace vis
             return result;
         }
 
-        // Source grid dimensions after subsampling.
         const int srcW = IsabelConfig::fullWidth  / std::max(1, subsample);  // longitude
         const int srcH = IsabelConfig::fullHeight / std::max(1, subsample);  // latitude
         const int srcD = IsabelConfig::fullDepth  / std::max(1, subsample);  // altitude
@@ -272,7 +251,6 @@ namespace vis
         auto field = std::make_shared<VectorField3D>();
         field->dims = {outW, outH, outD};
 
-        // Domain centered at origin.
         constexpr float spacingLon = 4.0f;
         constexpr float spacingLat = 4.0f;
         constexpr float spacingAlt = 3.0f;
@@ -288,8 +266,7 @@ namespace vis
 
         float maxMag = 0.0f;
 
-        // Read source data and remap: src(x,y,z) → field(x, z, y)
-        // Also remap wind vector components: U→X, W→Y (up), V→Z (depth).
+        // Wind components remap too: U→X, W→Y (up), V→Z (depth).
         for (int sz = 0; sz < srcD; ++sz) {            // source altitude
             const int fullZ = sz * subsample;
             for (int sy = 0; sy < srcH; ++sy) {        // source latitude
@@ -317,7 +294,6 @@ namespace vis
                         if (std::abs(w) > IsabelConfig::missingThreshold || std::isnan(w)) w = 0.0f;
                     }
 
-                    // Remap position: vol(sx, sz, sy) and vector: (U, W, V)
                     field->at(sx, sz, sy) = {u, w, v};
                     const float mag = std::sqrt(u * u + v * v + w * w);
                     maxMag = std::max(maxMag, mag);

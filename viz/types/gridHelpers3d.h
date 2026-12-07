@@ -1,10 +1,4 @@
-//
-// Shared vector math utilities for grid types and sampling algorithms.
-//
-// Consolidates common operations (dot, cross, lerp, etc.) that were previously
-// duplicated as private helpers in VectorField3D, TubeMeshGenerator, and
-// IntegralLineTracer3D.  All functions operate on vis::Vec3f (std::array<float,3>).
-//
+// Shared Vec3f math for grid types and sampling algorithms.
 
 #pragma once
 
@@ -17,8 +11,6 @@
 
 namespace vis::vecmath
 {
-    // ── Vector arithmetic ────────────────────────────────────────────────
-
     [[nodiscard]] inline Vec3f sub(const Vec3f& a, const Vec3f& b)
     {
         return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
@@ -62,8 +54,6 @@ namespace vis::vecmath
         return scale(v, 1.0f / l);
     }
 
-    // ── Interpolation ────────────────────────────────────────────────────
-
     [[nodiscard]] inline float lerp(const float a, const float b, const float t)
     {
         return a + (b - a) * t;
@@ -77,7 +67,7 @@ namespace vis::vecmath
     /// lerp for a Vec3f, so code over a field's value type calls one name.
     [[nodiscard]] inline Vec3f lerp(const Vec3f& a, const Vec3f& b, const float t) { return lerpVec(a, b, t); }
 
-    // ── A field value, float or Vec3f, for code written once over both ──
+    // Helpers generic over a field value type (float or Vec3f).
 
     template <class Value>
     [[nodiscard]] Value zeroValue()
@@ -89,7 +79,6 @@ namespace vis::vecmath
         }
     }
 
-    /// acc += w * v
     inline void addWeighted(float& acc, const float w, const float v) { acc += w * v; }
     inline void addWeighted(Vec3f& acc, const float w, const Vec3f& v)
     {
@@ -98,11 +87,7 @@ namespace vis::vecmath
         acc[2] += w * v[2];
     }
 
-    // ── 3x3 matrix (row-major) ──────────────────────────────────────────
-    // Used for Jacobian computation in curvilinear and hexahedral grids.
-    //   m[0] m[1] m[2]
-    //   m[3] m[4] m[5]
-    //   m[6] m[7] m[8]
+    // 3x3 row-major matrix (m[0..2] first row), used for grid Jacobians.
 
     struct Mat3f
     {
@@ -116,10 +101,8 @@ namespace vis::vecmath
              + M.m[2] * (M.m[3] * M.m[7] - M.m[4] * M.m[6]);
     }
 
-    /// Solve a 3x3 linear system J * x = rhs via Cramer's rule.
-    /// Returns zero vector if the system is singular: its determinant tiny next to the product
-    /// of its columns' lengths, which scales with the matrix, so a Jacobian of a small cell (a
-    /// determinant of 1e-12 for 1e-4-sized edges) is not mistaken for a singular one.
+    /// Solves J * x = rhs by Cramer's rule; zero when singular. Singularity is judged relative to the
+    /// product of column lengths, so small cells' Jacobians are not mistaken for singular.
     [[nodiscard]] inline Vec3f solve3x3(const Mat3f& J, const Vec3f& rhs)
     {
         const float det = determinant3x3(J);
@@ -133,7 +116,6 @@ namespace vis::vecmath
 
         const float invDet = 1.0f / det;
 
-        // Cramer's rule: replace column i with rhs, compute determinant
         const float x = invDet * (
             rhs[0] * (J.m[4] * J.m[8] - J.m[5] * J.m[7]) -
             J.m[1] * (rhs[1] * J.m[8] - J.m[5] * rhs[2]) +
@@ -152,8 +134,6 @@ namespace vis::vecmath
         return {x, y, z};
     }
 
-    // ── Symmetric 3x3 eigendecomposition ────────────────────────────────
-
     /// Eigenvalues (descending) and orthonormal eigenvectors of a symmetric 3x3 matrix.
     struct SymmetricEigen
     {
@@ -161,11 +141,9 @@ namespace vis::vecmath
         std::array<Vec3f, 3> vectors{Vec3f{1, 0, 0}, Vec3f{0, 1, 0}, Vec3f{0, 0, 1}};
     };
 
-    /// The eigendecomposition of [[a00 a01 a02] [a01 a11 a12] [a02 a12 a22]]. Eigenvalues by the
-    /// trigonometric method in double precision, exact for repeated ones (an isotropic or a
-    /// uniaxial tensor, the common cases). The eigenvector of the most separated eigenvalue comes
-    /// from the largest cross product of two rows of A - lambda I; the other two from the 2x2
-    /// problem in the plane orthogonal to it, which stays well defined when they are equal.
+    /// Eigendecomposition of a symmetric 3x3 by the trigonometric method in double precision, exact for
+    /// repeated eigenvalues. The most separated eigenvector comes from cross products of rows of
+    /// A - lambda I, the other two from the 2x2 problem orthogonal to it.
     [[nodiscard]] inline SymmetricEigen symmetricEigen(const float a00, const float a11, const float a22,
         const float a01, const float a02, const float a12)
     {
@@ -191,10 +169,8 @@ namespace vis::vecmath
         const double l1 = 3.0 * q - l0 - l2;
         out.values = {float(l0), float(l1), float(l2)};
 
-        // The eigenvector of `lambda`: the largest cross product of two rows of A - lambda I. In
-        // double, of the matrix scaled by p (its spread), so the products stay near 1 whatever
-        // its size: in float, unscaled, a tensor of entries near 1e-6 (a strain rate in SI units)
-        // gave products near 1e-12, under normalize()'s threshold, and zero eigenvectors.
+        // Largest cross product of two rows of A - lambda I, scaled by p in double: unscaled float
+        // underflows normalize() for tiny tensors (e.g. SI strain rates near 1e-6).
         auto eigenvector = [&](const double lambda) {
             using D3 = std::array<double, 3>;
             const D3 r0{(a00 - lambda) / p, a01 / p, a02 / p}, r1{a01 / p, (a11 - lambda) / p, a12 / p},
@@ -233,5 +209,4 @@ namespace vis::vecmath
         }
         return out;
     }
-
 }  // namespace vis::vecmath

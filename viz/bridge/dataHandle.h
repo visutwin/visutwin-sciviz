@@ -1,20 +1,10 @@
 //
-// Non-invasive multi-representation data handle.
+// A handle to shared CPU data (Volume3D, VectorField3D, ...) that lazily creates GPU
+// representations and recreates them when the data's `version` advances. A much simplified take on
+// Inviwo's Data<Self, Repr>; not thread-safe.
 //
-// Wraps a shared_ptr to CPU data (Volume3D, VectorField3D, etc.) and lazily
-// materializes GPU representations on demand.  Uses the CPU data's `version`
-// field to detect staleness and re-upload.
-//
-// Inspired by Inviwo's Data<Self, Repr> pattern, but vastly simplified:
-//   - No CRTP, no factory registry, no converter graphs
-//   - Single template parameter (CPU data type)
-//   - GPU representations created via static Repr::createFrom(cpu, device)
-//   - Thread safety not required (single-threaded rendering pipeline)
-//
-// Usage:
 //   auto handle = DataHandle<Volume3D>(volumePtr);
-//   const auto& cpuData = handle.cpu();                          // CPU access
-//   const auto& gpuTex  = handle.gpu<VolumeTexture3D>(device);  // lazy GPU
+//   const auto& gpuTex = handle.gpu<VolumeTexture3D>(device);
 //
 
 #pragma once
@@ -40,39 +30,25 @@ namespace vis
             : _cpu(std::move(cpu))
         {}
 
-        // ── CPU access ────────────────────────────────────────────────────
-
-        /// True if the handle wraps a non-null CPU object.
         [[nodiscard]] bool valid() const { return _cpu != nullptr; }
 
-        /// Read-only access to the CPU data.
         [[nodiscard]] const CpuData& cpu() const
         {
             assert(_cpu);
             return *_cpu;
         }
 
-        /// Mutable access to the CPU data (e.g. for writing new field values).
-        /// Mutating the data and incrementing `version` will cause GPU
-        /// representations to be re-created on the next gpu<>() call.
+        /// Bump `version` after mutating so gpu<>() recreates representations.
         [[nodiscard]] CpuData& cpuMut()
         {
             assert(_cpu);
             return *_cpu;
         }
 
-        /// The underlying shared_ptr, for passing through AnyData or keeping
-        /// shared ownership.
         [[nodiscard]] std::shared_ptr<CpuData> cpuShared() const { return _cpu; }
 
-        // ── GPU access (lazy materialization) ─────────────────────────────
-
-        /// Obtain a GPU representation, creating or re-creating it if:
-        ///   - it has never been created, or
-        ///   - the CPU data's version has advanced since last creation.
-        ///
-        /// The Repr type must satisfy the GpuRepresentation concept (inherits
-        /// GpuRepresentationBase, provides static createFrom(cpu, device)).
+        /// The GPU representation, (re)created when missing or stale. Repr must satisfy GpuRepresentation
+        /// (static createFrom(cpu, device)).
         template <typename Repr>
             requires GpuRepresentation<Repr, CpuData>
         [[nodiscard]] const Repr& gpu(visutwin::canvas::GraphicsDevice* device) const
@@ -101,8 +77,7 @@ namespace vis
             return *std::static_pointer_cast<Repr>(reprIt->second);
         }
 
-        /// Check whether a GPU representation of the given type exists and
-        /// is up-to-date with the CPU data's current version.
+        /// Whether a representation of this type exists and is current.
         template <typename Repr>
         [[nodiscard]] bool hasUpToDate() const
         {
@@ -114,8 +89,7 @@ namespace vis
                    vIt != _reprVersions.end() && vIt->second == _cpu->version;
         }
 
-        /// Discard all cached GPU representations.  The next gpu<>() call
-        /// will re-create them from the current CPU data.
+        /// Drops all cached GPU representations.
         void invalidateGpu() const
         {
             _representations.clear();
@@ -125,8 +99,7 @@ namespace vis
     private:
         std::shared_ptr<CpuData> _cpu;
 
-        // Mutable because GPU materialization is conceptually const —
-        // it derives a GPU cache from CPU data without modifying it.
+        // Mutable: the GPU cache is derived state, so gpu<>() is const.
         mutable std::unordered_map<std::type_index, std::shared_ptr<GpuRepresentationBase>> _representations;
         mutable std::unordered_map<std::type_index, uint64_t> _reprVersions;
     };

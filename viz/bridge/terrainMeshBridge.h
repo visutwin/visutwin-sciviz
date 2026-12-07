@@ -1,18 +1,6 @@
 //
-// Bridge: vis::TerrainMesh → VisuTwin Engine Mesh.
-//
-// Converts terrain mesh geometry with per-vertex elevation coloring into
-// engine-compatible GPU resources.  Uses the 18-float vertex layout with
-// vertex colors, identical to glyphFieldBridge.h.
-//
-// Vertex layout (18 floats = 72 bytes, interleaved):
-//   attribute(0) float3  position    offset  0
-//   attribute(1) float3  normal      offset 12
-//   attribute(2) float2  uv0         offset 24
-//   attribute(3) float4  tangent     offset 32
-//   attribute(4) float2  uv1         offset 48
-//   attribute(5) float4  color       offset 56
-//   stride = 72
+// Converts a TerrainMesh with per-vertex elevation colours into engine GPU resources.
+// Vertex layout: 18 interleaved floats (72 bytes): position3, normal3, uv0 2, tangent4, uv1 2, color4.
 //
 
 #pragma once
@@ -53,7 +41,6 @@ namespace vis
         std::shared_ptr<visutwin::canvas::IndexBuffer> indexBuffer;
     };
 
-    /// Convert a TerrainMesh into engine Mesh + StandardMaterial with vertex colors.
     inline TerrainBridgeResult createTerrainEngineMesh(
         visutwin::canvas::GraphicsDevice* device,
         const TerrainMesh& terrainMesh,
@@ -66,8 +53,6 @@ namespace vis
 
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
-
-        // ── Pack interleaved vertex data ────────────────────────────
 
         std::vector<float> interleaved;
         interleaved.reserve(terrainMesh.vertexCount() * floatsPerVertex);
@@ -98,7 +83,7 @@ namespace vis
             // uv0
             interleaved.push_back(tv.uv[0]);
             interleaved.push_back(tv.uv[1]);
-            // tangent (computed from normal × up)
+            // tangent (from normal x up)
             float tx, ty, tz;
             {
                 const float nx = tv.normal[0];
@@ -135,8 +120,6 @@ namespace vis
             interleaved.push_back(tv.color[3]);
         }
 
-        // ── Create vertex buffer ────────────────────────────────────
-
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
 
@@ -148,14 +131,10 @@ namespace vis
             vertexFormat, static_cast<int>(terrainMesh.vertexCount()), vbOptions);
         if (!result.vertexBuffer) return result;
 
-        // ── Create index buffer ─────────────────────────────────────
-
         const auto indexCount = static_cast<int>(terrainMesh.indices.size());
         std::vector<uint8_t> indexBytes(terrainMesh.indices.size() * sizeof(uint32_t));
         std::memcpy(indexBytes.data(), terrainMesh.indices.data(), indexBytes.size());
         result.indexBuffer = device->createIndexBuffer(INDEXFORMAT_UINT32, indexCount, indexBytes);
-
-        // ── Create mesh ─────────────────────────────────────────────
 
         result.mesh = std::make_shared<Mesh>();
         result.mesh->setVertexBuffer(result.vertexBuffer);
@@ -182,8 +161,6 @@ namespace vis
             (bboxMaxZ - bboxMinZ) * 0.5f + 0.01f));
         result.mesh->setAabb(bounds);
 
-        // ── Create material (with vertex colors) ────────────────────
-
         result.material = std::make_shared<StandardMaterial>();
         result.material->setName("terrainMaterial");
         result.material->setDiffuse(matParams.baseColor);
@@ -192,7 +169,6 @@ namespace vis
         result.material->setGloss(matParams.gloss);
         result.material->setTwoSidedLighting(matParams.twoSidedLighting);
 
-        // Enable vertex colors via shader variant bit 21
         constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
         result.material->setShaderVariantKey(
             result.material->shaderVariantKey() | VERTEX_COLORS_BIT);

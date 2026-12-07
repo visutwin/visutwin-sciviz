@@ -3,11 +3,9 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Hyperstreamlines (viz/algorithms/hyperstreamlines3d.h) on tensor fields whose eigenvectors are
-// known: a uniform tensor (straight lines, a constant elliptical cross-section), one whose major
-// eigenvector runs in circles about the z axis (the line must stay on its circle, which it does
-// only if the eigenvector's sign, which means nothing, is kept the way the line is going), and
-// one whose two largest eigenvalues meet on a plane (the line must end there).
+// Hyperstreamlines on tensor fields with known eigenvectors: uniform (straight elliptical tubes),
+// major eigenvector circling z (stays on its circle only if the meaningless eigenvector sign is
+// kept consistent along the line), and a degenerate plane where the line must end.
 
 #include <cmath>
 #include <iostream>
@@ -118,8 +116,7 @@ int main()
         check(isClosed(surface) && normalsAgree(surface) == 1.0 && std::abs(meshVolume(surface) - 3.14159265 * 0.1 * 0.05 * length) < 0.03 * 3.14159265 * 0.1 * 0.05 * length,
             "a closed surface facing out, with the elliptic cylinder's volume");
         check(tubes.vertices[0].uv1[0] == 3.0f && tubes.vertices[0].color[3] == 1.0f, "its vertices carry the eigenvalue followed, and a colour");
-        // Widths evened out: the largest still the radius, the other by the square root of its
-        // share (1 / 2), not the share itself.
+        // Widths evened out: the minor axis scales by the square root of its share (1/2), not the share.
         tube.widthExponent = 0.5f;
         const TubeMesh evened = hyperStreamTubes(set, tube);
         float evenedWidest[3] = {0, 0, 0};
@@ -129,8 +126,7 @@ int main()
         }
         check(near(evenedWidest[1], 0.1f, 1e-5f) && near(evenedWidest[2], 0.1f * std::sqrt(0.5f), 1e-5f) && isClosed(asSurface(evened)),
             "with a width exponent of 0.5 the widths go by the eigenvalues' square roots");
-        // Two lines, one with cross eigenvalues a hundredth of the other's: a thread in
-        // proportion, a tenth as wide by square roots.
+        // Cross eigenvalues 100x smaller give a tube a tenth as wide (square-root scaling).
         HyperStreamlineSet uneven = set;
         uneven.lines.push_back(line);
         for (auto& v : uneven.lines[1].vertices) {
@@ -151,9 +147,8 @@ int main()
                   widthOfSecond(0.25f) > widthOfSecond(0.5f),
             "a tube a hundredth as wide in proportion is a tenth as wide by square roots, wider still below");
         tube.widthExponent = 1.0f;
-        // Colours by the same kind of exponent: of two lines following eigenvalues 0 and 4 with
-        // one of 1 between, the one between sits a quarter of the way across, and is coloured
-        // from halfway along the transfer function by square roots.
+        // Colour uses the same square-root exponent: eigenvalue 1 between 0 and 4 maps to the
+        // transfer function's midpoint.
         {
             HyperStreamlineSet three;
             for (const float value : {0.0f, 1.0f, 4.0f}) {

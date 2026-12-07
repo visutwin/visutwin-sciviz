@@ -3,16 +3,9 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// vecmath::symmetricEigen (the hand-written 3x3 symmetric eigendecomposition the tensor glyphs
-// and lambda-2 use) against Eigen's SelfAdjointEigenSolver in double precision, as an oracle.
-// Eigen is a test-only dependency: this test is built when CMake finds it, and viz never links
-// it.
-//
-// Eigenvalues are compared relative to the matrix's size (its largest |eigenvalue|), the scale
-// a float computation can be held to. Eigenvectors are compared as subspaces: for an eigenvalue
-// apart from the others, the vector up to sign; for a cluster of (nearly) equal ones, only the
-// plane they span is defined, so it is the projection of our vectors onto Eigen's subspace that
-// must be whole. Every result must also be orthonormal and solve A v = lambda v.
+// vecmath::symmetricEigen against Eigen's SelfAdjointEigenSolver (double) as an oracle. Eigen is
+// test-only. Eigenvalues are compared relative to the largest |eigenvalue|; eigenvectors as
+// subspaces, since only the span is defined within a cluster of near-equal eigenvalues.
 
 #include <algorithm>
 #include <array>
@@ -62,10 +55,8 @@ namespace
 
     Errors compare(const Sym& s)
     {
-        // Ours, from the float entries (what the library is given).
         const float f[6] = {float(s.a00), float(s.a11), float(s.a22), float(s.a01), float(s.a02), float(s.a12)};
         const auto ours = vecmath::symmetricEigen(f[0], f[1], f[2], f[3], f[4], f[5]);
-        // The oracle, from the same float entries in double.
         const Eigen::Matrix3d A = matrix({f[0], f[1], f[2], f[3], f[4], f[5]});
         const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(A);
         // Eigen: ascending; ours: descending.
@@ -78,8 +69,7 @@ namespace
         for (int k = 0; k < 3; ++k) {
             e.value = std::max(e.value, std::abs(ours.values[k] - theirs[k]) / scale);
         }
-        // Subspaces: group eigenvalues closer than a tolerance; project each of our vectors onto
-        // the span of Eigen's vectors of its group, and see how much of it is left out.
+        // Project each of our vectors onto the span of Eigen's vectors in its eigenvalue group.
         const double cluster = 1e-3 * scale;
         for (int k = 0; k < 3; ++k) {
             const Eigen::Vector3d v(ours.vectors[k][0], ours.vectors[k][1], ours.vectors[k][2]);
@@ -118,8 +108,7 @@ namespace
 
     bool within(const Worst& w, const std::string& what)
     {
-        // Float in, float out: a few ulps of the scale for values and residuals; vectors of
-        // separated eigenvalues are as good as their gap allows, 1e-3 here.
+        // Float precision: a few ulps of scale for values and residuals; 1e-3 for separated eigenvectors.
         const bool ok = w.e.value < 2e-6 && w.e.residual < 2e-5 && w.e.orthonormality < 2e-5 && w.e.subspace < 2e-3;
         if (!ok) {
             std::cout << "    worst: value " << w.e.value << ", subspace " << w.e.subspace << ", residual " << w.e.residual

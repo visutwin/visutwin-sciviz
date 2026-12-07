@@ -3,11 +3,8 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Threshold, clip and boundary surface of unstructured grids (viz/algorithms/unstructuredFilters.h)
-// on a cube of hexahedra, and of the tetrahedra they split into. What a filter keeps is measured:
-// the cells' volume against the part of the cube it should be, and its boundary surface must be
-// closed with that part's area, which holds only when neighbouring cells were cut the same way
-// along the faces they share.
+// Threshold, clip and boundary surface on a cube of hexahedra and its tetrahedra. Kept volume and
+// boundary area are checked; the area matches only if neighbours are cut consistently on shared faces.
 
 #include <cmath>
 #include <iostream>

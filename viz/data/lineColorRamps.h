@@ -1,9 +1,8 @@
 //
 // Colour ramps shared by the two line representations.
 //
-// Tubes want a TransferFunction1D and wide lines want a function returning an
-// engine colour, so a ramp defined in one place has to be readable as both.
-// The stops are the single source of truth; the two accessors are views of it.
+// The stops are the single source of truth, read as a TransferFunction1D (tubes) or an engine
+// colour function (wide lines).
 //
 
 #pragma once

@@ -45,8 +45,6 @@ namespace vis
 
     Isosurface::~Isosurface() = default;
 
-    // ── What it extracts from ──────────────────────────────────────────
-
     void Isosurface::setVolume(std::shared_ptr<const Volume3D> volume)
     {
         _volume = std::move(volume);
@@ -125,8 +123,6 @@ namespace vis
         }
     }
 
-    // ── How it looks ───────────────────────────────────────────────────
-
     Color Isosurface::color() const { return _material->diffuse(); }
     void Isosurface::setColor(const Color& value) { _material->setDiffuse(value); }
 
@@ -137,8 +133,7 @@ namespace vis
         const float opacity = std::clamp(value, 0.0f, 1.0f);
         const bool blend = opacity < 1.0f;
         _material->setOpacity(opacity);
-        // Blending also stops depth writes, so overlapping translucent surfaces blend instead
-        // of hiding each other; only switch the mode when it changes (it selects a shader).
+        // Blending disables depth writes so translucent surfaces blend; switch only on change (it selects a shader).
         if (blend != (_material->alphaMode() == AlphaMode::BLEND)) {
             _material->setAlphaMode(blend ? AlphaMode::BLEND : AlphaMode::OPAQUE);
         }
@@ -153,12 +148,9 @@ namespace vis
     bool Isosurface::twoSided() const { return _material->twoSidedLighting(); }
     void Isosurface::setTwoSided(const bool value)
     {
-        // Both faces drawn and lit, or the front one alone.
         _material->setTwoSidedLighting(value);
         _material->setCullMode(value ? CullMode::CULLFACE_NONE : CullMode::CULLFACE_BACK);
     }
-
-    // ── Extraction ─────────────────────────────────────────────────────
 
     void Isosurface::initialize()
     {
@@ -199,8 +191,7 @@ namespace vis
         MarchingCubesParams params;
         params.isovalue = _isovalue;
         params.computeNormals = true;
-        // The extractors turn normals and triangle fronts together: toward lower values, toward
-        // higher ones when flipped.
+        // Normals and fronts face lower values, higher ones when flipped.
         params.flipNormals = _flipNormals;
         IsosurfaceMesh surface = _algorithm == Algorithm::MarchingCubes
             ? MarchingCubes::extract(*_volume, params)
@@ -222,8 +213,7 @@ namespace vis
             MeshSmoothParams smooth;
             smooth.iterations = _smoothing;
             smoothMesh(surface, smooth);
-            // Smoothing takes the normals from the triangles, which the extractor wound to face
-            // as asked: they agree.
+            // Smoothed normals come from triangles already wound as asked, so they agree.
         }
         if (_reduction > 0.0f) {
             MeshDecimateParams decimate;
@@ -246,8 +236,7 @@ namespace vis
             show(nullptr);
             return;
         }
-        // The bridge also makes a material; this component keeps its own, so a change of look
-        // never costs an extraction.
+        // Keep our own material so a change of look never re-extracts.
         show(createIsosurfaceMesh(device, surface).mesh);
     }
 
@@ -273,7 +262,7 @@ namespace vis
             }
             _ownsRenderComponent = true;
         }
-        // "asset": the render component builds no primitive of its own and draws what it is given.
+        // "asset": the render component draws the given mesh, building no primitive of its own.
         render->setType("asset");
         render->clearMeshInstances();
         render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));

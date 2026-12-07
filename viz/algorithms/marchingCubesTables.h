@@ -1,37 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// Lookup tables shared between the classic MarchingCubes extractor
-// (marchingCubes.h) and the Flying Edges extractor (flyingEdges3d.h).
-//
-// The cube-case indexing and edge/triangle numbering follow the
-// original Lorensen & Cline (SIGGRAPH 1987) convention:
-//
-//     4 ────── 5
-//    /|       /|
-//   7 ────── 6 |
-//   | 0 ─────| 1
-//   |/       |/
-//   3 ────── 2
-//
-//   Corner 0 = (x,   y,   z  )    Corner 4 = (x,   y,   z+1)
-//   Corner 1 = (x+1, y,   z  )    Corner 5 = (x+1, y,   z+1)
-//   Corner 2 = (x+1, y+1, z  )    Corner 6 = (x+1, y+1, z+1)
-//   Corner 3 = (x,   y+1, z  )    Corner 7 = (x,   y+1, z+1)
-//
-// Edge numbering:
-//   0:  v0→v1  (x-edge, bottom-front)
-//   1:  v1→v2  (y-edge, bottom-right)
-//   2:  v2→v3  (x-edge, bottom-back, reversed)
-//   3:  v3→v0  (y-edge, bottom-left, reversed)
-//   4:  v4→v5  (x-edge, top-front)
-//   5:  v5→v6  (y-edge, top-right)
-//   6:  v6→v7  (x-edge, top-back, reversed)
-//   7:  v7→v4  (y-edge, top-left, reversed)
-//   8:  v0→v4  (z-edge, front-left)
-//   9:  v1→v5  (z-edge, front-right)
-//   10: v2→v6  (z-edge, back-right)
-//   11: v3→v7  (z-edge, back-left)
+// Marching cubes tables shared by MarchingCubes and Flying Edges, in Lorensen & Cline's (1987)
+// numbering. Corners 0-3 are z, 4-7 are z+1, each ring (x,y), (x+1,y), (x+1,y+1), (x,y+1);
+// edges 0-3 and 4-7 run around those rings, 8-11 are the z edges (see kEdgeOwner).
 //
 
 #pragma once
@@ -41,9 +13,7 @@
 
 namespace vis::mcTables
 {
-    /// Edge table: for each of 256 cube configurations, a 12-bit mask
-    /// indicating which of the 12 voxel edges are intersected by the
-    /// isosurface.
+    /// Per case (256): 12-bit mask of the edges the isosurface crosses.
     inline constexpr uint16_t kEdgeTable[256] = {
         0x000, 0x109, 0x203, 0x30A, 0x406, 0x50F, 0x605, 0x70C,
         0x80C, 0x905, 0xA0F, 0xB06, 0xC0A, 0xD03, 0xE09, 0xF00,
@@ -79,9 +49,7 @@ namespace vis::mcTables
         0x70C, 0x605, 0x50F, 0x406, 0x30A, 0x203, 0x109, 0x000
     };
 
-    /// Triangle table: for each of 256 cube configurations, a list of
-    /// edge indices (0-11) forming triangles, terminated by -1.
-    /// Up to 5 triangles (15 edge indices) per configuration.
+    /// Per case: edge indices forming up to 5 triangles, terminated by -1.
     inline constexpr int8_t kTriTable[256][16] = {
         {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
         { 0,  8,  3, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
@@ -341,9 +309,7 @@ namespace vis::mcTables
         {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}
     };
 
-    /// Number of triangles per cube configuration.
-    /// Derived at compile time from kTriTable so the two tables can
-    /// never drift out of sync.
+    /// Triangles per case, derived from kTriTable at compile time.
     inline constexpr auto kNumTris = [] {
         std::array<int8_t, 256> counts{};
         for (int i = 0; i < 256; ++i) {
@@ -356,22 +322,14 @@ namespace vis::mcTables
         return counts;
     }();
 
-    /// Edge → (point-owner, axis) map.
-    ///
-    /// Each of the 12 voxel edges can be uniquely identified by:
-    ///   1. The voxel-local offset of the point that owns it (dx, dy, dz)
-    ///   2. An axis (0 = x, 1 = y, 2 = z)
-    ///
-    /// Ownership rule: the point at (x, y, z) owns its outgoing +x edge
-    /// (to x+1), +y edge (to y+1), and +z edge (to z+1). Under this rule
-    /// every interior edge has exactly one owner, which lets Flying
-    /// Edges emit each isosurface vertex exactly once with no hashing.
+    /// Edge to (owning point offset, axis). A point owns its +x, +y and +z edges, so every edge
+    /// has exactly one owner and Flying Edges emits each vertex once without hashing.
     struct EdgeOwner
     {
-        int8_t dx;    ///< Voxel-local x offset of the owning point (0 or 1).
-        int8_t dy;    ///< Voxel-local y offset of the owning point (0 or 1).
-        int8_t dz;    ///< Voxel-local z offset of the owning point (0 or 1).
-        int8_t axis;  ///< 0 = x-edge, 1 = y-edge, 2 = z-edge.
+        int8_t dx;    ///< Owning point's voxel-local offset (0 or 1).
+        int8_t dy;
+        int8_t dz;
+        int8_t axis;  ///< 0 = x, 1 = y, 2 = z.
     };
 
     inline constexpr EdgeOwner kEdgeOwner[12] = {

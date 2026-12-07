@@ -3,7 +3,7 @@
   "name": "visutwin-viz",
   "version-string": "0.1.0",
   "description": "VisuTwin SciViz: scientific and in-situ visualization for digital twins, built on visutwin-engine",
-  "homepage": "https://github.com/visutwin/visutwin-viz",
+  "homepage": "https://github.com/visutwin/visutwin-sciviz",
   "license": "Apache-2.0",
   "builtin-baseline": "b28822c442ec9a981a56bc2d3d9333758ea8c30a",
   "dependencies": [

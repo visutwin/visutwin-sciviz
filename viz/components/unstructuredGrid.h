@@ -3,19 +3,10 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
-// An unstructured scalar field (tetrahedra, pyramids, wedges and hexahedra with a value at every
-// vertex: what a finite-element or finite-volume solver writes), as a component of an entity.
-// What is drawn is the grid's outer surface coloured by the field, or an isosurface of it
-// (`show`), after the grid has been narrowed down, in this order:
-//
-//   threshold   only the cells whose values lie from thresholdMin to thresholdMax
-//   clip        only the part on the far side of a plane (clipPosition, as fractions of the box,
-//               and clipNormal), the cells it crosses cut along it
-//
-// so that a clipped grid shows the field on the cut, and a threshold the cells of a range, in
-// the middle of the mesh where its outer surface says nothing. Worked out on the CPU
-// (algorithms/unstructuredFilters.h, unstructuredContour3d.h), and only when the grid or what
-// shapes the picture change. Registered as "unstructuredGrid".
+// Unstructured scalar field (tets, pyramids, wedges, hexes) as an entity component: draws the outer
+// surface coloured by the field, or an isosurface, after an optional threshold and then a plane clip
+// (so interior values show on the cut). Computed on the CPU only when inputs change.
+// Registered as "unstructuredGrid".
 //
 #pragma once
 
@@ -45,25 +36,24 @@ namespace vis
 
         enum class Show
         {
-            Surface = 0,        ///< The outer faces of what the threshold and the clip leave, coloured by the field.
-            Isosurface = 1      ///< The surface where the field crosses `isovalue`, within what they leave.
+            Surface = 0,        ///< Outer faces of what threshold and clip leave, coloured by the field.
+            Isosurface = 1      ///< Surface at `isovalue`, within what they leave.
         };
 
         UnstructuredGrid();
         ~UnstructuredGrid() override;
 
-        /// The field; null draws nothing. Changing it in place must be followed by a change of
-        /// its `version`. `quantity` and `unit`, when given, title a colour legend.
+        /// Null draws nothing. After changing it in place, bump its `version`. `quantity` and
+        /// `unit` title a colour legend.
         void setField(std::shared_ptr<const UnstructuredScalarField3D> field, std::string quantity = {}, std::string unit = {});
         [[nodiscard]] const std::shared_ptr<const UnstructuredScalarField3D>& field() const { return _field; }
 
         [[nodiscard]] Show show() const { return _show; }
         void setShow(Show value) { _show = value; }
-        /// The value the isosurface is drawn at.
         [[nodiscard]] float isovalue() const { return _isovalue; }
         void setIsovalue(float value) { _isovalue = value; }
 
-        /// Keeps only the cells whose every vertex has a value from thresholdMin to thresholdMax.
+        /// Keeps only cells whose every vertex lies in [thresholdMin, thresholdMax].
         [[nodiscard]] bool threshold() const { return _threshold; }
         void setThreshold(bool value) { _threshold = value; }
         [[nodiscard]] float thresholdMin() const { return _thresholdMin; }
@@ -71,16 +61,16 @@ namespace vis
         [[nodiscard]] float thresholdMax() const { return _thresholdMax; }
         void setThresholdMax(float value) { _thresholdMax = value; }
 
-        /// Keeps only the part on the side of a plane its normal points to.
+        /// Keeps the side of the plane its normal points to; crossed cells are cut.
         [[nodiscard]] bool clip() const { return _clip; }
         void setClip(bool value) { _clip = value; }
-        /// A point the plane passes through, as fractions (0 to 1) of the grid's box.
+        /// As fractions (0 to 1) of the grid's box.
         [[nodiscard]] visutwin::canvas::Vector3 clipPosition() const { return {_clipPosition[0], _clipPosition[1], _clipPosition[2]}; }
         void setClipPosition(const visutwin::canvas::Vector3& value);
         [[nodiscard]] visutwin::canvas::Vector3 clipNormal() const { return {_clipNormal[0], _clipNormal[1], _clipNormal[2]}; }
         void setClipNormal(const visutwin::canvas::Vector3& value);
 
-        /// The colours: an index into presets::names().
+        /// Index into presets::names().
         [[nodiscard]] int transferFunction() const { return _transferFunction; }
         void setTransferFunction(int value);
         /// The value window follows the field's range; off, windowMin / windowMax hold.
@@ -95,14 +85,12 @@ namespace vis
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
 
-        /// What the colours mean now. Not valid with no field.
+        /// Not valid with no field.
         [[nodiscard]] ColorScale colorScale() const;
 
-        /// The field's smallest and largest value.
         [[nodiscard]] float valueMin() const { return _valueMin; }
         [[nodiscard]] float valueMax() const { return _valueMax; }
-        /// The grid's cells, and those the threshold and the clip left (cut cells counted as the
-        /// tetrahedra they became).
+        /// Cut cells count as the tetrahedra they became.
         [[nodiscard]] int cellCount() const { return _cellCount; }
         [[nodiscard]] int shownCellCount() const { return _shownCellCount; }
         [[nodiscard]] int triangleCount() const { return _triangleCount; }

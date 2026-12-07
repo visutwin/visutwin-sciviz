@@ -1,7 +1,4 @@
-//
-// 3D stream line / integral line data structures.
-// Direct 3D extension of lineSet2d.h.
-//
+// 3D integral lines (streamlines, pathlines) and per-vertex scalar channels.
 
 #pragma once
 
@@ -34,9 +31,8 @@ namespace vis
         /// Where the seed is among the vertices: 0 for a line traced one way, the join for one
         /// traced both ways.
         size_t seedVertex = 0;
-        /// Why the line ends at its first vertex (the backward trace) and at its last (the
-        /// forward one); NotTraced for a way that was not gone. A line traced backward alone
-        /// runs from its seed, so there it is the last vertex endBackward speaks of.
+        /// Why each direction's trace ended (NotTraced if not run). A backward-only line runs from
+        /// its seed, so endBackward then describes its last vertex.
         LineEnd endBackward = LineEnd::NotTraced;
         LineEnd endForward = LineEnd::NotTraced;
 
@@ -44,20 +40,16 @@ namespace vis
         [[nodiscard]] size_t size() const { return vertices.size(); }
     };
 
-    /// A named scalar along the lines of a set: one value for every vertex, the lines one after
-    /// another in the set's order (LineSet3D::firstVertexOf says where each begins). What the
-    /// tracer records per vertex (velocity, speed, time) stays in LineVertex3D; a channel is for
-    /// anything else: a second field sampled along the lines (temperature along streamlines),
-    /// or a scalar worked out from them (lineScalars.h: computeChannel, sampleChannel).
+    /// A named per-vertex scalar over all lines in order (see LineSet3D::firstVertexOf), for data
+    /// beyond LineVertex3D's tracer values (see lineScalars.h).
     struct LineChannel
     {
         std::string name;
         std::string unit;            ///< May be empty.
         std::vector<float> values;
-        float min = 0.0f;            ///< The finite values' range; both 0 when there is none.
+        float min = 0.0f;            ///< Range of finite values; both 0 when none.
         float max = 0.0f;
 
-        /// Sets min and max from the values.
         void updateRange()
         {
             bool any = false;
@@ -74,9 +66,8 @@ namespace vis
     struct LineSet3D
     {
         std::vector<Polyline3D> lines{};
-        /// Scalars along the lines, by name. They describe the lines as they were when the
-        /// channel was made: clear() and add() drop them, and so must whatever else changes
-        /// `lines` (channelsFit says whether they still match).
+        /// Valid only for the lines they were made for: clear() and add() drop them, as must any
+        /// other change to `lines` (see channelsFit).
         std::vector<LineChannel> channels{};
         uint64_t version = 0;
 
@@ -94,7 +85,6 @@ namespace vis
             ++version;
         }
 
-        /// The channel of that name, or null.
         [[nodiscard]] const LineChannel* channel(const std::string_view name) const
         {
             for (const auto& c : channels) {
@@ -103,8 +93,7 @@ namespace vis
             return nullptr;
         }
 
-        /// Adds a channel, or replaces the one of its name; its range is worked out here. False
-        /// (and nothing changed) when it does not hold one value per vertex.
+        /// Adds or replaces by name and computes its range; false if the size is not one per vertex.
         bool setChannel(LineChannel channel)
         {
             if (channel.values.size() != totalVertexCount()) return false;

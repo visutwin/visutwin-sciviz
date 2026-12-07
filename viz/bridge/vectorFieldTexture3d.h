@@ -21,20 +21,15 @@ namespace vis
 {
     struct VectorFieldTexture3D final : GpuRepresentationBase
     {
-        /// The 3D Metal texture (RGBA32F: xyz velocity + magnitude).
         std::shared_ptr<visutwin::canvas::Texture> texture;
 
-        /// Domain bounding box copied from the source VectorField3D, so that
-        /// shaders can map texture coordinates to world space.
+        /// Copied from the source field so shaders can map texture coordinates to world space.
         Domain3D domain{};
 
-        /// Precomputed scalar range of the velocity magnitude,
-        /// useful for transfer function normalization in shaders.
         float minMagnitude = 0.0f;
         float maxMagnitude = 0.0f;
 
-        /// Create a 3D RGBA32F texture from a VectorField3D and upload its data.
-        /// Repacks Vec3f[] to float4[] with magnitude in the alpha channel.
+        /// Repacks Vec3f[] into float4[] with magnitude in alpha.
         [[nodiscard]] static std::shared_ptr<VectorFieldTexture3D> createFrom(
             const VectorField3D& field,
             visutwin::canvas::GraphicsDevice* device)
@@ -47,7 +42,6 @@ namespace vis
             auto result = std::make_shared<VectorFieldTexture3D>();
             result->domain = field.domain;
 
-            // Repack Vec3f[] -> float4[] with magnitude in alpha
             const size_t voxelCount = field.values.size();
             std::vector<float> rgba(voxelCount * 4);
 

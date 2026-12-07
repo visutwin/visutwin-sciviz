@@ -1,27 +1,7 @@
 //
-// Bridge: vis::ParticleSystem3D → VisuTwin Engine Mesh for rendering.
-//
-// Two rendering modes:
-//
-//   1. Standard pipeline (CPU path)
-//      Packs RenderParticle data into the engine's 18-float interleaved
-//      vertex layout with vertex colors and renders as PRIMITIVE_POINTS
-//      through the forward renderer.  Suitable for up to ~500K particles.
-//
-//   2. GPU compute path
-//      The MetalParticleComputePass provides a raw MTL::Buffer of
-//      GPUParticle structs.  A future custom particle shader can read
-//      from this buffer directly.  This bridge provides the CPU-path
-//      fallback.
-//
-// Vertex layout (18 floats = 72 bytes, same as TubeMeshBridge):
-//   attribute(0) float3  position    offset  0   ← particle world position
-//   attribute(1) float3  normal      offset 12   ← (0, 1, 0) placeholder
-//   attribute(2) float2  uv0         offset 24   ← (age/lifetime, speed)
-//   attribute(3) float4  tangent     offset 32   ← velocity direction xyz + 1.0
-//   attribute(4) float2  uv1         offset 48   ← (0, 0) unused
-//   attribute(5) float4  color       offset 56   ← RGBA from transfer function
-//   stride = 72
+// Bridges ParticleSystem3D to an engine point mesh (PRIMITIVE_POINTS, CPU-packed).
+// Vertex layout is the engine's 18-float one: position, normal (0,1,0), uv0 (age/lifetime, speed),
+// tangent (velocity dir, 1), uv1 (unused), color (RGBA from the transfer function).
 //
 #pragma once
 
@@ -48,40 +28,26 @@
 
 namespace vis
 {
-    /// Material parameters for particle rendering.
     struct ParticleMaterialParams
     {
         visutwin::canvas::Color baseColor{1.0f, 1.0f, 1.0f, 1.0f};
         float metalness = 0.0f;
-        float gloss     = 0.1f;    // particles look better with low glossiness
+        float gloss     = 0.1f;
         bool  twoSidedLighting = true;
     };
 
-    /// Result of bridging particles to the engine.
     struct ParticleBridgeResult
     {
         std::shared_ptr<visutwin::canvas::Mesh> mesh;
         std::shared_ptr<visutwin::canvas::StandardMaterial> material;
         std::shared_ptr<visutwin::canvas::VertexBuffer> vertexBuffer;
-        // No index buffer — point primitives are non-indexed.
         /// Particles drawn (the first particleCount vertices of the buffer).
         uint32_t particleCount = 0;
         /// Vertices the buffer holds; updateParticleMesh refills it in place up to this many.
         uint32_t capacity = 0;
     };
 
-    /// Create an engine Mesh from alive particles for point-primitive rendering.
-    ///
-    /// The mesh uses PRIMITIVE_POINTS — each alive particle is one vertex.
-    /// Per-particle color (from transfer function) is encoded in attribute(5)
-    /// with PC_FEATURE_VERTEX_COLORS enabled via shader variant bit 21.
-    ///
-    /// @param device         Graphics device for buffer allocation.
-    /// @param renderData     Alive-particle array from ParticleSystem3D::generateRenderData().
-    /// @param particles      Full particle array (for velocity/age metadata).
-    /// @param maxParticles   Total particle capacity.
-    /// @param matParams      Material parameters.
-    /// @return               Bridge result with Mesh + Material ready for rendering.
+    /// A point mesh with one vertex per alive particle, coloured per vertex.
     inline ParticleBridgeResult createParticleMesh(
         visutwin::canvas::GraphicsDevice* device,
         const std::vector<RenderParticle>& renderData,
@@ -101,7 +67,6 @@ namespace vis
         constexpr int floatsPerVertex = 18;
         constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 72
 
-        // ── Pack interleaved vertex data ──────────────────────────────
         std::vector<float> interleaved;
         interleaved.reserve(static_cast<size_t>(particleCount) * floatsPerVertex);
 
@@ -112,7 +77,6 @@ namespace vis
         float bboxMaxY = -std::numeric_limits<float>::max();
         float bboxMaxZ = -std::numeric_limits<float>::max();
 
-        // Index into full particle array for metadata
         uint32_t aliveIdx = 0;
         const auto scanCount = static_cast<uint32_t>(std::min<size_t>(maxParticles, particles.size()));
         for (uint32_t pi = 0; pi < scanCount && aliveIdx < static_cast<uint32_t>(particleCount); ++pi) {
@@ -122,7 +86,6 @@ namespace vis
             const auto& p = particles[pi];
             ++aliveIdx;
 
-            // AABB tracking
             bboxMinX = std::min(bboxMinX, rp.px);
             bboxMinY = std::min(bboxMinY, rp.py);
             bboxMinZ = std::min(bboxMinZ, rp.pz);
@@ -169,10 +132,8 @@ namespace vis
 
         if (interleaved.empty()) return result;
 
-        // Fewer particles may be alive than renderData lists; the buffer holds what was packed.
         const auto packedCount = static_cast<int>(aliveIdx);
 
-        // ── Create vertex buffer ──────────────────────────────────────
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
 
@@ -185,7 +146,6 @@ namespace vis
 
         if (!result.vertexBuffer) return result;
 
-        // ── Create mesh with point primitives ─────────────────────────
         result.mesh = std::make_shared<Mesh>();
         result.mesh->setVertexBuffer(result.vertexBuffer);
 
@@ -197,7 +157,6 @@ namespace vis
         primitive.indexed = false;
         result.mesh->setPrimitive(primitive, 0);
 
-        // AABB for frustum culling
         BoundingBox bounds;
         bounds.setCenter(Vector3(
             (bboxMinX + bboxMaxX) * 0.5f,
@@ -209,7 +168,6 @@ namespace vis
             (bboxMaxZ - bboxMinZ) * 0.5f + 0.01f));
         result.mesh->setAabb(bounds);
 
-        // ── Create material ───────────────────────────────────────────
         result.material = std::make_shared<StandardMaterial>();
         result.material->setName("particleMaterial");
         result.material->setDiffuse(matParams.baseColor);
@@ -218,11 +176,10 @@ namespace vis
         result.material->setGloss(matParams.gloss);
         result.material->setTwoSidedLighting(matParams.twoSidedLighting);
 
-        // Enable vertex colors (PC_FEATURE_VERTEX_COLORS)
         constexpr uint64_t VERTEX_COLORS_BIT = 1ull << 21;
         result.material->setShaderVariantKey(
             result.material->shaderVariantKey() | VERTEX_COLORS_BIT);
-        // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
+        // Colours are authored sRGB, so the vertex stage decodes them.
         result.material->setVertexColorGamma(true);
 
         result.particleCount = static_cast<uint32_t>(packedCount);
@@ -231,10 +188,7 @@ namespace vis
         return result;
     }
 
-    /// Update an existing particle mesh in-place by re-uploading vertex data.
-    /// Avoids re-allocating GPU buffers when particle count hasn't changed.
-    ///
-    /// @return true if the update was successful, false if a full rebuild is needed.
+    /// Re-uploads vertex data in place; false when a full rebuild is needed.
     inline bool updateParticleMesh(
         ParticleBridgeResult& result,
         const std::vector<RenderParticle>& renderData,
@@ -253,7 +207,6 @@ namespace vis
 
         constexpr int floatsPerVertex = 18;
 
-        // Pack into interleaved format
         std::vector<float> interleaved;
         interleaved.reserve(static_cast<size_t>(newCount) * floatsPerVertex);
 
@@ -316,14 +269,12 @@ namespace vis
         const auto packedCount = static_cast<int>(aliveIdx);
         if (packedCount == 0) return false;
 
-        // The engine only takes a whole buffer's worth, so the unused tail is zero-filled and
-        // left out of the draw.
+        // The engine uploads whole buffers, so the unused tail is zero-filled and not drawn.
         interleaved.resize(static_cast<size_t>(result.capacity) * floatsPerVertex, 0.0f);
         std::vector<uint8_t> vertexBytes(interleaved.size() * sizeof(float));
         std::memcpy(vertexBytes.data(), interleaved.data(), vertexBytes.size());
         if (!result.vertexBuffer->setData(vertexBytes)) return false;
 
-        // Update primitive count
         if (result.mesh) {
             visutwin::canvas::Primitive primitive;
             primitive.type = visutwin::canvas::PRIMITIVE_POINTS;
@@ -333,7 +284,6 @@ namespace vis
             primitive.indexed = false;
             result.mesh->setPrimitive(primitive, 0);
 
-            // Update AABB
             visutwin::canvas::BoundingBox bounds;
             bounds.setCenter(visutwin::canvas::Vector3(
                 (bboxMinX + bboxMaxX) * 0.5f,
@@ -350,7 +300,6 @@ namespace vis
         return true;
     }
 
-    /// Create a MeshInstance from a particle bridge result for entity attachment.
     inline visutwin::canvas::MeshInstance* createParticleMeshInstance(
         const ParticleBridgeResult& result,
         visutwin::canvas::Entity* node = nullptr)
@@ -358,7 +307,7 @@ namespace vis
         if (!result.mesh || !result.material) return nullptr;
         auto* mi = new visutwin::canvas::MeshInstance(
             result.mesh.get(), result.material.get(), node);
-        mi->setCastShadows(false); // particles don't cast shadows
+        mi->setCastShadows(false);
         return mi;
     }
 

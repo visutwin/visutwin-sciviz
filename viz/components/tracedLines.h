@@ -3,28 +3,10 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// What streamlines and pathlines share: lines traced through a vector field from seeds, drawn
-// as tubes. A subclass says what the field is and how one seed is traced; this base seeds,
-// draws and colours.
-//
-// Seeds: `seedCount` points spread evenly (a Halton sequence) through the box between `seedMin`
-// and `seedMax`, as fractions of the field's box (flat on an axis, a plane), or the points
-// setSeeds gives in the field's own coordinates, which replace them until cleared. Tracing runs
-// on the CPU, in parallel over the seeds, and only when the field, the seeds or the tracing
-// change; the radius and colouring rebuild the tubes from the lines already traced, and gloss
-// changes the material alone.
-//
-// Colour: by speed (the field's, through a transfer function over a window that follows the
-// lines unless set), by time along the line (arc length for a streamline, physical time for a
-// pathline, over the lines' own span), by a scalar volume sampled along the lines (temperature
-// along streamlines: setColorVolume, over a value window that follows what the lines meet unless
-// set), or one colour.
-//
-// Selection: given a Selection (data/selection.h; the lines are numbered by their seeds), the
-// lines it filters out are not drawn, the highlighted ones are drawn thicker, and once any line is
-// selected the others are drawn in one muted colour. Several components sharing one Selection
-// show the same state. It changes how the traced lines are drawn, never what is traced.
-//
+// Base of streamlines and pathlines: lines traced from seeds through a vector field, drawn as
+// tubes. Subclasses supply the field and trace one seed; this base seeds (Halton in a box, or
+// explicit points), colours (speed, time, a scalar volume, or solid) and applies a Selection.
+// Tracing runs in parallel on the CPU and only when the field, seeds or tracing change.
 #pragma once
 
 #include <cstdint>
@@ -73,17 +55,14 @@ namespace vis
         TracedLines();
         ~TracedLines() override;
 
-        // ── Seeds ──────────────────────────────────────────────────────
-
-        /// Seeds in the field's own coordinates, used instead of the seed box; empty goes back
-        /// to the box.
+        /// Seeds in the field's coordinates, replacing the seed box; empty restores the box.
         void setSeeds(std::vector<Vec3f> seeds);
         [[nodiscard]] const std::vector<Vec3f>& seeds() const { return _seeds; }
 
         [[nodiscard]] int seedCount() const { return _seedCount; }
         void setSeedCount(int value);
 
-        /// The seed box, as fractions (0 to 1) of the field's box on each axis.
+        /// The seed box, as fractions (0 to 1) of the field's box.
         [[nodiscard]] visutwin::canvas::Vector3 seedMin() const;
         void setSeedMin(const visutwin::canvas::Vector3& value);
         [[nodiscard]] visutwin::canvas::Vector3 seedMax() const;
@@ -92,28 +71,26 @@ namespace vis
         [[nodiscard]] Direction direction() const { return _direction; }
         void setDirection(Direction value);
 
-        /// Steps each way from the seed, at most.
+        /// Maximum steps each way from the seed.
         [[nodiscard]] int maxSteps() const { return _maxSteps; }
         void setMaxSteps(int value);
 
-        // ── How it looks ───────────────────────────────────────────────
-
-        /// The tubes' radius, as a fraction of the field's longest side.
+        /// Fraction of the field's longest side.
         [[nodiscard]] float radius() const { return _radius; }
         void setRadius(float value);
 
         [[nodiscard]] ColorBy colorBy() const { return _colorBy; }
         void setColorBy(ColorBy value);
 
-        /// The transfer-function preset speeds (or times) map to, by index in presets::names().
+        /// Index into presets::names().
         [[nodiscard]] int transferFunction() const { return _transferFunction; }
         void setTransferFunction(int value);
 
-        /// The colour of every line when coloured by `Solid` (sRGB).
+        /// sRGB.
         [[nodiscard]] visutwin::canvas::Color color() const { return _color; }
         void setColor(const visutwin::canvas::Color& value);
 
-        /// The speed window follows the traced lines' speeds; off, speedMin and speedMax hold.
+        /// The speed window follows the traced lines; off, speedMin and speedMax hold.
         [[nodiscard]] bool autoRange() const { return _autoRange; }
         void setAutoRange(bool value);
         [[nodiscard]] float speedMin() const;
@@ -121,17 +98,13 @@ namespace vis
         [[nodiscard]] float speedMax() const;
         void setSpeedMax(float value);
 
-        /// The scalar volume the lines are coloured by when colorBy is Volume: sampled at every
-        /// vertex and kept as a channel of lines() under the volume's quantity ("value" when it
-        /// has none), mapped through the transfer function over the value window. It is sampled
-        /// where the lines are, so its box must be in the field's own coordinates. With none
-        /// set, colorBy Volume draws the solid colour.
+        /// Scalar volume for colorBy Volume, sampled per vertex and kept as a channel of lines(). Its box
+        /// must be in the field's coordinates. With none set, colorBy Volume draws the solid colour.
         void setColorVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& colorVolume() const { return _colorVolume; }
 
-        /// The value window (colorBy Volume) follows the values the lines meet; off, valueMin and
-        /// valueMax hold, so a colour keeps its value from one set of lines, or one time step,
-        /// to the next. Setting an end turns it off, the other end staying where it was shown.
+        /// The value window follows the values the lines meet; off (or after setting an end), valueMin and
+        /// valueMax hold so colours stay stable across time steps.
         [[nodiscard]] bool valueAutoRange() const { return _valueAutoRange; }
         void setValueAutoRange(bool value);
         [[nodiscard]] float valueMin() const;
@@ -139,38 +112,29 @@ namespace vis
         [[nodiscard]] float valueMax() const;
         void setValueMax(float value);
 
-        // ── Selection ──────────────────────────────────────────────────
-
-        /// The selection the lines are drawn by, shared with whoever else holds it; null for
-        /// none (every line drawn as it is).
+        /// Shared with whoever else holds it; null draws every line as is.
         void setSelection(std::shared_ptr<Selection> selection) { _selection = std::move(selection); }
         [[nodiscard]] const std::shared_ptr<Selection>& selection() const { return _selection; }
 
-        /// The colour of the lines that are not selected, while any is (sRGB).
+        /// Colour of unselected lines while any is selected (sRGB).
         [[nodiscard]] visutwin::canvas::Color mutedColor() const { return _mutedColor; }
         void setMutedColor(const visutwin::canvas::Color& value) { _mutedColor = value; }
 
-        /// How many times thicker a highlighted line is drawn.
         [[nodiscard]] float highlightScale() const { return _highlightScale; }
         void setHighlightScale(float value);
 
-        /// Lines drawn: those traced, less those the selection filters out.
+        /// Traced lines less those the selection filters out.
         [[nodiscard]] int drawnLineCount() const { return _drawnLineCount; }
 
-        /// The traced line nearest a point (in the field's coordinates) among those drawn, by
-        /// its seed's index, and how far from the point it passes; false when no line is drawn.
-        /// What turns a picked point into the line picked.
+        /// The drawn line nearest a point (field coordinates), by seed index; false when none is drawn.
+        /// Used to turn a pick into a line.
         [[nodiscard]] bool nearestLine(const Vec3f& point, uint32_t& seedIndex, float* distance = nullptr) const;
 
-        /// What the lines' colours mean now: the transfer function and the values at its ends,
-        /// for speed (in the field's unit), time, or the colour volume's quantity. Not valid
-        /// when the lines are one colour, or there are none.
+        /// The transfer function and window behind the current colours; invalid for solid colour or no lines.
         [[nodiscard]] ColorScale colorScale() const;
 
         [[nodiscard]] float gloss() const;
         void setGloss(float value);
-
-        // ── What it traced ─────────────────────────────────────────────
 
         [[nodiscard]] int lineCount() const { return static_cast<int>(_lines.size()); }
         [[nodiscard]] int vertexCount() const { return _vertexCount; }
@@ -179,17 +143,13 @@ namespace vis
         /// The span of time along the lines (their earliest and latest vertex times).
         [[nodiscard]] float lineTimeMin() const { return _lineTimeMin; }
         [[nodiscard]] float lineTimeMax() const { return _lineTimeMax; }
-        /// The range of the colour volume's values along the lines, as last drawn with colorBy
-        /// Volume; both 0 before that.
+        /// Colour volume range along the lines, as last drawn with colorBy Volume; 0 before that.
         [[nodiscard]] float lineValueMin() const { return _lineValueMin; }
         [[nodiscard]] float lineValueMax() const { return _lineValueMax; }
         [[nodiscard]] const LineSet3D& lines() const { return _lines; }
-        /// How many line ends ended for this reason: a line traced both ways has two ends, one
-        /// traced one way has one (LineEnd::NotTraced counts the ways not gone). Among the lines
-        /// traced, whatever a selection hides.
+        /// Line ends that ended for this reason (two per line traced both ways), ignoring the selection.
         [[nodiscard]] int endCount(LineEnd reason) const;
-        /// The lines with an end that ended for this reason, by their seeds' indices, in order:
-        /// what to hand a selection to filter out, or pick out, the lines that left the box.
+        /// Seed indices of lines with an end for this reason, e.g. to hand to a selection.
         [[nodiscard]] std::vector<uint32_t> linesEnding(LineEnd reason) const;
         [[nodiscard]] uint64_t traceCount() const { return _traceCount; }
         [[nodiscard]] uint64_t buildCount() const { return _buildCount; }
@@ -202,25 +162,18 @@ namespace vis
         void initialize() override;
         void update(float dt) override;
 
-        /// The box of the field the lines are traced through, in the field's coordinates; null
-        /// when there is no field.
         [[nodiscard]] const Domain3D* fieldBox() const { return fieldDomain(); }
-        /// The field the lines are traced through (a time series' first), for what it says of
-        /// itself: its axes' names and units. Null when there is none.
+        /// The traced field (a series' first), for its axis names and units; null when none.
         [[nodiscard]] virtual const VectorField3D* fieldTraced() const { return nullptr; }
 
     protected:
-        /// The box of the field the lines are traced through, or null when there is none.
         [[nodiscard]] virtual const Domain3D* fieldDomain() const = 0;
-        /// Whether what the subclass traces from (its field, its stepping) changed since the last
-        /// call; it remembers what it was asked about.
+        /// Whether the subclass's field or stepping changed since the last call.
         [[nodiscard]] virtual bool fieldChanged() = 0;
-        /// One line from a seed in the field's coordinates; each vertex's speed is the field's.
-        /// Called in parallel, from several threads at once.
+        /// One line from a seed in field coordinates, vertex speed included. Called concurrently.
         [[nodiscard]] virtual Polyline3D traceSeed(const Vec3f& seed, size_t index) const = 0;
-        /// The unit of the field's vectors (and so of a speed), when it says; empty otherwise.
         [[nodiscard]] virtual std::string fieldUnit() const { return {}; }
-        /// Forgets what fieldChanged() remembered, so the next call reports a change.
+        /// Makes the next fieldChanged() report a change.
         virtual void forgetField() = 0;
 
         [[nodiscard]] float longestSide() const;
@@ -279,8 +232,7 @@ namespace vis
             float speedMax = 0.0f;
             const Volume3D* colorVolume = nullptr;
             uint64_t colorVolumeVersion = 0;
-            // The window as set, not as it works out: what the lines meet is known only once
-            // they are built, and must not ask for a second build.
+            // The window as set: the lines' range is known only after building, which must not trigger a rebuild.
             bool valueAutoRange = true;
             float valueMin = 0.0f;
             float valueMax = 0.0f;

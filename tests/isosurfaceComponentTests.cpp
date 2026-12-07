@@ -3,15 +3,9 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// The isosurface component on a real engine with the engine's null graphics device (no window,
-// no GPU), reached only by name through the engine's property table, as the C API and the
-// Julia package reach it.
-//
-// The volume is the distance from the origin over [-1, 1]^3, so the surface at isovalue r is
-// the sphere of radius r and its bounding box has half-extents r: what was extracted can be
-// checked without reading the mesh back. The component must re-extract when something that
-// shapes the surface changes (the isovalue, the algorithm, a touched volume) and only then:
-// a change of colour or a frame with nothing changed costs no extraction.
+// Isosurface component on the null graphics device, driven by name through the property table.
+// The volume is |p|, so the surface at r is a sphere of radius r; re-extraction must happen only
+// when the isovalue, algorithm or volume changes.
 
 #include <cmath>
 #include <cstring>
@@ -85,7 +79,6 @@ namespace
         return v;
     }
 
-    /// The mesh the entity's render component draws, or null.
     const Mesh* drawnMesh(Entity& e)
     {
         auto* render = e.findComponent<RenderComponent>();
@@ -95,8 +88,7 @@ namespace
         return render->meshInstances()[0]->mesh();
     }
 
-    /// The drawn surface is the sphere of radius r: its box is centred and r in each half-extent
-    /// (the extracted vertices lie within a few hundredths of the sphere at this resolution).
+    /// The drawn surface's box is centred with half-extents r (to a few hundredths).
     bool isSphere(Entity& e, const float r)
     {
         const Mesh* mesh = drawnMesh(e);
@@ -110,8 +102,7 @@ namespace
                near(h.getX(), r, 0.02f) && near(h.getY(), r, 0.02f) && near(h.getZ(), r, 0.02f);
     }
 
-    /// The share of the drawn surface's vertices whose normal points away from the origin (the
-    /// mesh's CPU copy: 14 floats a vertex, the position first, then the normal).
+    /// Share of vertices whose normal points away from the origin (14 floats/vertex: position, normal, ...).
     float outwardShare(Entity& e)
     {
         const Mesh* mesh = drawnMesh(e);
@@ -130,9 +121,7 @@ namespace
         return count ? static_cast<float>(outward) / static_cast<float>(count) : -1.0f;
     }
 
-    /// Whether every drawn triangle faces the way its normals point: its counter-clockwise front
-    /// on the side of its first vertex's normal (the index buffer's CPU copy, 32-bit indices).
-    /// Triangles of no area are left out.
+    /// Whether every non-degenerate triangle's CCW front agrees with its first vertex's normal.
     bool facesAgree(Entity& e)
     {
         const Mesh* mesh = drawnMesh(e);
@@ -156,8 +145,7 @@ namespace
             const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
             const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
             const float f[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
-            // Marching cubes leaves zero-area slivers where the surface passes through a sample;
-            // they have no front to agree with.
+            // Marching cubes leaves zero-area slivers where the surface passes through a sample.
             if (f[0] * f[0] + f[1] * f[1] + f[2] * f[2] < 1e-14f) {
                 continue;
             }

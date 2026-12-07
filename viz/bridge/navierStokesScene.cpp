@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
-//
-//
 #include "navierStokesScene.h"
 
 
@@ -47,10 +45,7 @@ namespace vis
                 const float x = p[0], z = p[2];
                 p = {x * ca - z * sa, p[1] * curl, x * sa + z * ca};
 
-                // The velocity turns with the point and grows with it. Only its
-                // direction is read downstream — the speed colouring is anchored
-                // to the field, not to the trace — so the tau scaling in front is
-                // left off and the rotation is all that matters.
+                // Only the direction is used downstream (colour is anchored to the field), so tau scaling is omitted.
                 auto& v = line.vertices[i].velocity;
                 const float vx = v[0], vz = v[2];
                 v = {vx * ca - vz * sa, v[1] * curl, vx * sa + vz * ca};
@@ -113,8 +108,7 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
         const float lr = fieldGenerators3d::navierStokesCoreScales(coreParams).radialExtent;
         const float r = std::max(radiusInCoreRadii, 1.0e-4f) * lr;
 
-        // On the +X axis the azimuthal direction is -Z, so the swirl is the third
-        // component and the rate is that over the radius.
+        // On +X the azimuthal direction is -Z.
         const Vec3f v = fieldGenerators3d::navierStokesCoreField({r, 0.0f, 0.0f}, 0.0f, &coreParams);
         return std::abs(v[2]) / r;
     }
@@ -130,9 +124,7 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
         tube.scalarFn = navierStokesRotationRate();
         tube.scalarRange.logScalar = true;
 
-        // Every ring carries the angle its trajectory had turned through, which
-        // is what the vertex stage scales to put the figure at another tau.
-        // Without it the tubes draw one instant and nothing else.
+        // Per-ring winding angle, scaled by the vertex stage to show other tau values.
         tube.auxScalarFn = navierStokesWinding();
         return tube;
     }
@@ -190,7 +182,6 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
 
         const AnalyticVectorField3D field = makeNavierStokesCore(domain, coreParams);
 
-        // ── Ring seeds ──
         SeedSet3D seeds;
         seeds.space = SeedSpace3D::World;
 
@@ -210,9 +201,7 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
                 (params.seedHeightMin + (params.seedHeightMax - params.seedHeightMin) * ht) * lz;
 
             for (int ring = 0; ring < rings; ++ring) {
-                // Spread the rings geometrically: the rotation rate falls off like
-                // a power of the radius, so equal steps in radius would crowd every
-                // seed into the slow outside.
+                // Geometric spacing: rotation rate falls off as a power of radius.
                 const float rt = rings == 1
                     ? 0.0f
                     : static_cast<float>(ring) / static_cast<float>(rings - 1);
@@ -224,12 +213,7 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
                     1.0f + (std::clamp(params.seedHeightOuterScale, 0.0f, 1.0f) - 1.0f) * rt;
                 float z = heightOffset * heightScale;
 
-                // The dividing plane is invariant: the axial velocity vanishes on
-                // it, so a seed placed there circles in it forever and draws a
-                // flat disc instead of a trajectory. An odd layer count over a
-                // symmetric range puts one sheet exactly there, and the squeeze
-                // above pulls the outer rings towards it, so nudge anything that
-                // lands on it rather than relying on the caller to avoid it.
+                // The dividing plane is invariant (zero axial velocity): a seed on it draws a flat disc, so nudge it off.
                 const float minOffset = 0.03f * lz;
                 if (std::abs(z) < minOffset) {
                     z = minOffset;
@@ -253,8 +237,7 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
         for (const auto& line : lines.lines) {
             totalVerts += line.size();
         }
-        // Debug rather than info: the collapse animation retraces every frame, and
-        // a line per frame buries everything else.
+        // Debug level: the collapse animation retraces every frame.
         spdlog::debug("[NavierStokes] tau={:.3f} h={:.3f}  core radius {:.4f}, height {:.4f}, ratio {:.3f}",
             coreParams->tau, coreParams->h, lr, lz, scales.slenderness);
         spdlog::debug("[NavierStokes] Seeds: {}, trajectories: {}, vertices: {}, maxSpeed: {:.3f}",
@@ -299,8 +282,7 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
         frame.coreParams = params.coreParams;
         frame.params = params;
 
-        // The field reads its parameters through a pointer, so it has to be the
-        // frame's own copy: the caller's may be gone by the time this returns.
+        // The field holds a pointer to its parameters, so it must point at the frame's own copy.
         frame.lines = traceNavierStokesCore(params, &frame.coreParams);
         if (!frame.valid()) {
             return frame;
@@ -315,8 +297,8 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
                                                          const float totalCurl)
     {
         NavierStokesCoreFrame frame;
-        frame.coreParams = params.coreParams;   ///< still the original trace: the
-        frame.params = params;                  ///  sweep anchors colour to it
+        frame.coreParams = params.coreParams;   // the original trace; the sweep anchors colour to it
+        frame.params = params;
         frame.bakedCurl = totalCurl;
         frame.lines = navierStokesLinesAt(lines, residualCurl);
         if (!frame.valid()) {
@@ -345,16 +327,14 @@ void forwardLocalVertex(inout float3 position, inout float3 normal, inout float4
             return nullptr;
         }
 
-        // The tubes get their own local-space vertex hook, so tau becomes a uniform
-        // rather than a reason to trace the field again.
+        // Local-space vertex hook makes tau a uniform instead of a retrace.
         if (auto* material = owned->_scene->tubeMaterial()) {
             material->setShaderChunk("forward-vertex-local", navierStokesCollapseVertexChunk());
         }
         owned->_bakedCurl = std::max(frame.bakedCurl, 1.0e-6f);
         owned->_baseExtent = NavierStokesScene::measureExtent(owned->_scene->lines());
 
-        // Starts at the tau the geometry stands for, which after a re-bake is not
-        // the tau the caller is looking at. Whoever adopts a frame sets tau again.
+        // After a re-bake this is the baked tau, not the caller's; whoever adopts the frame sets tau.
         owned->setTau(frame.coreParams.tau);
         return owned;
     }

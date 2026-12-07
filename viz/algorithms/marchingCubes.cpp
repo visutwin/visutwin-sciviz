@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
-//
 #include "marchingCubes.h"
 
 namespace vis
@@ -21,13 +20,11 @@ namespace vis
         const int nz = volume.dims[2];
         const float iso = params.isovalue;
 
-        // Precompute grid-to-world scale
         const float sx = volume.domain.extentX() / static_cast<float>(nx - 1);
         const float sy = volume.domain.extentY() / static_cast<float>(ny - 1);
         const float sz = volume.domain.extentZ() / static_cast<float>(nz - 1);
 
-        // Slabs of cell layers in parallel, each into its own mesh; joined in z order below,
-        // so the result is the serial one.
+        // Parallel slabs joined in z order, so the output matches the serial result.
         const auto layers = static_cast<size_t>(nz - 1);
         const unsigned chunks = parallelThreads(layers, 2);
         std::vector<IsosurfaceMesh> parts(chunks);
@@ -36,25 +33,7 @@ namespace vis
         for (int z = static_cast<int>(zBegin); z < static_cast<int>(zEnd); ++z) {
             for (int y = 0; y < ny - 1; ++y) {
                 for (int x = 0; x < nx - 1; ++x) {
-                    // Read 8 corner values
-                    //
-                    //   Cube corner numbering (Lorensen & Cline convention):
-                    //
-                    //       4 ────── 5
-                    //      /|       /|
-                    //     7 ────── 6 |
-                    //     | 0 ─────| 1
-                    //     |/       |/
-                    //     3 ────── 2
-                    //
-                    //   Corner 0 = (x,   y,   z  )
-                    //   Corner 1 = (x+1, y,   z  )
-                    //   Corner 2 = (x+1, y+1, z  )
-                    //   Corner 3 = (x,   y+1, z  )
-                    //   Corner 4 = (x,   y,   z+1)
-                    //   Corner 5 = (x+1, y,   z+1)
-                    //   Corner 6 = (x+1, y+1, z+1)
-                    //   Corner 7 = (x,   y+1, z+1)
+                    // Lorensen & Cline corner order: 0-3 counter-clockwise at z from (x, y), 4-7 the same at z+1.
 
                     const float v0 = volume.at(x,     y,     z    );
                     const float v1 = volume.at(x + 1, y,     z    );
@@ -65,7 +44,6 @@ namespace vis
                     const float v6 = volume.at(x + 1, y + 1, z + 1);
                     const float v7 = volume.at(x,     y + 1, z + 1);
 
-                    // Build cube index
                     // A cell touching a missing sample has no surface in it.
                     if (volume.hasMissing() &&
                         (volume.missing[volume.index(x, y, z)] || volume.missing[volume.index(x + 1, y, z)] ||
@@ -85,12 +63,10 @@ namespace vis
                     if (v6 >= iso) cubeIndex |= 64;
                     if (v7 >= iso) cubeIndex |= 128;
 
-                    // Skip if entirely inside or outside
                     if (mcTables::kEdgeTable[cubeIndex] == 0) {
                         continue;
                     }
 
-                    // Corner world positions
                     const Vec3f p0 = gridToWorld(x,     y,     z,     volume.domain, sx, sy, sz);
                     const Vec3f p1 = gridToWorld(x + 1, y,     z,     volume.domain, sx, sy, sz);
                     const Vec3f p2 = gridToWorld(x + 1, y + 1, z,     volume.domain, sx, sy, sz);
@@ -100,7 +76,6 @@ namespace vis
                     const Vec3f p6 = gridToWorld(x + 1, y + 1, z + 1, volume.domain, sx, sy, sz);
                     const Vec3f p7 = gridToWorld(x,     y + 1, z + 1, volume.domain, sx, sy, sz);
 
-                    // Compute interpolated edge vertices (up to 12 edges)
                     Vec3f edgeVerts[12];
                     const uint16_t edges = mcTables::kEdgeTable[cubeIndex];
 
@@ -117,7 +92,6 @@ namespace vis
                     if (edges & 1024) edgeVerts[10] = interpolateEdge(p2, p6, v2, v6, iso);
                     if (edges & 2048) edgeVerts[11] = interpolateEdge(p3, p7, v3, v7, iso);
 
-                    // Emit triangles from the triangle table
                     for (int i = 0; mcTables::kTriTable[cubeIndex][i] != -1; i += 3) {
                         const int e0 = mcTables::kTriTable[cubeIndex][i];
                         const int e1 = mcTables::kTriTable[cubeIndex][i + 1];
@@ -142,8 +116,7 @@ namespace vis
                         result.vertices.push_back(vert1);
                         result.vertices.push_back(vert2);
 
-                        // The table winds toward higher values: reversed to face lower ones,
-                        // as the normals do, unless flipped (MarchingCubesParams::flipNormals).
+                        // The table winds toward higher values; reverse to face lower ones like the normals.
                         result.indices.push_back(baseIdx);
                         result.indices.push_back(params.flipNormals ? baseIdx + 1 : baseIdx + 2);
                         result.indices.push_back(params.flipNormals ? baseIdx + 2 : baseIdx + 1);
@@ -201,7 +174,6 @@ namespace vis
         const Vec3f& worldPos,
         const bool flipNormals)
     {
-        // Sample gradient via central differences using trilinear interpolation
         const float h = std::max({
             volume.domain.extentX() / static_cast<float>(volume.dims[0]),
             volume.domain.extentY() / static_cast<float>(volume.dims[1]),
@@ -219,8 +191,7 @@ namespace vis
         float ny = dy;
         float nz = dz;
 
-        // Gradient points from low to high — normals should point outward (from high to low)
-        // so we negate. flipNormals reverses this convention.
+        // Normals point from high to low values (negated gradient) unless flipNormals.
         if (!flipNormals) {
             nx = -nx;
             ny = -ny;
@@ -232,6 +203,6 @@ namespace vis
             const float inv = 1.0f / len;
             return {nx * inv, ny * inv, nz * inv};
         }
-        return {0.0f, 1.0f, 0.0f}; // fallback normal
+        return {0.0f, 1.0f, 0.0f};
     }
 }  // namespace vis

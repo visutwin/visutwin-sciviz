@@ -1,7 +1,5 @@
 //
-// 3D seed point generator dataflow node.
-// Direct 3D port of seedPointGenerator2dNode.h.
-// Supports Grid, Random, and Halton seeding modes within a Domain3D.
+// 3D seed point generator node (Grid, Random, Halton within a Domain3D).
 //
 
 #pragma once
@@ -51,7 +49,7 @@ namespace vis
             jitterAmount_ = std::clamp(amount, 0.0f, 1.0f);
         }
 
-        /// Set an explicit domain. When provided, this overrides the field's domain.
+        /// Overrides the field's domain when set.
         void setDomain(const Domain3D& domain)
         {
             explicitDomain_ = domain;

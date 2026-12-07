@@ -36,7 +36,6 @@ void ParticleSystem3D::seedInitial(uint32_t count)
         p.seedPosition[1] = seed[1];
         p.seedPosition[2] = seed[2];
         p.velocity[0] = p.velocity[1] = p.velocity[2] = 0.0f;
-        // Stagger ages for visual variety
         p.age = randomFloat(0.0f, params_.maxLifetime);
         p.lifetime = randomFloat(params_.minLifetime, params_.maxLifetime);
         p.flags = 1u; // alive
@@ -85,7 +84,6 @@ void ParticleSystem3D::advect(const std::function<Vec3f(const Vec3f&)>& velocity
         auto& p = particles_[i];
         if ((p.flags & 1u) == 0) continue; // skip dead
 
-        // Age
         p.age += dt;
         if (p.age >= p.lifetime) {
             handleExpired(p, domain);
@@ -95,11 +93,9 @@ void ParticleSystem3D::advect(const std::function<Vec3f(const Vec3f&)>& velocity
             }
         }
 
-        // Advect
         Vec3f pos{p.position[0], p.position[1], p.position[2]};
         Vec3f newPos = integrateStep(velocitySampler, pos, dt);
 
-        // Boundary check
         if (!domain.contains(newPos)) {
             handleBoundary(p, newPos, domain);
             if ((p.flags & 1u) == 0) continue;
@@ -109,7 +105,6 @@ void ParticleSystem3D::advect(const std::function<Vec3f(const Vec3f&)>& velocity
             p.position[2] = newPos[2];
         }
 
-        // Update velocity (for coloring)
         Vec3f vel = velocitySampler(Vec3f{p.position[0], p.position[1], p.position[2]});
         p.velocity[0] = vel[0];
         p.velocity[1] = vel[1];
@@ -149,7 +144,6 @@ const std::vector<RenderParticle>& ParticleSystem3D::generateRenderData()
         rp.py = p.position[1];
         rp.pz = p.position[2];
 
-        // Map to [0, 1] for transfer function
         float t;
         if (params_.velocityColoring) {
             const float speed = std::sqrt(
@@ -161,7 +155,6 @@ const std::vector<RenderParticle>& ParticleSystem3D::generateRenderData()
                              (params_.speedMax - params_.speedMin), 0.0f, 1.0f)
                 : 0.0f;
         } else {
-            // Color by age
             t = (p.lifetime > 0.0f) ? std::clamp(p.age / p.lifetime, 0.0f, 1.0f) : 0.0f;
         }
 
@@ -171,7 +164,6 @@ const std::vector<RenderParticle>& ParticleSystem3D::generateRenderData()
         rp.cb = color[2];
         rp.ca = color[3];
 
-        // Age-based fade-out
         const float ageRatio = (p.lifetime > 0.0f) ? p.age / p.lifetime : 1.0f;
         if (ageRatio > params_.fadeStart && params_.fadeStart < 1.0f) {
             const float fadeFactor = 1.0f - (ageRatio - params_.fadeStart) /
@@ -348,7 +340,6 @@ void ParticleSystem3D::handleExpired(GPUParticle& p, const Domain3D& domain)
         p.flags = 0; // dead
         return;
     }
-    // Respawn
     Vec3f seed{p.seedPosition[0], p.seedPosition[1], p.seedPosition[2]};
     if (!domain.contains(seed)) {
         seed = generateSeedPosition();

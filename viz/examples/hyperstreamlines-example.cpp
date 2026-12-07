@@ -3,26 +3,12 @@
 //
 // Created by Arnis Lektauers on 15.11.2026
 //
-// Hyperstreamlines Of A Stress Field
+// Hyperstreamlines of a stress field: tubes following one principal direction, with an
+// elliptical cross-section sized by the other two principal stresses. Fields: a point load on an
+// elastic half-space (Boussinesq) and a bar in tension and torsion.
 //
-// A tensor field shown by lines: each follows one of the stress tensor's eigenvector fields (a
-// principal stress direction), as a tube whose cross-section is an ellipse along the other two,
-// as wide each way as that principal stress is large, and coloured by the principal stress it
-// follows. One tube shows the whole tensor along it.
-//
-//   TensorField3D -> hyperstreamlines -> colorLegend
-//                                     -> volumeAxes
-//
-// Two fields: the stress under a point load pressing on the surface of an elastic half-space
-// (Boussinesq's solution, the classic hyperstreamline picture: the most compressive direction
-// fans out from the load), and a bar in tension and torsion (the principal direction winds round
-// the axis as the twist grows outward).
-//
-// The point load's stress grows without bound toward the load, as one over the distance squared,
-// and drawn as it is the one spot under the load sets the scale: every tube elsewhere is a
-// thread, in the colour of nothing. So the field shown is the stress times the squared distance
-// from the load, which leaves its directions and the proportions of its principal stresses at
-// every point as they are, and takes out only the falloff.
+// The point load's stress is multiplied by the squared distance from the load: this removes the
+// 1/R^2 singularity that would otherwise dominate the scale, leaving directions and ratios intact.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom
@@ -53,9 +39,8 @@ namespace
     constexpr const char* kFieldNames[2] = {"point load on a half-space", "bar in tension and torsion"};
     constexpr const char* kAlongNames[3] = {"major", "medium", "minor"};
 
-    /// The stress at (x, y, z) under a unit load pressing at the origin on the surface z = 0 of
-    /// an elastic half-space z > 0 with Poisson's ratio nu (Boussinesq), compression positive,
-    /// times the squared distance from the load.
+    /// Boussinesq stress under a unit point load at the origin on z = 0 (z > 0 inside, compression
+    /// positive), times the squared distance from the load.
     vis::Vec6f pointLoadStress(const float x, const float y, const float z, const float nu)
     {
         const float r2 = std::max(x * x + y * y, 1.0e-12f);
@@ -68,14 +53,12 @@ namespace
         const float sxy = k * (3.0f * x * y * z / R5 - a * (2.0f * R + z) * x * y / ((R + z) * (R + z) * R3));
         const float sxz = k * 3.0f * x * z * z / R5;
         const float syz = k * 3.0f * y * z * z / R5;
-        // Times the squared distance from the load: the 1 / R^2 falloff taken out.
         const float R2 = R * R;
         return {sxx * R2, syy * R2, szz * R2, sxy * R2, sxz * R2, syz * R2};
     }
 
-    /// 0: the point load, over x and y from -1 to 1 and depths 0.05 to 1.55 (an even number of
-    /// samples across, so none lies on the load's axis, where the formula is 0 / 0).
-    /// 1: a round bar along z, pulled and twisted: tension along it, shear growing with radius.
+    /// 0: the point load; an even sample count keeps samples off the axis, where the formula is 0/0.
+    /// 1: a round bar along z in tension and torsion.
     std::shared_ptr<vis::TensorField3D> makeField(const int which)
     {
         const int n = 48;
@@ -126,8 +109,7 @@ int main()
         spdlog::error("No hyperstreamlines script");
         return 1;
     }
-    // The fields' z (the depth under the load, the bar's axis) is the engine's -y: the load
-    // presses down from the top.
+    // The fields' z is the engine's -y, so the load presses down from the top.
     stressEntity->setLocalEulerAngles(90.0f, 0.0f, 0.0f);
 
     int which = 0;
@@ -135,9 +117,7 @@ int main()
     int seeds = 24;
     float radius = 0.03f;
 
-    // Where the seeds go: for the point load, close under it for the major lines, which fan out
-    // from there; the other two families circle the load and arch round it, and are seeded
-    // through more of the box.
+    // Point load: major lines are seeded just under the load (they fan out); the others more widely.
     const auto placeSeeds = [&] {
         if (which == 0 && along == 0) {
             lines->setSeedMin(Vector3(0.38f, 0.38f, 0.03f));
@@ -146,7 +126,6 @@ int main()
             lines->setSeedMin(Vector3(0.2f, 0.2f, 0.05f));
             lines->setSeedMax(Vector3(0.8f, 0.8f, 0.6f));
         } else {
-            // Across the bar's middle.
             lines->setSeedMin(Vector3(0.1f, 0.1f, 0.5f));
             lines->setSeedMax(Vector3(0.9f, 0.9f, 0.5f));
         }
@@ -160,8 +139,6 @@ int main()
     lines->setSteps(400);
     lines->setStepSize(0.004f);
     setField();
-
-    // ── The legend and the axes ─────────────────────────────────────────
 
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     if (legend) {
@@ -178,8 +155,6 @@ int main()
         axes->setFontSize(14);
         axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
     }
-
-    // ── Camera ──────────────────────────────────────────────────────────
 
     const BoundingBox box(Vector3(0.0f, -0.8f, 0.0f), Vector3(1.0f, 0.8f, 1.0f));
     auto& camera = app->addOrbitCamera(box, Vector3(2.4f, 1.0f, 3.0f), 2.4f, 2.2f);
@@ -235,7 +210,6 @@ int main()
             }
         },
         [&](float) {
-            // What was traced, once each time it changes.
             if (const int traced = static_cast<int>(lines->traceCount()); traced != reported) {
                 reported = traced;
                 spdlog::info("{}: {} lines along the {} eigenvector, {} triangles, eigenvalue {:.3f} to {:.3f}", kFieldNames[which],

@@ -1,20 +1,5 @@
-//
-// Field probe dataflow node.
-//
-// Wraps FieldProbe3D for use in the dataflow graph.
-//
-// Inputs:
-//   - volume:      Volume3D (scalar field) — optional
-//   - vectorField: VectorField3D — optional
-//
-// Output:
-//   - probeResult: ProbeResult3D (sampled values + statistics)
-//
-// Probe mode:
-//   - Point:  sample at a single world position
-//   - Line:   sample along a 3D segment at N points
-//   - Points: sample at a list of discrete positions
-//
+// Dataflow node wrapping FieldProbe3D: samples an optional Volume3D and/or VectorField3D at a point,
+// along a line, or at a list of points, producing a ProbeResult3D.
 
 #pragma once
 
@@ -30,9 +15,9 @@ namespace vis
 {
     enum class ProbeMode
     {
-        Point,      ///< Single point probe.
-        Line,       ///< Line segment probe.
-        Points      ///< Multiple discrete points.
+        Point,
+        Line,
+        Points
     };
 
     class ProbeNode final : public DataflowNode
@@ -45,8 +30,6 @@ namespace vis
             , vectorFieldInput_(std::move(vectorFieldInput))
         {
         }
-
-        // ── Configuration ────────────────────────────────────────────
 
         void setVolumeInput(std::shared_ptr<DataflowNode> input)
         {
@@ -61,22 +44,16 @@ namespace vis
         void setMode(ProbeMode mode) { mode_ = mode; }
         [[nodiscard]] ProbeMode mode() const { return mode_; }
 
-        /// Set probe point (for Point mode).
         void setProbePosition(const Vec3f& pos) { probePos_ = pos; }
 
-        /// Set probe line (for Line mode).
         void setProbeLine(const ProbeLine& line) { probeLine_ = line; }
 
-        /// Set probe points (for Points mode).
         void setProbePositions(const std::vector<Vec3f>& positions)
         {
             probePositions_ = positions;
         }
 
-        /// Access last result for reading statistics.
         [[nodiscard]] const ProbeResult3D& lastResult() const { return lastResult_; }
-
-        // ── DataflowNode interface ───────────────────────────────────
 
         std::span<const PortDesc> inputPorts() const override { return {in_, 2}; }
         std::span<const PortDesc> outputPorts() const override { return {out_, 1}; }
@@ -85,7 +62,7 @@ namespace vis
         {
             if (outIdx != 0) return {};
 
-            // Try scalar volume first
+            // Scalar volume first, then vector field.
             if (volumeInput_) {
                 const AnyData volAny = volumeInput_->evaluate(0, ctx);
                 if (volAny.is<Volume3D>()) {
@@ -98,7 +75,6 @@ namespace vis
                 }
             }
 
-            // Try vector field
             if (vectorFieldInput_) {
                 const AnyData fieldAny = vectorFieldInput_->evaluate(0, ctx);
                 if (fieldAny.is<VectorField3D>()) {
@@ -164,5 +140,4 @@ namespace vis
         };
         PortDesc out_[1]{{"probeResult", type_id<ProbeResult3D>()}};
     };
-
 } // namespace vis

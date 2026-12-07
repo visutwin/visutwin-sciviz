@@ -3,25 +3,12 @@
 //
 // Created by Arnis Lektauers on 14.11.2026
 //
-// Line integral convolution through a volume: a field of noise smeared along the lines of a
-// vector field, so that every sample of the result is alike along the flow and unlike across it.
-// Rendered, it shows the field's direction everywhere at once, as streaks, where streamlines show
-// it only where they were seeded.
+// 3D line integral convolution: white noise averaged along field lines (both ways, even-length
+// steps, windowed), then stretched back over [0, 1]. Deterministic for a given seed. Draw alone or
+// as a volumeRender detail volume over lic3d::speedVolume.
 //
-// For each sample of the result a line is followed from it both ways through the field (steps of
-// even length, whatever the speed: the streaks show direction, not speed), and the noise met
-// along it is averaged under a window that falls off toward the line's ends. A line stops where
-// it leaves the box, or where the field vanishes or holds no number. The noise is white, one
-// number a sample, made from the sample's index and a seed, so the same field gives the same
-// volume. Averaging flattens the noise's spread, so the result is stretched back over 0 to 1
-// around its mean.
-//
-// The result is a Volume3D over the field's box, to be drawn by itself (grey streaks) or as a
-// volumeRender's detail volume over the field's speed (lic3d::speedVolume): colour by speed,
-// streaks by direction.
-//
-// Cabral and Leedom, "Imaging vector fields using line integral convolution" (SIGGRAPH 1993), in
-// three dimensions as Inviwo's LIC3D shows it; no Inviwo code is included.
+// Cabral and Leedom, "Imaging vector fields using line integral convolution" (SIGGRAPH 1993);
+// 3D as in Inviwo's LIC3D (no Inviwo code included).
 //
 #pragma once
 
@@ -40,23 +27,20 @@ namespace vis
 {
     struct Lic3DOptions
     {
-        /// Samples of the result on each axis; 0 for as many as the field has. More than the
-        /// field has gives finer streaks.
+        /// Result samples per axis; 0 matches the field. More gives finer streaks.
         Vec3i dims{0, 0, 0};
-        /// Steps followed each way from a sample: the streaks' length, in steps.
+        /// Steps followed each way from a sample (streak length).
         int steps = 24;
-        /// A step's length, in the result's smallest sample spacing.
+        /// In units of the result's smallest sample spacing.
         float stepSize = 0.6f;
-        /// A different seed gives different noise, and so different streaks along the same lines.
         uint32_t seed = 1;
-        /// How much of the result's spread fills 0 to 1: this many standard deviations either
-        /// side of the mean. Smaller is harsher.
+        /// Standard deviations either side of the mean mapped to [0, 1]; smaller is harsher.
         float contrast = 2.0f;
     };
 
     namespace detail_lic3d
     {
-        /// A number from 0 to 1 for a sample's index: white noise, the same every time.
+        /// Deterministic white noise in [0, 1] for a sample index.
         inline float noise(const uint32_t index, const uint32_t seed)
         {
             uint32_t h = index * 0x9E3779B1u + seed * 0x85EBCA77u + 0x165667B1u;
@@ -68,8 +52,7 @@ namespace vis
             return static_cast<float>(h >> 8) * (1.0f / 16777215.0f);
         }
 
-        /// The noise at a place given in samples (0 to dims - 1 on each axis), between its
-        /// neighbours.
+        /// Interpolated noise at a position in sample units (0 to dims - 1).
         inline float noiseAt(const float gx, const float gy, const float gz, const Vec3i& dims, const uint32_t seed)
         {
             const int x0 = std::clamp(static_cast<int>(std::floor(gx)), 0, dims[0] - 1);
@@ -90,15 +73,13 @@ namespace vis
 
     namespace lic3d
     {
-        /// The noise the convolution smears, as a volume of its own: what a field that is zero
-        /// everywhere gives.
+        /// The unconvolved noise volume (what a zero field gives).
         [[nodiscard]] inline float noise(const Vec3i& dims, const int x, const int y, const int z, const uint32_t seed = 1)
         {
             return detail_lic3d::noise(static_cast<uint32_t>((z * dims[1] + y) * dims[0] + x), seed);
         }
 
-        /// The line integral convolution of `field`; null for a field that is not valid, or
-        /// options that ask for nothing (a dimension below 2 on a result given by hand).
+        /// Null for an invalid field or a hand-given dimension below 2.
         [[nodiscard]] inline std::shared_ptr<Volume3D> compute(const VectorField3D& field, const Lic3DOptions& options = {})
         {
             if (!field.valid()) {
@@ -130,7 +111,6 @@ namespace vis
             const float h = smallest < std::numeric_limits<float>::max() ? std::max(options.stepSize, 0.01f) * smallest : 0.0f;
             const uint32_t seed = options.seed;
 
-            // Where a place in the box falls among the result's samples.
             const auto noiseAtWorld = [&](const Vec3f& p) {
                 float g[3];
                 for (int a = 0; a < 3; ++a) {
@@ -144,7 +124,7 @@ namespace vis
                 }
                 return true;
             };
-            // The field's direction at a place: false where it vanishes or holds no number.
+            // False where the field vanishes or is NaN.
             const auto direction = [&](const Vec3f& p, Vec3f& d) {
                 const Vec3f v = field.sampleTrilinear(p);
                 const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
@@ -166,14 +146,13 @@ namespace vis
                 for (const float way : {1.0f, -1.0f}) {
                     Vec3f p = start;
                     for (int s = 1; s <= steps && h > 0.0f; ++s) {
-                        // A midpoint step along the direction alone.
+                        // Midpoint step along the direction only (even length, ignoring speed).
                         Vec3f d0, d1;
                         if (!direction(p, d0)) break;
                         const Vec3f mid{p[0] + way * 0.5f * h * d0[0], p[1] + way * 0.5f * h * d0[1], p[2] + way * 0.5f * h * d0[2]};
                         if (!inside(mid) || !direction(mid, d1)) break;
                         p = {p[0] + way * h * d1[0], p[1] + way * h * d1[1], p[2] + way * h * d1[2]};
                         if (!inside(p)) break;
-                        // A window falling to nothing a step past the last.
                         const float w = 0.5f * (1.0f + std::cos(3.14159265f * static_cast<float>(s) / static_cast<float>(steps + 1)));
                         sum += w * noiseAtWorld(p);
                         weight += w;
@@ -182,7 +161,7 @@ namespace vis
                 out->data[i] = sum / weight;
             }, 2048);
 
-            // Back over 0 to 1: averaging drew every sample toward the noise's mean.
+            // Re-stretch: averaging pulls every sample toward the noise mean.
             double mean = 0.0;
             for (const float v : out->data) mean += v;
             mean /= static_cast<double>(count);
@@ -202,9 +181,8 @@ namespace vis
             return out;
         }
 
-        /// The field's speed at each of its samples, as a volume over its box: what to colour a
-        /// LIC by. Its quantity is "speed", its unit the field's. Null for a field that is not
-        /// valid.
+        /// Field speed as a volume (quantity "speed", the field's unit), to colour a LIC by.
+        /// Null for an invalid field.
         [[nodiscard]] inline std::shared_ptr<Volume3D> speedVolume(const VectorField3D& field)
         {
             if (!field.valid()) {

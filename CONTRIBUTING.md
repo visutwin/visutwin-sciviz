@@ -1,12 +1,12 @@
 # Contributing
 
-Notes for working on VisuTwin SciViz (`visutwin-viz`) itself. For building and using it, see the
+Notes for working on VisuTwin SciViz (`visutwin-sciviz`) itself. For building and using it, see the
 [README](README.md).
 
 ## Reporting and submitting
 
 - Bugs and feature requests: open an
-  [issue](https://github.com/visutwin/visutwin-viz/issues). For a rendering
+  [issue](https://github.com/visutwin/visutwin-sciviz/issues). For a rendering
   bug, say which backend (Metal or Vulkan) and which engine revision.
 - A bug that reproduces without viz belongs to
   [visutwin-engine](https://github.com/visutwin/visutwin-engine/issues).
@@ -16,7 +16,7 @@ Notes for working on VisuTwin SciViz (`visutwin-viz`) itself. For building and u
 ## Layout
 
 ```
-visutwin-viz/
+visutwin-sciviz/
 ├── viz/
 │   ├── types/         # Grids, fields, line sets (header-only, engine-free)
 │   ├── algorithms/    # Extractors, tracers, filters (engine-free; the larger ones compiled into viz-core)
@@ -79,8 +79,13 @@ keep `builtin-baseline` equal to the engine's.
 - C++23, the engine's naming: `camelCase` files and functions, `PascalCase`
   types, `_member` fields.
 - Every source file begins with the SPDX line and the copyright line.
-- A header's opening comment says what the thing is and how it is used; code
-  comments say why, not what.
+- Comments are short. A header opens with a few lines saying what the thing is,
+  plus a usage snippet when that is not obvious. A public declaration gets a
+  one- or two-line `///` comment when its name does not already say enough.
+- Code comments say why, not what: a constraint, an invariant, a non-obvious
+  choice. No narration of what the next lines do, no derivations, measurements
+  or history (those go in the commit message or the docs), and no decorative
+  banners.
 - An algorithm, interface or file format with a published origin is credited in
   [NOTICE](NOTICE), and no third-party source is copied in without its licence.
 - No dataset is committed. A script under `tools/` fetches or generates it, and

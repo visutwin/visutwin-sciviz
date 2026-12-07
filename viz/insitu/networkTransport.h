@@ -1,45 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// TCP transport for in-situ coupling, on one machine or across machines (POSIX sockets, no
-// dependencies beyond the JSON used by the handshake).
+// TCP transport for in-situ coupling (POSIX sockets).
 //
-// Frames (protocol 2). Every message is one frame, its header little-endian on the wire
-// whatever the machine:
-//   [magic   u32: 'vtsn' = 0x6e737476]
-//   [version u8 : 2]
-//   [kind    u8 : 1 binary snapshot, 2 JSON-RPC text]
-//   [flags   u16: 0]
-//   [length  u64: payload bytes]
-//   [payload]
+// Protocol 2 frame, little-endian header: [magic u32 'vtsn'][version u8 = 2][kind u8: 1 binary,
+// 2 JSON][flags u16 = 0][length u64][payload]. The client opens with a `vtsn.hello` JSON-RPC
+// request (protocol, role, token); a version mismatch is refused immediately.
+// Guards: oversize frames are refused before allocating, stalled peers dropped after ioTimeoutMs,
+// no SIGPIPE, loopback by default. The token is compared in constant time but sent in clear: use
+// an SSH tunnel or VPN across untrusted networks. A protocol violation drops the connection
+// (receive() reports Error once, then Disconnected).
+// Protocol 1 ([magic][u32 length], no handshake; e.g. CAST-Twin's Kotlin publisher) is still
+// accepted unless acceptLegacyClients is off or a token is set.
 //
-// Handshake. The client opens with a JSON-RPC request, `vtsn.hello`, giving the protocol it
-// speaks, its role and (when the server wants one) the shared token; the server answers with
-// its own protocol and role, or an error, and closes. A peer of another protocol version is
-// refused at once instead of misreading the stream.
-//
-// What it guards against, since the bytes come from another process, maybe another machine:
-//   - a frame claiming more than maxMessageBytes is refused before anything is allocated;
-//   - a peer that stalls in the middle of a frame is dropped after ioTimeoutMs;
-//   - writing to a closed peer returns Disconnected instead of raising SIGPIPE;
-//   - the server listens on loopback unless told otherwise (`host = "0.0.0.0"` or `"::"`),
-//     and with a token set, refuses clients that do not present it. The token is compared in
-//     constant time but sent in clear: across an untrusted network, carry the connection
-//     through an SSH tunnel or a VPN.
-// Protocol 1 (an 8-byte [magic][u32 length] frame, no handshake, binary control messages) is
-// still spoken by clients such as CAST-Twin's Kotlin publisher: the server accepts them (unless
-// acceptLegacyClients is off or a token is set), telling them by a first frame that holds a
-// snapshot rather than a hello, and speaks protocol 1 back to them.
-//
-// A protocol violation (bad magic, version or kind, a length over the limit) leaves the stream
-// unreadable, so the connection is dropped: receive() reports Error once, then Disconnected.
-//
-// Usage (visualization: the server):
-//   NetworkServerTransport server({.port = 9876, .token = "s3cret"});
-//   server.open();                      // listens, then blocks until a client completes the handshake
-// Usage (simulation: the client):
+//   NetworkServerTransport server({.port = 9876, .token = "s3cret"});   // visualization
+//   server.open();   // blocks until a client completes the handshake
 //   NetworkClientTransport client({.host = "viz-host", .port = 9876, .token = "s3cret"});
-//   client.open();                      // connects and shakes hands, within connectTimeoutMs
+//   client.open();   // within connectTimeoutMs
 //
 
 #pragma once
@@ -79,8 +56,8 @@ namespace vis
 
     struct NetworkConfig
     {
-        /// Client: the server to connect to (a name or an address, IPv4 or IPv6). Server: the
-        /// address to listen on; loopback by default, "0.0.0.0" (or "::") for every interface.
+        /// Client: server name or address. Server: listen address; loopback by default,
+        /// "0.0.0.0" or "::" for every interface.
         std::string host = "127.0.0.1";
         uint16_t port = 9876;          ///< Server: 0 picks a free port (see boundPort()).
         bool nodelay = true;           ///< TCP_NODELAY.
@@ -89,10 +66,8 @@ namespace vis
         int connectTimeoutMs = 5000;   ///< Connecting and the handshake.
         int ioTimeoutMs = 30000;       ///< A frame stalled halfway for this long drops the peer.
         std::string role;              ///< Reported in the handshake ("simulation", "visualization").
-        /// Server: also accept clients of protocol 1 (an 8-byte [magic][u32 length] frame, no
-        /// handshake; recognised by a first frame holding a vtss snapshot), such as CAST-Twin's
-        /// Kotlin publisher. They send snapshots only; of JSON-RPC they get requestSnapshot, pause
-        /// and resume, as the old 8-byte control messages. Never with a token: they cannot present one.
+        /// Server: also accept protocol-1 clients (no handshake, snapshots only; requestSnapshot,
+        /// pause and resume map to 8-byte control messages). Never with a token.
         bool acceptLegacyClients = true;
     };
 
@@ -118,7 +93,6 @@ namespace vis
             putLE(out + 8, length, 8);
         }
 
-        /// Milliseconds left until `deadline`, at least 0.
         inline int msLeft(const std::chrono::steady_clock::time_point deadline)
         {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
@@ -158,7 +132,7 @@ namespace vis
 #endif
         }
 
-        /// All of `len` bytes, waiting at most timeoutMs for each stretch of progress.
+        /// All `len` bytes, waiting at most timeoutMs for each stretch of progress.
         inline bool sendAll(const int fd, const void* data, size_t len, const int timeoutMs)
         {
             const auto* p = static_cast<const uint8_t*>(data);
@@ -176,7 +150,7 @@ namespace vis
             return true;
         }
 
-        /// All of `len` bytes, waiting at most timeoutMs for each stretch of progress.
+        /// All `len` bytes, waiting at most timeoutMs for each stretch of progress.
         inline bool recvAll(const int fd, void* data, size_t len, const int timeoutMs, const std::atomic<bool>* interrupted)
         {
             auto* p = static_cast<uint8_t*>(data);
@@ -194,7 +168,7 @@ namespace vis
             return true;
         }
 
-        /// One connected TCP peer: framing, limits and the handshake, shared by client and server.
+        /// One connected TCP peer: framing, limits and the handshake.
         class Connection
         {
         public:
@@ -217,8 +191,7 @@ namespace vis
                 fd_.store(fd);
             }
 
-            /// Closes the socket. The descriptor is atomic: the receiving thread drops a broken
-            /// connection here while another may be interrupting it.
+            /// The descriptor is atomic: the receive thread may close while another interrupts.
             void reset()
             {
                 if (const int fd = fd_.exchange(-1); fd >= 0) ::close(fd);
@@ -247,7 +220,6 @@ namespace vis
                     if (got == 0) return false;   // closed
                     if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
                     if (msLeft(deadline) == 0) return false;
-                    // More may be on the way: wait a little and look again.
                     if (!waitFor(fd, POLLIN, std::min(msLeft(deadline), 20), interrupted)) {
                         if (interrupted && interrupted->load()) return false;
                     }
@@ -397,7 +369,7 @@ namespace vis
             std::mutex sendMutex_;
         };
 
-        /// Constant-time comparison of two tokens.
+        /// Constant time.
         inline bool sameToken(const std::string& a, const std::string& b)
         {
             unsigned diff = a.size() == b.size() ? 0u : 1u;
@@ -426,8 +398,6 @@ namespace vis
             return list;
         }
     }
-
-    // ── NetworkServerTransport ───────────────────────────────────────
 
     /// The visualization side: listens, accepts one client at a time, and after it leaves can
     /// accept the next (waitForReconnect()).
@@ -561,8 +531,8 @@ namespace vis
         /// Reads the client's vtsn.hello and answers it.
         bool handshake()
         {
-            // A protocol-1 client sends no hello: its first frame is [magic][u32 length] and a
-            // snapshot, whose own magic sits where protocol 2 has the length's low bytes.
+            // A protocol-1 client sends no hello: its snapshot's own magic lands where protocol 2
+            // has the length's low bytes.
             uint8_t first[12];
             if (!conn_.peek(first, sizeof(first), config_.connectTimeoutMs, &interrupted_)) {
                 error_ = "client sent nothing";
@@ -621,8 +591,6 @@ namespace vis
         std::string error_;   // written by open() (one thread) and through setError()
         std::string peerRole_;
     };
-
-    // ── NetworkClientTransport ───────────────────────────────────────
 
     /// The simulation side: connects to the visualization's server.
     class NetworkClientTransport final : public Transport

@@ -3,54 +3,24 @@
 //
 // Created by Arnis Lektauers on 13.11.2026
 //
-// The volume raymarch shader, put together from components. One Slang template holds what every
-// variant shares: the ray through the volume's box in front of the scene, the march, a sample
-// that touches missing data skipped, the premultiplied result. What happens to a sample is the
-// components' (volumeShaderComponents.h): each gives pieces of Slang for the template's slots,
-// and may add float4 uniforms and textures of its own.
+// Composes the volume raymarch shader from components (volumeShaderComponents.h): one Slang
+// template with slots, each component adding pieces, float4 uniforms and textures. Pieces run by
+// priority (lowest first), ties in component order; a component id given twice counts once.
+// After Inviwo's raycasting ShaderComponents; no Inviwo code is included.
 //
-//   Declarations   functions, after the uniforms and bindings
-//   Setup          once a ray, before the march
-//   Step           once a sample, before the volume is read there
-//   Sample         once a sample that holds data
-//   Post           once a ray, after the march
+// Slot contract (positions in entity space):
+//   every slot   volumeData, VIZ_VOLUME(uvw), VIZ_TRANSFER(s), VIZ_TEXTURE_<name>(uvw | uv)
+//   Setup        origin, dir, viewDir, tEnter, tExit, steps, stepLength, boxSize, density,
+//                brightness, threshold, alphaFromTransfer; writes color (premultiplied), transmittance
+//   Step         i, t, f (box fractions), uvw, invDir, jitter; may raise `next` to skip known-empty
+//                samples, but the sample it lands on must be processed normally
+//   Sample       value, s (0..1 across the window), previousValue, havePrevious; writes
+//                sampleColor, sampleOpacity (per unit distance), color, transmittance.
+//                Never `continue`: later pieces would be skipped.
+//   Post         color, transmittance
 //
-// Within a slot the pieces run in the order of their priorities, lowest first, and pieces of one
-// priority in the order their components were given: a stable order, so a variant is the same
-// shader however often it is composed. A component given twice (by id) counts once.
-//
-// What a piece may use (the contract; all positions in the entity's own space):
-//
-//   every slot     volumeData (the uniforms), VIZ_VOLUME(uvw), VIZ_TRANSFER(s), and for each
-//                  texture a component added VIZ_TEXTURE_<name>(uvw) (a volume: its first
-//                  channel) or VIZ_TEXTURE_<name>(uv) (a flat one: all four)
-//   Setup on       origin, dir (the ray: origin + dir * t), viewDir (unit, toward the eye),
-//                  tEnter, tExit, steps, stepLength, boxSize, density, brightness, threshold,
-//                  alphaFromTransfer; to write: color (premultiplied), transmittance
-//   Step on        i (the sample's number along the ray, from 0), t, f (the sample as
-//                  fractions of the box, 0 to 1 on each axis), uvw (the same as the volume's
-//                  texture coordinate), invDir, jitter; to write: next (the sample marched to
-//                  after this one, i + 1 as it comes: a piece that knows nothing lies between may
-//                  raise it, and must leave the samples it lands on to be taken as any other)
-//   Sample         value, s (value across the
-//                  window, 0 to 1), previousValue and
-//                  havePrevious (the sample before, when it held data); to write: sampleColor,
-//                  sampleOpacity (per unit of distance), color, transmittance. Never `continue`:
-//                  the pieces after it would be skipped.
-//   Post           color, transmittance
-//
-// A component's uniforms are float4 fields of volumeData, after the template's own, in the order
-// the components were given; ComposedVolumeShader::uniforms says where each one's values go.
-//
-// A component's textures (another volume, a lookup table) are read through the material's map
-// lanes the template leaves free, handed out in the order the components were given;
-// ComposedVolumeShader::textures says which material slot each one is to be set under. There are
-// kTextureSlotCount of them: a list that asks for more composes with `error` saying so, and the
-// textures past the last lane read nothing.
-//
-// Follows the design of Inviwo's raycasting ShaderComponents (segments with priorities placed
-// into a template); no Inviwo code is included.
-//
+// Component textures use the material's free map lanes in component order; beyond
+// kTextureSlotCount the shader reports `error` and extra textures read nothing.
 #pragma once
 
 #include <algorithm>
@@ -161,8 +131,7 @@ namespace vis
 
     namespace detail_volumeShader
     {
-        /// The material's map lanes the template does not use itself (the volume is the base
-        /// colour's, the transfer function the emissive's), by lane name and material slot.
+        /// Material map lanes the template leaves free (it uses base colour and emissive itself).
         struct TextureLane
         {
             const char* lane;
@@ -316,14 +285,12 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     /// How many textures the components of one shader can add between them.
     inline constexpr size_t kVolumeShaderTextureSlotCount = std::size(detail_volumeShader::kTextureLanes);
 
-    /// The shader for a list of components (null entries are passed over). Text alone: nothing
-    /// is compiled here.
+    /// The shader source for a list of components (null entries skipped); nothing is compiled here.
     [[nodiscard]] inline ComposedVolumeShader composeVolumeShader(
         const std::span<const std::shared_ptr<VolumeShaderComponent>> components)
     {
         ComposedVolumeShader out;
 
-        // Each component once, in the order given.
         std::vector<const VolumeShaderComponent*> unique;
         std::vector<std::string> ids;
         for (const auto& component : components) {
