@@ -26,6 +26,8 @@
 #include "framework/entityId.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../data/colorScale.h"
 #include "../data/transferFunction.h"
 #include "../rendering/volumeOccupancy.h"
@@ -51,7 +53,7 @@ namespace vis
     class VolumeSkipComponent;
     class VolumeGradientOpacityComponent;
 
-    class VolumeRender : public visutwin::canvas::Script
+    class VolumeRender : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("volumeRender")

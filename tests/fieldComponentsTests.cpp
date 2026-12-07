@@ -431,7 +431,9 @@ int main()
             "removing the isosurface leaves the slice's script and the other meshes");
         engine->update(frame);
         check(visible() == 2 && sliceType->resolve(*e) == slice, "and they stay through the next frame");
-        check(isoType->addTo(*e) && visible() == 3, "added again, the isosurface is back");
+        check(isoType->resolve(*e) == nullptr && !isoType->removeFrom(*e),
+            "removed beside a sibling, the isosurface is gone to the table");
+        check(isoType->addTo(*e) && visible() == 3 && isoType->resolve(*e) == iso, "added again, the isosurface is back");
 
         Entity* f = addEntity(*engine, "Alone");
         auto* own = static_cast<RenderComponent*>(f->addComponent<RenderComponent>());

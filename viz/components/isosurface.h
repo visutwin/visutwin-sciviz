@@ -16,6 +16,8 @@
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../volume.h"
 
 namespace visutwin::canvas
@@ -27,7 +29,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    class Isosurface : public visutwin::canvas::Script
+    class Isosurface : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("isosurface")

@@ -18,6 +18,8 @@
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../data/colorScale.h"
 #include "../data/selection.h"
 #include "../types/lineSet3d.h"
@@ -35,7 +37,7 @@ namespace vis
     struct VectorField3D;
     struct Volume3D;
 
-    class TracedLines : public visutwin::canvas::Script
+    class TracedLines : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         enum class Direction

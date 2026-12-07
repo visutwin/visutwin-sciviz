@@ -20,6 +20,8 @@
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../types/vectorField3d.h"
 
 namespace visutwin::canvas
@@ -31,7 +33,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    class StreamSurfaceComponent : public visutwin::canvas::Script
+    class StreamSurfaceComponent : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("streamSurface")

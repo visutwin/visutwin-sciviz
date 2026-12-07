@@ -21,6 +21,8 @@
 #include "framework/entityId.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../data/colorScale.h"
 
 namespace visutwin::canvas
@@ -32,7 +34,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    class ColorLegend : public visutwin::canvas::Script
+    class ColorLegend : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("colorLegend")

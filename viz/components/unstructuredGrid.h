@@ -20,6 +20,8 @@
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../data/colorScale.h"
 #include "../types/unstructuredGrid3d.h"
 
@@ -31,7 +33,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    class UnstructuredGrid : public visutwin::canvas::Script
+    class UnstructuredGrid : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("unstructuredGrid")

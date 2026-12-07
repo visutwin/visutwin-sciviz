@@ -19,6 +19,8 @@
 #include "framework/entityId.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../data/axisTicks.h"
 #include "../types/vectorTypes.h"
 
@@ -31,7 +33,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    class VolumeAxes : public visutwin::canvas::Script
+    class VolumeAxes : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("volumeAxes")

@@ -20,6 +20,8 @@
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "parkable.h"
+
 #include "../data/colorScale.h"
 #include "../volume.h"
 
@@ -31,7 +33,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    class Slice : public visutwin::canvas::Script
+    class Slice : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
         SCRIPT_NAME("slice")

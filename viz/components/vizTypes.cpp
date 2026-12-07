@@ -39,12 +39,20 @@ namespace vis
 
     namespace
     {
-        /// The viz script of type S on the entity, or null.
+        /// The script of type S on the entity's script component, parked or not; or null.
         template <class S>
-        S* scriptOf(Entity& entity)
+        S* storedScriptOf(Entity& entity)
         {
             auto* scripts = entity.script();
             return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
+        }
+
+        /// The viz script of type S on the entity, or null (a parked one counts as removed).
+        template <class S>
+        S* scriptOf(Entity& entity)
+        {
+            S* script = storedScriptOf<S>(entity);
+            return script && !script->parked() ? script : nullptr;
         }
 
         Isosurface* isosurfaceOf(Entity& entity) { return scriptOf<Isosurface>(entity); }
@@ -68,9 +76,10 @@ namespace vis
         template <class S>
         bool addScript(Entity& entity)
         {
-            if (S* existing = scriptOf<S>(entity)) {
-                // Parked by a removal beside sibling scripts: bring it back.
-                if (!existing->enabled()) {
+            if (S* existing = storedScriptOf<S>(entity)) {
+                // Parked by a removal beside sibling scripts: bring it back, settings as they were.
+                if (existing->parked()) {
+                    existing->setParked(false);
                     existing->setEnabled(true);
                     setDrawnVisible(entity, *existing, true);
                 }
@@ -91,14 +100,16 @@ namespace vis
             return entity.script()->create<S>() != nullptr;
         }
 
-        /// The engine cannot remove one script from a script component: with siblings there the
-        /// script is parked (disabled) instead. True when parked.
-        bool parkBesideSiblings(Entity& entity, Script& script)
+        /// With sibling scripts on the script component, parks the script (parkable.h) instead
+        /// of removing the component. True when parked.
+        template <class S>
+        bool parkBesideSiblings(Entity& entity, S& script)
         {
             if (entity.script()->scriptCount() <= 1) {
                 return false;
             }
             script.setEnabled(false);
+            script.setParked(true);
             return true;
         }
 

@@ -48,7 +48,8 @@ namespace vis
         S* scriptOf(Entity& entity)
         {
             auto* scripts = entity.script();
-            return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
+            auto* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
+            return script && !script->parked() ? script : nullptr;   // parked: removed, to a lookup
         }
 
         /// FNV-1a over everything that decides what is drawn.
