@@ -2,28 +2,95 @@
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "visutwin-viz",
   "version-string": "0.1.0",
-  "description": "Scientific visualization pipeline for VisuTwin, built on visutwin-engine",
+  "description": "GPU-native scientific and digital-twin visualization, built on visutwin-engine",
+  "homepage": "https://github.com/visutwin/visutwin-viz",
   "license": "Apache-2.0",
-  "builtin-baseline": "9a5dfef5d1a0438a7d24856a85bd60f309d355e9",
+  "builtin-baseline": "b28822c442ec9a981a56bc2d3d9333758ea8c30a",
   "dependencies": [
     {
-      "name": "spdlog",
-      "version>=": "1.17.0",
-      "default-features": false,
-      "features": [ "fmt", "tz-offset" ]
+      "name": "nlohmann-json"
+    }
+  ],
+  "features": {
+    "engine": {
+      "description": "The dependencies of visutwin-engine, for building the engine inside this build (-DVISUTWIN_VIZ_ENGINE=FETCH). Not needed with an installed engine, whose dependencies come from the vcpkg tree it was built with. Mirrors visutwin-engine's vcpkg.json with its jolt and openxr features",
+      "dependencies": [
+        {
+          "name": "spdlog",
+          "version>=": "1.17.0",
+          "default-features": false,
+          "features": [
+            "fmt",
+            "tz-offset"
+          ]
+        },
+        {
+          "name": "sdl3",
+          "version>=": "3.4.16",
+          "features": [
+            "vulkan"
+          ]
+        },
+        {
+          "name": "dbus",
+          "default-features": false,
+          "platform": "linux"
+        },
+        {
+          "name": "stb"
+        },
+        {
+          "name": "libwebp",
+          "default-features": false
+        },
+        {
+          "name": "ktx"
+        },
+        {
+          "name": "tinyobjloader"
+        },
+        {
+          "name": "tinygltf"
+        },
+        {
+          "name": "draco"
+        },
+        {
+          "name": "meshoptimizer"
+        },
+        {
+          "name": "assimp"
+        },
+        {
+          "name": "boost-core"
+        },
+        {
+          "name": "shader-slang"
+        },
+        {
+          "name": "joltphysics"
+        },
+        {
+          "name": "openxr-loader"
+        }
+      ]
     },
-    { "name": "sdl3",           "version>=": "3.4.0" },
-    { "name": "stb" },
-    { "name": "basisu" },
-    { "name": "tinyobjloader" },
-    { "name": "tinygltf" },
-    { "name": "draco" },
-    { "name": "libwebp",        "default-features": false },
-    { "name": "assimp" },
-    { "name": "boost-core" },
-    { "name": "nlohmann-json" },
-    { "name": "joltphysics" },
-    { "name": "ktx" },
-    { "name": "shader-slang", "version>=": "2026.20" }
-  ]
+    "engine-vulkan": {
+      "description": "Beside 'engine': the dependencies of the engine's Vulkan backend (the default backend off Apple platforms)",
+      "dependencies": [
+        {
+          "name": "vulkan-headers"
+        },
+        {
+          "name": "vulkan-memory-allocator"
+        },
+        {
+          "name": "vk-bootstrap"
+        },
+        {
+          "name": "shaderc"
+        }
+      ]
+    }
+  }
 }

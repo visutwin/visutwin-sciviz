@@ -20,6 +20,12 @@
 
 #pragma once
 
+// The pass behind this is one of the engine's Metal compute passes. Over an engine without the
+// Metal backend, extract on the CPU instead (marchingCubes.h, flyingEdges3d.h).
+#if !defined(VISUTWIN_HAS_METAL)
+#error "viz/algorithms/gpuMarchingCubes.h needs a visutwin-engine built with the Metal backend"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>

@@ -1,62 +1,73 @@
 cmake_minimum_required(VERSION 3.28)
-project(visutwin-viz LANGUAGES C CXX)
-enable_language(OBJCXX)
+project(visutwin-viz VERSION 0.1.0 LANGUAGES C CXX)
+# The interactive programs are macOS bundles over an engine that links Apple's frameworks.
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-# ── The engine ──────────────────────────────────────────────────
-#
-# Consumed as an installed library, never by add_subdirectory: the engine is built
-# and installed once, and every consumer links that one artifact instead of
-# compiling its own copy into its build tree.
-#
-#   cmake -S . -B build -DCMAKE_PREFIX_PATH="<engine-prefix>;<engine-vcpkg-tree>"
-#
-# Build and install the engine first (a shared build keeps consumers small):
-#   cmake -S ../visutwin-engine -B ../visutwin-engine/build-install \
-#         -DVISUTWIN_ENGINE_SHARED=ON -DCMAKE_INSTALL_PREFIX=<engine-prefix>
-#   cmake --build ../visutwin-engine/build-install --target install
-#
-# The presets look in ../install (CMakePresets.json). The engine's own dependencies come from the
-# vcpkg tree it was built with; a sibling engine checkout's is added here when it is there, so
-# a preset (which cannot name this machine's triplet) needs no more than the install prefix.
-if(VCPKG_TARGET_TRIPLET)
-    foreach(_engineBuild build build-install)
-        set(_engineVcpkg "${CMAKE_CURRENT_SOURCE_DIR}/../visutwin-engine/${_engineBuild}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}")
-        if(EXISTS "${_engineVcpkg}")
-            get_filename_component(_engineVcpkg "${_engineVcpkg}" ABSOLUTE)
-            list(APPEND CMAKE_PREFIX_PATH "${_engineVcpkg}")
-            break()
-        endif()
-    endforeach()
-endif()
-find_package(VisuTwinEngine CONFIG REQUIRED)
-message(STATUS "visutwin-engine: ${VisuTwinEngine_DIR} (shared=${VISUTWIN_ENGINE_SHARED})")
-
-# ── viz's own deps, not in the engine ────────────────────────────────────
-# JSON-RPC for the in-situ control channel (viz/insitu/rpc.h).
-find_package(nlohmann_json CONFIG REQUIRED)
-
-# OBJCXX is enabled in the project() declaration above
+# ── Options ─────────────────────────────────────────────────────────────
+# Off by default, so a project that consumes viz (add_subdirectory, FetchContent, or an install
+# made for it) does not build thirteen programs it will not run. The presets turn them on.
+option(VISUTWIN_VIZ_BUILD_EXAMPLES "Build the example and demo programs" OFF)
+option(VISUTWIN_VIZ_BUILD_C_API "Build the C API shared library (visutwin_viz_c), over a shared engine" ON)
+option(VISUTWIN_VIZ_WARNINGS "Build with -Wall -Wextra" ON)
+option(VISUTWIN_VIZ_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 # ── Project root for Info.plist and source references ──────────────────
 set(VISUTWIN_VIZ_ROOT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 include(GNUInstallDirs)
 set(VISUTWIN_VIZ_INSTALL_INCLUDE_DIR "${CMAKE_INSTALL_INCLUDEDIR}/visutwin")
+set(VISUTWIN_VIZ_INSTALL_CMAKE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/VisuTwinViz")
+
+# ── The engine ──────────────────────────────────────────────────────────
+# Installed, fetched, or none (VISUTWIN_VIZ_ENGINE): cmake/VisuTwinVizEngine.cmake. Before the
+# warning flags below, which are for this project's own sources.
+include(cmake/VisuTwinVizEngine.cmake)
+
+# ── viz's own deps, not in the engine ────────────────────────────────────
+# JSON-RPC for the in-situ control channel (viz/insitu/rpc.h).
+find_package(nlohmann_json CONFIG REQUIRED)
+
+# Warnings for this project's own targets (dependencies arrive as imported targets, and their
+# headers as system includes). -Wmissing-field-initializers is off because partial aggregate
+# initialisation is an idiom here, as in the engine.
+if(VISUTWIN_VIZ_WARNINGS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wall;-Wextra;-Wno-missing-field-initializers>")
+    if(VISUTWIN_VIZ_WARNINGS_AS_ERRORS)
+        add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Werror>")
+    endif()
+endif()
+
+# vcpkg's zlib reaches a link line through the engine twice, as two imported targets for one
+# libz.a; Apple's linker links it once and warns for every executable. Say nothing instead.
+if(APPLE)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "-Wl,-no_warn_duplicate_libraries" VISUTWIN_VIZ_LINKER_NO_DUPLICATE_WARNING)
+    if(VISUTWIN_VIZ_LINKER_NO_DUPLICATE_WARNING)
+        add_link_options("-Wl,-no_warn_duplicate_libraries")
+    endif()
+endif()
 
 # ── The C API (libvisutwin_viz_c), over the engine's ───────────────────────
 # Before viz/: it links visutwin-viz by name, resolved once viz/ has defined it.
-add_subdirectory(capi)
+set(VISUTWIN_VIZ_HAS_C_API OFF)
+if(VISUTWIN_VIZ_HAS_ENGINE AND VISUTWIN_VIZ_BUILD_C_API)
+    add_subdirectory(capi)
+endif()
 
 # ── Viz sources and targets ────────────────────────────────────────────
 add_subdirectory(viz)
 
-# ── Tests (ctest; BUILD_TESTING, on by default) ────────────────────────
-include(CTest)
-if(BUILD_TESTING)
-    add_subdirectory(tests)
+# ── Tests (ctest; BUILD_TESTING, on by default when this is the top project) ──
+if(PROJECT_IS_TOP_LEVEL)
+    include(CTest)
+    if(BUILD_TESTING)
+        add_subdirectory(tests)
+    endif()
 endif()

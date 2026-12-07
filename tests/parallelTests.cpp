@@ -152,7 +152,7 @@ int main()
                 }
             }
         }
-        auto id = [n](const int i, const int j, const int k) { return static_cast<uint32_t>((k * 2 + j) * (n + 1) + i); };
+        auto id = [](const int i, const int j, const int k) { return static_cast<uint32_t>((k * 2 + j) * (n + 1) + i); };
         for (int c = 0; c < n; ++c) {
             grid.cells.push_back({CellType::Hexahedron, static_cast<uint32_t>(grid.connectivity.size())});
             for (const auto [i, j, k] : {std::array{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1},

@@ -347,11 +347,11 @@ namespace vis
     }
 
     VolumeRender::VolumeRender()
-        : _shadingComponent(std::make_shared<VolumeShadingComponent>())
+        : _gradientComponent(std::make_shared<VolumeGradientOpacityComponent>())
+        , _shadingComponent(std::make_shared<VolumeShadingComponent>())
         , _isoComponent(std::make_shared<VolumeIsosurfaceComponent>())
         , _detailComponent(std::make_shared<VolumeDetailComponent>())
         , _skipComponent(std::make_shared<VolumeSkipComponent>())
-        , _gradientComponent(std::make_shared<VolumeGradientOpacityComponent>())
     {
         // viridis
         const auto names = presets::names();

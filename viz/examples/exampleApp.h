@@ -172,28 +172,42 @@ namespace vis::example
         {
             using namespace visutwin::canvas;
             std::unique_ptr<ExampleApp> app(new ExampleApp());
-            SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+            // Resolved before the window exists: Vulkan needs its window flag, Metal a CAMetalLayer
+            // off an SDL renderer of the same window. VISUTWIN_BACKEND chooses among the backends
+            // the engine was built with.
+            const Backend backend = defaultBackend();
+            if (backend == Backend::Metal) {
+                SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+            }
             if (!SDL_Init(SDL_INIT_VIDEO)) {
                 spdlog::error("SDL could not start: {}", SDL_GetError());
                 return nullptr;
             }
             app->_sdl = true;
             app->_window = SDL_CreateWindow(options.title.c_str(), options.width, options.height,
-                SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_METAL);
+                SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE
+                    | (backend == Backend::Vulkan ? SDL_WINDOW_VULKAN : SDL_WINDOW_METAL));
             if (!app->_window) {
                 spdlog::error("No window: {}", SDL_GetError());
                 return nullptr;
             }
-            app->_renderer = SDL_CreateRenderer(app->_window, nullptr);
-            void* layer = app->_renderer ? SDL_GetRenderMetalLayer(app->_renderer) : nullptr;
-            if (!layer) {
-                spdlog::error("No Metal layer: {}", SDL_GetError());
-                return nullptr;
+            GraphicsDeviceOptions deviceOptions;
+            deviceOptions.backend = backend;
+            deviceOptions.window = app->_window;
+            // The SDL renderer only supplies Metal's layer; over a Vulkan window it would be a
+            // second, competing presenter.
+            if (backend == Backend::Metal) {
+                app->_renderer = SDL_CreateRenderer(app->_window, nullptr);
+                deviceOptions.swapChain = app->_renderer ? SDL_GetRenderMetalLayer(app->_renderer) : nullptr;
+                if (!deviceOptions.swapChain) {
+                    spdlog::error("No Metal layer: {}", SDL_GetError());
+                    return nullptr;
+                }
+                SDL_SetRenderVSync(app->_renderer, SDL_RENDERER_VSYNC_ADAPTIVE);
             }
-            SDL_SetRenderVSync(app->_renderer, SDL_RENDERER_VSYNC_ADAPTIVE);
-            app->_device = createGraphicsDevice(GraphicsDeviceOptions{.swapChain = layer, .window = app->_window});
+            app->_device = createGraphicsDevice(deviceOptions);
             if (!app->_device) {
-                spdlog::error("No graphics device");
+                spdlog::error("No {} graphics device", backendName(backend));
                 return nullptr;
             }
 

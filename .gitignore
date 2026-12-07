@@ -2,6 +2,9 @@
 
 build
 build-install
+build-core
+build-standalone
+build-standalone-vulkan
 cmake-build-debug
 cmake-build-release
 
@@ -33,3 +36,10 @@ CMakeUserPresets.json
 /data/flywire/*.vf3
 /data/flywire/*.csv
 /data/flywire/*.csv.gz
+
+# Sample volumes fetched by tools/fetch-datasets.sh.
+/data/volumes/
+
+# Window state written by tools run from the repository root.
+imgui.ini
+.DS_Store

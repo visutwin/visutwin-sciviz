@@ -19,7 +19,7 @@
 //              → CoProcessingStore → acquireFrame → rebuild streamtubes each frame
 //
 
-#include "inviwoDemo.h"
+#include "multiModalDemo.h"
 
 #include <algorithm>
 #include <atomic>
@@ -58,7 +58,7 @@ namespace vis
     // No GPU required — validates all CPU-side algorithms and data types.
     // Suitable for CI and regression testing.
 
-    int runInviwoDemo()
+    int runMultiModalDemo()
     {
         visutwin::canvas::log::init();
         spdlog::info("=== Multi-Modal Scientific Visualization Demo ===");

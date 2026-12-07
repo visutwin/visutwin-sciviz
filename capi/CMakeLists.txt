@@ -8,7 +8,6 @@
 # registers (isosurface) visible to the engine's schema, describe and component calls, which read the
 # engine's one property table. Over a static engine each library would carry its own copy of
 # the engine and its own table, so the library is not built then.
-set(VISUTWIN_VIZ_HAS_C_API OFF PARENT_SCOPE)
 if(NOT TARGET visutwin::engine-c OR NOT VISUTWIN_ENGINE_SHARED)
     message(STATUS "visutwin-viz-c: skipped (needs visutwin-engine built with VISUTWIN_ENGINE_SHARED "
                    "and its C API installed)")

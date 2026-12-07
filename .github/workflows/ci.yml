@@ -1,0 +1,151 @@
+# Continuous integration.
+#
+# Three jobs, from cheapest to most expensive:
+#
+#   core          The engine-free targets (visutwin::viz-insitu, visutwin::viz-core) and their
+#                 unit tests on Linux with GCC 14, warnings as errors. No engine, no vcpkg, no
+#                 GPU stack: nlohmann-json from the distribution is the only dependency. This is
+#                 what a simulation that couples to viz builds, so it is checked on its own.
+#   macos-metal   The `standalone` preset: visutwin-engine fetched at the revision pinned in
+#                 cmake/VisuTwinVizEngine.cmake and built here with the Metal backend, then
+#                 visutwin::viz, the C API, every example (built, not run) and every unit test
+#                 on the engine's null device, warnings as errors. The install is then consumed
+#                 by a small project through find_package(VisuTwinViz).
+#   linux-vulkan  The `standalone-vulkan` preset on Linux with GCC 14: the same over the
+#                 engine's Vulkan backend. Not yet a gate (continue-on-error): this job was
+#                 written without a Linux machine to try it on, and the tree has not been
+#                 brought to zero warnings under GCC over the engine. Make it one once it is green.
+#
+# The tests that need a GPU and a window (label `gpu`) are left out everywhere.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Must match builtin-baseline in vcpkg.json; the cache key hashes both.
+  VCPKG_COMMIT: b28822c442ec9a981a56bc2d3d9333758ea8c30a
+
+jobs:
+  core:
+    name: Engine-free core (Linux, GCC 14)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v7
+      # libeigen3-dev is the oracle of the eigensolver cross-check; the test is left out without it.
+      - name: Install build tools and nlohmann-json
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev
+      - name: Configure
+        run: >
+          cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          -DVISUTWIN_VIZ_ENGINE=OFF -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build-core
+      - name: Unit tests
+        run: ctest --test-dir build-core --output-on-failure --no-tests=error
+      - name: Install and consume through find_package
+        run: |
+          cmake --install build-core --prefix "$PWD/prefix"
+          cmake -S tests/package/core -B build-consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build build-consumer
+
+  macos-metal:
+    name: macOS (Metal)
+    runs-on: macos-15
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-binary-cache
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: brew install ninja
+      # The engine's CMake enables the Metal language, which runs `xcrun --find metal`. Xcode 26
+      # moved the compiler into a separate download; fetch it only when missing.
+      - name: Ensure the Metal shader compiler is present
+        run: |
+          if ! xcrun --find metal >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+      - name: Check out vcpkg at the manifest baseline
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-
+      - name: Configure
+        run: cmake --preset standalone -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build --preset standalone
+      - name: Unit tests
+        run: ctest --preset standalone
+      - name: Install and consume through find_package
+        run: |
+          cmake --install build-standalone --prefix "$PWD/prefix"
+          cmake -S tests/package/viz -B build-consumer -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF \
+            -DCMAKE_PREFIX_PATH="$PWD/prefix;$PWD/build-standalone/vcpkg_installed/arm64-osx"
+          cmake --build build-consumer
+
+  linux-vulkan:
+    name: Linux (Vulkan)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-binary-cache
+      # GCC 14, as visutwin-engine's own CI: the unit tests use std::print, which libstdc++
+      # gained in 14, and vcpkg builds every dependency against libstdc++.
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v7
+      # The engine's list: SDL3's system dependencies, and libvulkan-dev for the loader the
+      # engine links (vcpkg's vulkan-headers port has headers only). libltdl-dev is named
+      # because vcpkg's libxcrypt port refuses to configure without it.
+      - name: Install build tools, SDL3's system dependencies and the Vulkan loader
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 \
+            pkg-config autoconf autoconf-archive automake libtool bison python3-venv \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libdrm-dev libgbm-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev \
+            libvulkan-dev libltdl-dev
+      - name: Check out vcpkg at the manifest baseline
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-
+      - name: Configure
+        run: cmake --preset standalone-vulkan
+      - name: Build
+        run: cmake --build --preset standalone-vulkan
+      - name: Unit tests
+        run: ctest --preset standalone-vulkan

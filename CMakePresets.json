@@ -2,18 +2,25 @@
   "version": 6,
   "configurePresets": [
     {
-      "name": "default",
-      "binaryDir": "${sourceDir}/build",
+      "name": "base",
+      "hidden": true,
       "generator": "Ninja",
       "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-      "environment": {
-        "PATH": "/opt/homebrew/bin:$penv{PATH}"
-      },
       "cacheVariables": {
         "CMAKE_CXX_STANDARD": "23",
-        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "default",
+      "inherits": "base",
+      "displayName": "Installed engine",
+      "description": "Over a visutwin-engine installed in ../install (or anywhere on CMAKE_PREFIX_PATH), with the examples",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
         "CMAKE_PREFIX_PATH": "${sourceDir}/../install",
-        "CMAKE_IGNORE_PATH": "/usr/local/include;/usr/local/lib"
+        "VISUTWIN_VIZ_ENGINE": "INSTALLED",
+        "VISUTWIN_VIZ_BUILD_EXAMPLES": "ON"
       }
     },
     {
@@ -22,6 +29,135 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "standalone",
+      "inherits": "base",
+      "displayName": "Fetched engine",
+      "description": "One step from a fresh clone: visutwin-engine is fetched and built here, its dependencies through this manifest's 'engine' feature",
+      "binaryDir": "${sourceDir}/build-standalone",
+      "cacheVariables": {
+        "VISUTWIN_VIZ_ENGINE": "FETCH",
+        "VISUTWIN_VIZ_BUILD_EXAMPLES": "ON",
+        "VCPKG_MANIFEST_FEATURES": "engine"
+      }
+    },
+    {
+      "name": "standalone-vulkan",
+      "inherits": "standalone",
+      "displayName": "Fetched engine, Vulkan backend",
+      "description": "As standalone, with the engine's Vulkan backend instead of Metal: Linux, or macOS over MoltenVK",
+      "binaryDir": "${sourceDir}/build-standalone-vulkan",
+      "cacheVariables": {
+        "VISUTWIN_BACKEND_METAL": "OFF",
+        "VISUTWIN_BACKEND_VULKAN": "ON",
+        "VCPKG_MANIFEST_FEATURES": "engine;engine-vulkan"
+      }
+    },
+    {
+      "name": "core",
+      "inherits": "base",
+      "displayName": "Engine-free targets only",
+      "description": "visutwin::viz-insitu and visutwin::viz-core with their tests: no engine, no GPU stack",
+      "binaryDir": "${sourceDir}/build-core",
+      "cacheVariables": {
+        "VISUTWIN_VIZ_ENGINE": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "standalone",
+      "configurePreset": "standalone"
+    },
+    {
+      "name": "standalone-vulkan",
+      "configurePreset": "standalone-vulkan"
+    },
+    {
+      "name": "core",
+      "configurePreset": "core"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "exclude": {
+          "label": "gpu"
+        }
+      }
+    },
+    {
+      "name": "gpu",
+      "configurePreset": "default",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "gpu"
+        }
+      }
+    },
+    {
+      "name": "standalone",
+      "configurePreset": "standalone",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "exclude": {
+          "label": "gpu"
+        }
+      }
+    },
+    {
+      "name": "standalone-vulkan",
+      "configurePreset": "standalone-vulkan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "exclude": {
+          "label": "gpu"
+        }
+      }
+    },
+    {
+      "name": "core",
+      "configurePreset": "core",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {}
     }
   ]
 }

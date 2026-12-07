@@ -209,8 +209,6 @@ inline TensorField3D generateTestTensorField(
             for (int ix = 0; ix < dims[0]; ++ix) {
                 const float x = domain.min[0] + (static_cast<float>(ix) + 0.5f) /
                     dims[0] * domain.extentX();
-                const float y = domain.min[1] + (static_cast<float>(iy) + 0.5f) /
-                    dims[1] * domain.extentY();
                 const float z = domain.min[2] + (static_cast<float>(iz) + 0.5f) /
                     dims[2] * domain.extentZ();
 

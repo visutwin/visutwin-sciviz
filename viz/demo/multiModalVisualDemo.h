@@ -9,7 +9,7 @@
 //   Mode 5 — Temporal navigation (Isabel cloud density, 48 timesteps)
 //
 // Data sources (with graceful fallback):
-//   - Inviwo PVM files (if found): Isabel-Cloud.pvm, Isabel-Precip.pvm
+//   - PVM volumes as Inviwo's data folder ships them (if found): Isabel-Cloud.pvm, Isabel-Precip.pvm
 //   - Hurricane Isabel raw binaries (if found): CLOUDf01.bin, etc.
 //   - Procedural generators (always available): plume, tangle, nucleon, metaballs
 //
@@ -33,5 +33,5 @@
 
 namespace vis
 {
-    int runInviwoVisualDemo();
+    int runMultiModalVisualDemo();
 }

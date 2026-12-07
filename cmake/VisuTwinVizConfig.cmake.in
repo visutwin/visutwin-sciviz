@@ -1,12 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2025-2026 Arnis Lektauers
+#
+# find_package(VisuTwinViz [COMPONENTS insitu core viz capi])
+#
+#   insitu   visutwin::viz-insitu   header-only in-situ coupling API       (always)
+#   core     visutwin::viz-core     CPU algorithms and file formats          (always)
+#   viz      visutwin::viz          components and bridges on visutwin-engine
+#   capi     visutwin::viz-c        the C API, over a shared visutwin-engine
+#
+# insitu and core need no engine and no GPU stack, and are found without visutwin-engine
+# installed. viz and capi are loaded when this install has them and visutwin-engine is found;
+# ask for them as components to make their absence an error.
 @PACKAGE_INIT@
 
-# The C library (visutwin::viz-c), when installed, links the engine's C library.
 include(CMakeFindDependencyMacro)
-find_dependency(VisuTwinEngine CONFIG)
 find_dependency(nlohmann_json CONFIG)
+find_dependency(Threads)
 
-include("${CMAKE_CURRENT_LIST_DIR}/VisuTwinVizTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VisuTwinVizCoreTargets.cmake")
+set(VisuTwinViz_insitu_FOUND TRUE)
+set(VisuTwinViz_core_FOUND TRUE)
+
+set(VisuTwinViz_viz_FOUND FALSE)
+set(VisuTwinViz_capi_FOUND FALSE)
+if(@VISUTWIN_VIZ_EXPORTS_ENGINE_TARGETS@)
+    # Quietly unless the engine side was asked for: a simulation that couples through
+    # visutwin::viz-insitu has no engine to find, and should not be told so.
+    if(VisuTwinViz_FIND_REQUIRED_viz OR VisuTwinViz_FIND_REQUIRED_capi)
+        find_dependency(VisuTwinEngine CONFIG)
+    else()
+        find_package(VisuTwinEngine CONFIG QUIET)
+    endif()
+    if(VisuTwinEngine_FOUND)
+        include("${CMAKE_CURRENT_LIST_DIR}/VisuTwinVizTargets.cmake")
+        set(VisuTwinViz_viz_FOUND TRUE)
+        if(TARGET visutwin::viz-c)
+            set(VisuTwinViz_capi_FOUND TRUE)
+        endif()
+    endif()
+endif()
 
 check_required_components(VisuTwinViz)

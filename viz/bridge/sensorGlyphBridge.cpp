@@ -702,7 +702,7 @@ namespace vis
         InstancedSensorGlyphResult& result,
         const SensorDataSet& data,
         const double queryTime,
-        const SensorGlyphParams& params)
+        const SensorGlyphParams& /*params*/)
     {
         const auto values = data.sampleAll(queryTime);
 

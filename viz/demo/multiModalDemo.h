@@ -9,7 +9,8 @@
 //   Mode 3 — Nucleon Electron Density (Volume) + Sensor Glyphs
 //   Mode 4 — In-Situ Replay (time-varying tornado via CoProcessingStore)
 //
-// Inspired by Inviwo's bundled datasets and visualization workspace patterns.
+// The scenes follow the patterns of Inviwo's bundled workspaces (https://inviwo.org); nothing of
+// Inviwo is linked or included, and all data here is procedural.
 //
 // Controls:
 //   1-4       switch visualization mode
@@ -30,5 +31,5 @@
 namespace vis
 {
     /// Return codes for the demo.
-    int runInviwoDemo();
+    int runMultiModalDemo();
 }

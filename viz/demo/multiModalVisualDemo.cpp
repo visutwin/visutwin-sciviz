@@ -24,7 +24,7 @@
 // procedural generators for Mode 1 (cloud density instead of thermal plume).
 //
 
-#include "inviwoVisualDemo.h"
+#include "multiModalVisualDemo.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -163,7 +163,7 @@ namespace vis
     //   PI/4  = 45° cap
     //   PI/2  = hemisphere
     //   PI    = full sphere
-    static std::shared_ptr<Mesh> createSphericalCapMesh(
+    [[maybe_unused]] static std::shared_ptr<Mesh> createSphericalCapMesh(
         GraphicsDevice* device,
         float radius,
         int latBands,
@@ -1034,12 +1034,12 @@ namespace vis
 
     // ── Main ─────────────────────────────────────────────────────────────
 
-    int runInviwoVisualDemo()
+    int runMultiModalVisualDemo()
     {
         log::init();
         log::set_level_debug();
 
-        spdlog::info("*** VisuTwin Inviwo Visual Demo Started ***");
+        spdlog::info("*** VisuTwin Multi-Modal Visual Demo Started ***");
 
         auto app = example::ExampleApp::create(
             {.title = "VisuTwin — Hurricane Isabel Multi-Modal Visualization", .width = 1280, .height = 900, .ui = true});
@@ -1165,7 +1165,7 @@ namespace vis
                 cacheConfig.prefetchAhead = 3;
                 cacheConfig.prefetchBehind = 1;
 
-                auto loader = [isabelCfg, subsample](int timestepIndex) -> std::shared_ptr<Volume3D> {
+                auto loader = [isabelCfg](int timestepIndex) -> std::shared_ptr<Volume3D> {
                     auto result = loadIsabelScalar(
                         IsabelVariable::Cloud, timestepIndex + 1, isabelCfg, subsample);
                     if (result.success && result.volume) {
@@ -1262,7 +1262,6 @@ namespace vis
         // Looking at the scene centre from a little above.
         auto& orbit = app->addOrbitCamera(initBbox,
             Vector3(center.getX(), center.getY() + sceneRadius * 0.3f, center.getZ() + initOrbitDist), 30.0f, 2.5f);
-        auto* camera = orbit.entity;
         auto* cameraComp = orbit.camera;
 
         // Set far clip large enough to see the entire scene
@@ -1350,7 +1349,7 @@ namespace vis
         int currentTfIndex = 7; // Start with turbo
 
         spdlog::info("");
-        spdlog::info("=== VisuTwin Inviwo Visual Demo Ready ===");
+        spdlog::info("=== VisuTwin Multi-Modal Visual Demo Ready ===");
         spdlog::info("Controls:");
         spdlog::info("  1-5       Switch visualization mode");
         spdlog::info("  C         Cycle transfer function preset");
@@ -1651,7 +1650,7 @@ namespace vis
             s_groundMaterial.reset();
         });
 
-        spdlog::info("*** VisuTwin Inviwo Visual Demo Finished ***");
+        spdlog::info("*** VisuTwin Multi-Modal Visual Demo Finished ***");
         return 0;
     }
 

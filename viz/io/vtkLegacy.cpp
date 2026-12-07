@@ -188,7 +188,6 @@ namespace vis::io
         std::vector<CellDescriptor> cells;
         std::vector<uint32_t> connectivity;
         std::vector<double> scalars, vectors;
-        int scalarComponents = 1;
         size_t pointCount = 0;
 
         // Reads "n type" then n * width numbers.
@@ -257,7 +256,6 @@ namespace vis::io
                 if (scalars.empty() && comps == 1) {
                     scalars = values;
                     out->scalarName = name;
-                    scalarComponents = 1;
                 }
             } else if (key == "VECTORS") {
                 const std::string name = in.token(), type = in.token();

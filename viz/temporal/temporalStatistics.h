@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include <spdlog/spdlog.h>
+#include "temporalLog.h"
 
 #include "../volume.h"
 #include "timestepCache.h"
@@ -100,7 +100,7 @@ namespace vis
             result.actualSamples = static_cast<int>(vols.size());
 
             if (vols.empty()) {
-                spdlog::warn("[TemporalStats] No cached timesteps in window [{},{}]", lo, hi);
+                VIS_TEMPORAL_LOG_WARN("[TemporalStats] No cached timesteps in window [{},{}]", lo, hi);
                 result.computeTimeMs = 0.0;
                 return result;
             }
@@ -135,7 +135,7 @@ namespace vis
             const auto t1 = std::chrono::steady_clock::now();
             result.computeTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-            spdlog::debug("[TemporalStats] {} over {} samples: {:.1f} ms",
+            VIS_TEMPORAL_LOG_DEBUG("[TemporalStats] {} over {} samples: {:.1f} ms",
                 temporalStatName(type), result.actualSamples, result.computeTimeMs);
 
             return result;

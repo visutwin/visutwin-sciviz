@@ -28,7 +28,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <spdlog/spdlog.h>
+#include "temporalLog.h"
 
 #include "../volume.h"
 #include "../types/vectorField3d.h"
@@ -125,7 +125,7 @@ namespace vis
 
             loaderThread_ = std::thread([this] { loaderLoop(); });
 
-            spdlog::info("[TimestepCache] Created: {} slots, {} total timesteps",
+            VIS_TEMPORAL_LOG_INFO("[TimestepCache] Created: {} slots, {} total timesteps",
                 config_.capacity, config_.totalTimesteps);
         }
 
@@ -256,7 +256,7 @@ namespace vis
                 loaderThread_.join();
             }
 
-            spdlog::info("[TimestepCache] Shutdown complete");
+            VIS_TEMPORAL_LOG_INFO("[TimestepCache] Shutdown complete");
         }
 
         [[nodiscard]] const TimestepCacheConfig& config() const { return config_; }
@@ -309,7 +309,7 @@ namespace vis
             if (found) {
                 auto& slot = *slots_[lruIdx];
                 std::unique_lock slotLock(slot.rwMutex);
-                spdlog::debug("[TimestepCache] Evicting timestep {} from slot {}",
+                VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Evicting timestep {} from slot {}",
                     slot.timestepIndex, lruIdx);
                 indexToSlot_.erase(slot.timestepIndex);
                 slot.reset();
@@ -317,14 +317,14 @@ namespace vis
             }
 
             // All slots are Loading — shouldn't happen normally
-            spdlog::warn("[TimestepCache] All slots busy, cannot evict");
+            VIS_TEMPORAL_LOG_WARN("[TimestepCache] All slots busy, cannot evict");
             return 0;
         }
 
         /// Background loader thread main loop.
         void loaderLoop()
         {
-            spdlog::debug("[TimestepCache] Loader thread started");
+            VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Loader thread started");
 
             while (!shutdownRequested_.load()) {
                 int timestepToLoad = -1;
@@ -368,7 +368,7 @@ namespace vis
                 }
 
                 // Load data (this is the expensive I/O operation)
-                spdlog::debug("[TimestepCache] Loading timestep {} into slot {}",
+                VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Loading timestep {} into slot {}",
                     timestepToLoad, slotIdx);
 
                 auto data = loader_(timestepToLoad);
@@ -384,10 +384,10 @@ namespace vis
                         slot.lastAccessFrame.store(
                             currentFrame_.load(std::memory_order_relaxed),
                             std::memory_order_relaxed);
-                        spdlog::debug("[TimestepCache] Timestep {} ready", timestepToLoad);
+                        VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Timestep {} ready", timestepToLoad);
                     } else {
                         // Load failed — reset slot
-                        spdlog::warn("[TimestepCache] Failed to load timestep {}",
+                        VIS_TEMPORAL_LOG_WARN("[TimestepCache] Failed to load timestep {}",
                             timestepToLoad);
                         std::unique_lock mapLock(mapMutex_);
                         indexToSlot_.erase(timestepToLoad);
@@ -396,7 +396,7 @@ namespace vis
                 }
             }
 
-            spdlog::debug("[TimestepCache] Loader thread exiting");
+            VIS_TEMPORAL_LOG_DEBUG("[TimestepCache] Loader thread exiting");
         }
 
         // Loader callback

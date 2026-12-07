@@ -73,14 +73,17 @@ visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-se
 visutwin_viz_add_unit_test(visutwin-viz-insitu-transport-tests insitu-transport
     insituTransportTests.cpp LABELS insitu)
 target_link_libraries(visutwin-viz-insitu-transport-tests PRIVATE visutwin::viz-insitu)
-visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component
-    isosurfaceComponentTests.cpp ENGINE LABELS engine)
-visutwin_viz_add_unit_test(visutwin-viz-streamlines-component-tests streamlines-component
-    streamlinesComponentTests.cpp ENGINE LABELS engine)
-visutwin_viz_add_unit_test(visutwin-viz-hyperstreamlines-component-tests hyperstreamlines-component
-    hyperstreamlinesComponentTests.cpp ENGINE LABELS engine)
-visutwin_viz_add_unit_test(visutwin-viz-field-components-tests field-components
-    fieldComponentsTests.cpp ENGINE LABELS engine)
+# viz's components on an engine (its null graphics device): when there is one.
+if(TARGET visutwin-viz)
+    visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component
+        isosurfaceComponentTests.cpp ENGINE LABELS engine)
+    visutwin_viz_add_unit_test(visutwin-viz-streamlines-component-tests streamlines-component
+        streamlinesComponentTests.cpp ENGINE LABELS engine)
+    visutwin_viz_add_unit_test(visutwin-viz-hyperstreamlines-component-tests hyperstreamlines-component
+        hyperstreamlinesComponentTests.cpp ENGINE LABELS engine)
+    visutwin_viz_add_unit_test(visutwin-viz-field-components-tests field-components
+        fieldComponentsTests.cpp ENGINE LABELS engine)
+endif()
 
 # The C API, from C99 on the null backend, with the engine's C API beside it.
 if(TARGET visutwin-viz-c)
@@ -93,7 +96,7 @@ endif()
 
 # The Metal marching cubes on this machine's GPU, in a hidden window (label gpu: needs a device
 # and a window system; `ctest -LE gpu` leaves it out).
-if(APPLE)
+if(TARGET visutwin-viz AND VISUTWIN_ENGINE_BACKEND_METAL)
     visutwin_viz_add_unit_test(visutwin-viz-gpu-marching-cubes-tests gpu-marching-cubes
         gpuMarchingCubesTests.cpp ENGINE LABELS gpu)
     # Volume rendering captured offscreen: the scene depth comes from the camera's own target.

@@ -85,4 +85,6 @@ FlyWire connectome data (https://flywire.ai) is neither included nor
 redistributed; data/flywire/README.md explains how to obtain it under
 FlyWire's own terms, or how to synthesise a stand-in. The IEEE Visualization
 2004 Contest "Hurricane Isabel" dataset read by viz/loaders/isabelDataLoader.h
-is likewise not included.
+is likewise not included. tools/fetch-datasets.sh downloads the sample volumes
+the examples read (boron, and the Isabel volumes in PVM form) from Inviwo's
+data folder (https://github.com/inviwo/inviwo), under the terms stated there.
