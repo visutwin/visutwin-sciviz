@@ -203,6 +203,7 @@ Built with `VISUTWIN_VIZ_BUILD_EXAMPLES=ON` (the presets turn it on), into
 | `visutwin-lic` | 3D line integral convolution as the detail of a volume | procedural |
 | `visutwin-hyperstreamlines` | A stress tensor field as hyperstreamlines | procedural |
 | `visutwin-navier-stokes` | Trajectories around the core of a Navier-Stokes blowup candidate | procedural |
+| `visutwin-vortex-anatomy` | 3D vortex reconnection: Q/$\lambda_2$ cores, dual FTLE ridges, stream ribbon, pathlines, critical points, slice and probe | procedural |
 | `visutwin-boron` | Lit volume rendering with an isosurface, axes and a legend | `tools/fetch-datasets.sh` |
 | `visutwin-isabel` | Three fields of Hurricane Isabel in one raymarch | `tools/fetch-datasets.sh` |
 | `visutwin-flywire` | Stream tubes through a fly-brain connectome field | `data/flywire/README.md` |
