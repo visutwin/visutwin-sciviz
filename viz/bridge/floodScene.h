@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Flood scene: terrain from a DEM, a GPU marching-cubes water isosurface, and sensor glyphs;
 // updateFloodWaterLevel() regenerates the water at a new level.

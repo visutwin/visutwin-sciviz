@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Cutting-plane dataflow node (CuttingPlane3D + ContourExtractor3D).
 // Input: volume (Volume3D). Outputs: 0 SliceImage2D, 1 SliceMesh (TF-coloured), 2 ContourLineSet.

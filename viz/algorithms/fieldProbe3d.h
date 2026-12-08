@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Point, line and plane probes of 3D scalar (Volume3D) and vector (VectorField3D) fields,
 // with derived quantities (speed, divergence, curl magnitude). Modelled on VTK vtkProbeFilter.

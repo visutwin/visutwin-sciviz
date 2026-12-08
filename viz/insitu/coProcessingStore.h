@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Lock-free co-processing store for same-process in-situ coupling: the simulation thread
 // stages a timestep and publishes it to the render thread under a frame pacing policy.

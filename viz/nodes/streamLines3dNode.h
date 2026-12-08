@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Dataflow node tracing 3D streamlines through any registered IVectorField3D.
 //

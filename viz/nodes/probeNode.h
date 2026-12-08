@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Dataflow node wrapping FieldProbe3D: samples an optional Volume3D and/or VectorField3D at a point,
 // along a line, or at a list of points, producing a ProbeResult3D.
 

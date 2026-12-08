@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Sensor data types (timestamped samples, interpolated time series, located sensors) and
 // SensorDataSourceNode, a dataflow node that outputs a SensorDataSet.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // 3D finite-time Lyapunov exponent (FTLE) field: seed a grid, advect by RK4 for time T, take the
 // flow-map gradient, FTLE = ln(sqrt(lambda_max(C))) / |T|. Ridges are Lagrangian coherent structures.
 // Shadden et al., Physica D 2005.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Heightfield2D + water level -> Volume3D that is +1 where water is (between terrain and water
 // level) and -1 elsewhere, with a one-voxel smooth transition; extract water at isovalue 0.

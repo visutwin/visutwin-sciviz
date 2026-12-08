@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Timeline playback and scrub state. Call update(dt) each frame and fillContext(ctx) to fill
 // EvalContext's temporal fields.

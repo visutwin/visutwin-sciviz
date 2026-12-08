@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // 3D integral lines (streamlines, pathlines) and per-vertex scalar channels.
 
 #pragma once

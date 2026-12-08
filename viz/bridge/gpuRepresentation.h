@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Marker base and concept for GPU representations held by DataHandle (a much simplified take on
 // Inviwo's DataRepresentation).

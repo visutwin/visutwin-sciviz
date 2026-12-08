@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Polylines to indexed tube meshes (positions, normals, UVs, per-vertex colours).
 // Inspired by Inviwo's TubeRendering / StreamRibbon processors.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Helpers connecting an in-situ data store to the pipeline: channel introspection, source-node
 // factories and value ranges for auto-scaling transfer functions.
 

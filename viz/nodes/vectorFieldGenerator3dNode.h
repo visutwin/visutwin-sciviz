@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Dataflow node wrapping procedural vector-field generators (tornado, Lorenz, ABC flow, ...),
 // producing an analytic or discretized field.
 

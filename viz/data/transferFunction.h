@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // 1D transfer functions (scalar -> RGBA via linearly interpolated stops) and opacity functions.
 // Loosely after Inviwo's TFPrimitiveSet, without UI, serialization or observers.

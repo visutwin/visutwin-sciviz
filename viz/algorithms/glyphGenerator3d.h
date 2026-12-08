@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Glyphs for vector and tensor fields: arrows, eigenvector-oriented ellipsoids and hedgehog
 // lines, each batched into one mesh coloured through a transfer function (upload via GlyphFieldBridge).

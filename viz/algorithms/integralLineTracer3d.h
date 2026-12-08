@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // 3D integral line tracer (streamline tracer).
 // Supports both discrete VectorField3D (trilinear sampling) and AnalyticVectorField3D.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Converts a cutting-plane SliceMesh (per-vertex TF colours) into engine Mesh + Material,
 // using the 18-float (72-byte) vertex layout shared with TubeMeshBridge.

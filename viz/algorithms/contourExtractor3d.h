@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Contour extraction for scalar fields: marching-squares isolines on a cutting plane, and
 // isosurfaces at several isovalues (wrapping MarchingCubes). After Maple (1990) and VTK

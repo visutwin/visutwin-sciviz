@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // GPU marching cubes: uploads a Volume3D to a 3D texture (cached by version), runs a Slang compute
 // kernel through the engine's Compute (any backend with compute) and wraps the output in engine
 // objects, like isosurfaceMeshBridge.

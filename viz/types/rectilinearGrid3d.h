@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Rectilinear 3D grids: structured (i,j,k) topology with explicit, monotonically increasing
 // per-axis coordinates (stretched CFD meshes). Sampling binary-searches each axis, then

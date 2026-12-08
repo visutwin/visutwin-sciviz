@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Heightfield2D to a viridis-coloured triangle mesh in the GlyphVertex layout (terrainMeshBridge.h).
 // An optional skirt hides the underside at oblique angles.
 

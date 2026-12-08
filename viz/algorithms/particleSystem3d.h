@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Particle system for dense flow visualization: CPU lifecycle and advection (ParticleSystem3D),
 // with a Metal compute path (MetalParticleComputePass) for millions of particles. Colour maps
 // normalized age (or speed) through a TransferFunction1D, fading alpha after fadeStart.

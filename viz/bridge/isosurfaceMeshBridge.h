@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Uploads an IsosurfaceMesh as an engine mesh and material, in the standard 14-float layout
 // (position, normal, uv0, tangent, uv1; no vertex colours).
 

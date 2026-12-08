@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Tornado streamtubes: an analytic vortex field, Halton seeds, RK4 streamlines and velocity-coloured
 // tubes (or wide lines).

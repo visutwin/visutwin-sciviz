@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 Arnis Lektauers
+
 cmake_minimum_required(VERSION 3.28)
 project(visutwin-viz VERSION 0.1.0 LANGUAGES C CXX)
 # The interactive programs are macOS bundles over an engine that links Apple's frameworks.

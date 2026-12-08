@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Curvilinear (body-fitted) 3D grids: structured (i,j,k) connectivity with explicit vertex
 // positions, i fastest. Point location inverts each cell's trilinear map by Newton iteration.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Analytic model of the self-similar Navier-Stokes blowup core (Section 2.1 of OpenAI's
 // Navier-Stokes writeup, September 2026): reproduces the geometry and tau scaling, not the

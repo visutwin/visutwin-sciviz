@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // City flood response twin: Ogre River DEM terrain, a GPU marching-cubes water surface, sensor
 // glyphs and a water-level slider.

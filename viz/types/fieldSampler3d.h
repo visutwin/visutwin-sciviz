@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Concepts for sampleable fields, and factories that turn any conforming grid into a
 // runtime VelocitySampler3D / ScalarSampler3D.

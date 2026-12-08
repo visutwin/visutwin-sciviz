@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Converts a TerrainMesh with per-vertex elevation colours into engine GPU resources.
 // Vertex layout: 18 interleaved floats (72 bytes): position3, normal3, uv0 2, tangent4, uv1 2, color4.

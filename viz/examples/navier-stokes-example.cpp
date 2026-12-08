@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Navier-Stokes blowup core (after Section 2.1 of OpenAI's Navier-Stokes writeup): trajectories
 // spiral in along a dividing plane and escape along the axis while the core collapses. The camera

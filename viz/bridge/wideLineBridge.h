@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // LineSet3D as engine wide lines: flat strips with per-point colour and width, the whole set in one
 // instanced draw. The cheap alternative to the tube bridge; pixel widths keep thin lines visible.
 //

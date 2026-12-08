@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // SENSEI-style in-situ coupling: a simulation pushes named channels each timestep through an
 // InSituAdaptor into a double-buffered InSituDataStore; InSituSourceNode feeds them to the dataflow graph.

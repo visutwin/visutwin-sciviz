@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // 3D symmetric tensor field on a structured grid, stored per voxel in Voigt order
 // {Sxx, Syy, Szz, Sxy, Sxz, Syz}, with eigendecomposition for tensor glyphs.

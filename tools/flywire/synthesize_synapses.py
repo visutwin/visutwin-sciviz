@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 Arnis Lektauers
 """
 synthesize_synapses.py — generate FlyWire-shaped synthetic synapse data.
 

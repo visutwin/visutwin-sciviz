@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Loader for .vf3 FlyWire signal-flow vector fields (tools/flywire/synapses_to_field.py).
 //

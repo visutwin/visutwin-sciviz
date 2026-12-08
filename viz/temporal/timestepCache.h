@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Thread-safe sliding-window + LRU cache of time-varying data, loaded and prefetched on a
 // background thread. The render thread reads Ready slots under a shared lock; the loader only

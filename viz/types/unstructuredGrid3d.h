@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Unstructured 3D grids of tetrahedra, pyramids, wedges and hexahedra (VTK vertex order, mixed),
 // with vertex-centered data and a lazily built point locator. Inspired by VTK's

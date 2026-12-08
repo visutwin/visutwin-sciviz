@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Binary "vtss" serialization of InSituDataStore::Snapshot for inter-process transport:
 // a 32-byte header, a directory of 32-byte chunk descriptors, then the chunk data.
 // Native little-endian numbers, length-prefixed strings.

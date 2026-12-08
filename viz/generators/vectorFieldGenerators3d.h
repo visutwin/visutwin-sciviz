@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Procedural 3D vector fields (tornado, Lorenz, ABC, vortex), usable as AnalyticVectorField3D::SampleFn.
 // Tornado and Lorenz inspired by Inviwo's tornadogenerator.cpp and lorenzsystem.cpp.
 

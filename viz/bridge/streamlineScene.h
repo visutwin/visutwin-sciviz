@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // A traced line set drawn as lit tube meshes or as cheap screen-space wide lines, switchable at runtime.
 //
 //   auto scene = vis::buildStreamlineScene(engine.get(), device, lines, params);

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // 3D streakline tracer: each global timestep injects a particle at every seed, advects all
 // particles with sub-stepped RK4, and culls those that leave the domain or grow too old.

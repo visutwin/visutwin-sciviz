@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Loader for Inviwo/V^3 PVM volume files (PVM, PVM2, PVM3, DDS-compressed v3d/v3e).
 // uint8 and big-endian uint16 voxels are normalized to [0, 1]; only the first component is kept.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Loader for the IEEE Vis 2004 contest "Hurricane Isabel" dataset: big-endian float32 files
 // named e.g. CLOUDf01.bin on a 500 x 500 x 100 grid (x = longitude fastest), 48 timesteps.
 

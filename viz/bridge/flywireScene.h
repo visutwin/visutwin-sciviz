@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // FlyWire connectome streamtubes: loads a signal-flow vector field (.vf3 from
 // tools/flywire/synapses_to_field.py) and traces RK4 streamlines into a tube mesh.
 // A visualization metaphor, not a biophysical simulation. The vector magnitude measures

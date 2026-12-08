@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // DDS volume decompressor for PVM files ("DDS v3d" / "DDS v3e"): run-length coded differential
 // bit streams with byte interleaving; the output is a plain PVM file.

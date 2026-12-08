@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // CPU marching cubes: Volume3D -> IsosurfaceMesh in world coordinates, with optional
 // central-difference normals. Vertices on shared edges are not deduplicated.

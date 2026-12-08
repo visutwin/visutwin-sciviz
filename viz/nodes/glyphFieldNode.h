@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Dataflow nodes turning fields into glyph meshes for GlyphFieldBridge: arrows, tensor ellipsoids
 // and hedgehog lines. Outputs are cached until the input field's version changes.

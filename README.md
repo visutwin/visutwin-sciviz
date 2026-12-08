@@ -109,7 +109,8 @@ engine only.
 |---|---|
 | macOS, Apple silicon, Metal | Built and tested; CI |
 | Linux, engine-free targets | CI (GCC 14) |
-| Linux, Vulkan | Builds are set up (`standalone-vulkan`) but not yet verified |
+| macOS, Vulkan over MoltenVK | Built and tested (`standalone-vulkan`) |
+| Linux, Vulkan | The same preset, in CI; not yet verified on a Linux machine |
 | Windows | Not yet |
 
 GPU marching cubes (`viz/algorithms/gpuMarchingCubes.h`) is a Slang kernel on

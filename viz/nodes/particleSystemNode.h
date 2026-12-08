@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Dataflow node running a ParticleSystem3D: advects particles through the input VectorField3D and
 // outputs ParticleRenderData each evaluate(). setUseContextTime takes timing from EvalContext.

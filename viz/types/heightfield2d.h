@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Regular DEM grid with a CRS-aware origin, bilinear sampling and box-average downsampling.
 // Row-major, row 0 is the southernmost; world X = xllcorner + col * cellsize, Y likewise, Z = elevation.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // FlyWire connectome streamtubes over a precomputed signal-flow field.
 //
 // Preprocess first:

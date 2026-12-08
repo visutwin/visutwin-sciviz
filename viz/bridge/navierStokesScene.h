@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Navier-Stokes blowup core scene: core field -> ring seeds -> RK4 trajectories -> StreamlineScene,
 // coloured by rotation rate (log ramp) or axial escape. The field is traced once; because it is

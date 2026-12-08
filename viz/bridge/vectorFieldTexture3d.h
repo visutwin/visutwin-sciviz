@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // GPU representation of a VectorField3D as a 3D texture (RGBA32F).
 // Channels: R = vx, G = vy, B = vz, A = magnitude.

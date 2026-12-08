@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Bridge: vis::SensorDataSet -> engine glyph meshes (sphere, arrow, cylinder).
 // Colour is per material, not per vertex, so each sensor can recolour independently over time.

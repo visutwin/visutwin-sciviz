@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Pathlines of a time-varying velocity field, dx/dt = v(x(t), t): time advances with each step.
 // The integrators live in odeIntegrator3d.h; this is the outer loop and termination.

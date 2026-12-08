@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // 3D vector field on a structured grid with trilinear sampling, plus an analytic (procedural) field.
 //

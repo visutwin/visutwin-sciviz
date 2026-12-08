@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Bridges GlyphMesh (triangles: arrows, ellipsoids) and GlyphLineMesh (hedgehog lines) to engine
 // meshes, using the 18-float vertex layout with vertex colours (shader variant bit 21).
 #pragma once

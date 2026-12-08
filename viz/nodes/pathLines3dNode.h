@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // 3D pathline dataflow node: seeds + time-varying velocity field -> LineSet3D, with time from
 // EvalContext. Analytic fields are sampled as v = f(x, t); other fields are treated as steady.

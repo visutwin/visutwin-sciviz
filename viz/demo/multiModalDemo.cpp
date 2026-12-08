@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Headless multi-modal demo: runs the CPU-side pipelines (streamtubes, isosurfaces, sensor glyphs,
 // in-situ replay) with no GPU and fails on empty results. Suitable for CI.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Bridges ParticleSystem3D to an engine point mesh (PRIMITIVE_POINTS, CPU-packed).
 // Vertex layout is the engine's 18-float one: position, normal (0,1,0), uv0 (age/lifetime, speed),

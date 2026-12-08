@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // TransferFunction1D as an Nx1 RGBA lookup texture for shaders.
 //

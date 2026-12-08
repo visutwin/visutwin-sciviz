@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Hurricane Isabel multi-modal demo: five scenes switchable with keys 1-5 (tornado streamtubes +
 // plume, tangle isosurface, nucleon shells + sensor glyphs, metaball + tangle, temporal Isabel cloud).

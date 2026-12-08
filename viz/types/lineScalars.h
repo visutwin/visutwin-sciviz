@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Per-point scalars over traced polylines, and their mapping to [0, 1] for colour/width ramps.
 //

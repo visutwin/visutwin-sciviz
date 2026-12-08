@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Temporal dataflow nodes over a TimestepCache: TemporalVolumeSourceNode (time-interpolated
 // Volume3D) and TemporalStatisticsNode (statistics over a sliding window). Both drive prefetching.

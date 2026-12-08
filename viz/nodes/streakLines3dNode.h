@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Dataflow node wrapping StreaklineTracer3D: inputs a vector field (or an external sampler) and a
 // SeedSet3D, advances the simulation as EvalContext time moves, outputs a LineSet3D.

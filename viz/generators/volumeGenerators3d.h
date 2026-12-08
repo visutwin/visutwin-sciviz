@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Procedural scalar volumes for demos (plume, metaballs, tangle, nucleon, cloud layer),
 // with values typically in [0, 1].

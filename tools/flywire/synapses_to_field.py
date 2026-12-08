@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 Arnis Lektauers
 """
 synapses_to_field.py — rasterize a FlyWire synapse table into a 3D vector field.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Interpolation between cached timesteps (Nearest, Linear, C1 Catmull-Rom), for Volume3D and
 // VectorField3D.

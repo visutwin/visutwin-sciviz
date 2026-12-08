@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Cutting plane through a scalar volume: a sampled 2D slice image and a transfer-function
 // coloured mesh (TubeMeshBridge vertex layout, PC_FEATURE_VERTEX_COLORS path).

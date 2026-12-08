@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Shared Vec3f math for grid types and sampling algorithms.
 
 #pragma once

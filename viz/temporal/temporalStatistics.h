@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Per-voxel statistics (mean, variance, min/max, dV/dt, z-score anomaly, ...) over a sliding
 // window of cached timesteps, as a Volume3D. CPU only.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Time-varying 3D samplers v(x, t) for pathline tracing, from an analytic field, the frames of a
 // TimeSeries (snapshot pairs and lists are frames too) or a TimestepCache. Interpolation is pointwise (trilinear in space, linear in

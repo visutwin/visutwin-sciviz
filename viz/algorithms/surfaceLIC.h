@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // CPU image-space Line Integral Convolution: noise convolved along streamlines of a 2D velocity
 // image (the GPU path is MetalLICPass). Supports animated LIC and contrast stretching.

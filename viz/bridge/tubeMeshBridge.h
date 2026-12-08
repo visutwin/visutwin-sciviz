@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // Bridges a TubeMesh to an engine Mesh/MeshInstance with vertex colours.
 //
 // Vertex layout, 18 floats (72 bytes): position3, normal3, uv0 2, tangent4,

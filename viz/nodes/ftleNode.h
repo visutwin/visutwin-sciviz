@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // Dataflow node computing a 3D FTLE Volume3D (for LCS isosurfaces) from a vector field input, or
 // from an external time-varying sampler (e.g. TimestepCache-backed) set with setExternalSampler.

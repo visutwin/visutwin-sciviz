@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 //
 // A handle to shared CPU data (Volume3D, VectorField3D, ...) that lazily creates GPU
 // representations and recreates them when the data's `version` advances. A much simplified take on

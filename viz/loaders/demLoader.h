@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
 // ESRI ASCII Grid (.asc) DEM loader into a Heightfield2D. Rows are flipped so row 0 is south.
 
 #pragma once
