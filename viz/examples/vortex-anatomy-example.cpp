@@ -738,7 +738,8 @@ int main(const int argc, char** argv)
 
     // Readout.
     const Color muted(0.55f, 0.62f, 0.72f, 1.0f);
-    ui::Panel* readout = app->kit()->createPanel(app->uiScreen(), {.offset = Vector2(16.0f, 16.0f), .width = 330.0f, .titleBar = false});
+    ui::Panel* readout = app->kit()->createPanel(app->uiScreen(),
+        {.offset = Vector2(16.0f, 16.0f), .width = 330.0f, .titleBar = false, .opacity = 0.5f});
     readout->label("Vortex Anatomy", {.bold = true, .color = Color(0.94f, 0.96f, 0.98f, 1.0f)});
     ui::Label* modeText = readout->label("");
     ui::Label* timeText = readout->label("", {.color = muted});

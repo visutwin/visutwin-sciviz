@@ -4,6 +4,10 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 
+![Two reconnecting vortex tubes with their cores, FTLE ridges, a stream surface, pathlines, critical points, a contour slice and a line probe](docs/vortex-anatomy.png)
+
+*The `visutwin-vortex-anatomy` example: every layer is a component of one scene.*
+
 **Scientific and in-situ visualization for digital twins: the `visutwin-sciviz`
 layer of the VisuTwin stack, GPU-native and built on
 [VisuTwin Engine](https://github.com/visutwin/visutwin-engine).** Volume
