@@ -880,24 +880,27 @@ vt_status vtv_time_series_get_info(vt_engine* engine, const vtv_time_series seri
         if (const vt_status status = seriesOf(engine, series, target); status != VT_OK) {
             return status;
         }
-        if (!out || out->size < sizeof(vtv_time_series_info)) {
+        // A caller built before dataset_count has the struct up to it.
+        if (!out || out->size < offsetof(vtv_time_series_info, dataset_count)) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "no output, or its size is not set");
         }
-        const auto volumes = target.volumes->frames();
-        const auto fields = target.fields->frames();
-        out->volume_count = volumes.size();
-        out->vector_field_count = fields.size();
-        out->time_min = out->time_max = 0.0;
-        if (!volumes.empty() && !fields.empty()) {
-            out->time_min = std::min(volumes.front().time, fields.front().time);
-            out->time_max = std::max(volumes.back().time, fields.back().time);
-        } else if (!volumes.empty()) {
-            out->time_min = volumes.front().time;
-            out->time_max = volumes.back().time;
-        } else if (!fields.empty()) {
-            out->time_min = fields.front().time;
-            out->time_max = fields.back().time;
+        out->volume_count = target.volumes->size();
+        out->vector_field_count = target.fields->size();
+        if (out->size >= sizeof(vtv_time_series_info)) {
+            out->dataset_count = target.dataSets->size();
         }
+        bool any = false;
+        out->time_min = out->time_max = 0.0;
+        const auto span = [&](const bool has, const double from, const double to) {
+            if (has) {
+                out->time_min = any ? std::min(out->time_min, from) : from;
+                out->time_max = any ? std::max(out->time_max, to) : to;
+                any = true;
+            }
+        };
+        span(!target.volumes->empty(), target.volumes->timeMin(), target.volumes->timeMax());
+        span(!target.fields->empty(), target.fields->timeMin(), target.fields->timeMax());
+        span(!target.dataSets->empty(), target.dataSets->timeMin(), target.dataSets->timeMax());
         return VT_OK;
     });
 }
@@ -996,8 +999,10 @@ vt_status vtv_dataset_set_array(vt_engine* engine, const vtv_dataset set, const 
             target->set(name, vis::DataSet::Vector(field->second));
         } else if (const auto tensor = volumes->tensors.find(data); tensor != volumes->tensors.end()) {
             target->set(name, vis::DataSet::Tensor(tensor->second));
+        } else if (const auto grid = volumes->grids.find(data); grid != volumes->grids.end()) {
+            target->set(name, vis::DataSet::Grid(grid->second.field));
         } else {
-            return fail(VT_ERROR_NOT_FOUND, "no volume, vector field or tensor field " + std::to_string(data) + " in this engine");
+            return fail(VT_ERROR_NOT_FOUND, "no volume, field or grid " + std::to_string(data) + " in this engine");
         }
         return VT_OK;
     });

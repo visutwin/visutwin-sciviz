@@ -700,7 +700,7 @@ namespace vis
                 "The named arrays of one result, for the other viz components on the entity: at every update "
                 "the scalar picked goes to isosurface, volumeRender, slice and probe; the vector to streamlines, "
                 "streamSurface, glyphs and probe; the tensor to hyperstreamlines, and to glyphs when no vector "
-                "is picked. The set is given from C++ (DataSetSource::setDataSet) or by a timeSeries of data "
+                "is picked; the grid to unstructuredGrid. The set is given from C++ (DataSetSource::setDataSet) or by a timeSeries of data "
                 "sets on the entity. Draws nothing; a script on the script component.",
                 [](Entity& entity) { return scriptOf<S>(entity); });
             type.component(addScript<S>, removeScript<S>);
@@ -714,15 +714,20 @@ namespace vis
                 .property("tensor", [](const S& s) { return std::string(s.tensor()); },
                     [](S& s, const std::string& value) { s.setTensor(value); })
                     .describe("Empty for the set's first tensor array.")
+                .property("grid", [](const S& s) { return std::string(s.grid()); },
+                    [](S& s, const std::string& value) { s.setGrid(value); })
+                    .describe("Empty for the set's first array on an unstructured grid.")
                 .property("activeScalar", [](const S& s) { return std::string(s.activeScalar()); })
                     .describe("What was handed out at the last update; empty for none.")
                 .property("activeVector", [](const S& s) { return std::string(s.activeVector()); })
                 .property("activeTensor", [](const S& s) { return std::string(s.activeTensor()); })
+                .property("activeGrid", [](const S& s) { return std::string(s.activeGrid()); })
                 .property("arrayCount", &S::arrayCount)
                 .property("scalarNames", [](const S& s) { return s.names(DataSet::Kind::Scalar); })
                     .describe("Space-separated, in the order added.")
                 .property("vectorNames", [](const S& s) { return s.names(DataSet::Kind::Vector); })
-                .property("tensorNames", [](const S& s) { return s.names(DataSet::Kind::Tensor); });
+                .property("tensorNames", [](const S& s) { return s.names(DataSet::Kind::Tensor); })
+                .property("gridNames", [](const S& s) { return s.names(DataSet::Kind::Grid); });
         }
 
         void registerUnstructuredGrid(PropertyRegistry& registry)

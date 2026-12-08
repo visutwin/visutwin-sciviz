@@ -751,6 +751,26 @@ int main()
         engine->update(frame);
         check(glyphs->tensorField() == tensors, "without one, glyphs take the tensors");
 
+        // Scalars on an unstructured grid go to the entity's unstructuredGrid.
+        {
+            auto* cells = added<UnstructuredGrid>(*e, "unstructuredGrid");
+            auto mesh = std::make_shared<UnstructuredScalarField3D>(
+                mixedGrid<UnstructuredScalarField3D>([](const Vec3f& p) { return p[0]; }, 4));
+            mesh->version = 1;
+            set->set("height", DataSet::Grid(mesh));
+            engine->update(frame);
+            check(cells && cells->field() == mesh && read<std::string>(*e, "dataSet.activeGrid") == "height" &&
+                      read<std::string>(*e, "dataSet.gridNames") == "height" && read<int>(*e, "unstructuredGrid.cellCount") > 0,
+                "an unstructured grid in the set goes to the unstructuredGrid");
+            write(*e, "dataSet.grid", std::string("nothing"));
+            engine->update(frame);
+            check(cells && cells->field() == mesh && read<std::string>(*e, "dataSet.activeGrid").empty(),
+                "a grid name the set does not hold hands nothing out");
+            write(*e, "dataSet.grid", std::string());
+            set->remove("height");
+            if (cells) cells->setField(nullptr);
+        }
+
         // A series of data sets through the entity's timeSeries.
         auto* series = added<TimeSeriesSource>(*e, "timeSeries");
         auto later = std::make_shared<DataSet>();

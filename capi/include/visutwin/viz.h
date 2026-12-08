@@ -190,8 +190,9 @@ typedef struct vtv_time_series_info
     uint32_t size;              /* sizeof(vtv_time_series_info) */
     uint64_t volume_count;      /* frames held now */
     uint64_t vector_field_count;
-    double time_min;            /* over both kinds; 0 with no frames */
+    double time_min;            /* over every kind; 0 with no frames */
     double time_max;
+    uint64_t dataset_count;     /* frames pushed with vtv_time_series_push_dataset */
 } vtv_time_series_info;
 
 VTV_API vt_status vtv_time_series_get_info(vt_engine* engine, vtv_time_series series, vtv_time_series_info* out);
@@ -207,7 +208,7 @@ VTV_API vt_status vtv_entity_set_time_series(vt_engine* engine, vt_entity entity
 
 /* The named arrays of one result, for the components of an entity with a dataSet
  * (vt_component_add(..., "dataSet")): what each shows is picked by name through the properties
- * dataSet.scalar, dataSet.vector and dataSet.tensor (empty: the first of its kind).
+ * dataSet.scalar, dataSet.vector, dataSet.tensor and dataSet.grid (empty: the first of its kind).
  *
  *     vtv_dataset_create(engine, &set);
  *     vtv_dataset_set_array(engine, set, "pressure", volume);
@@ -218,7 +219,7 @@ typedef uint64_t vtv_dataset;
 
 VTV_API vt_status vtv_dataset_create(vt_engine* engine, vtv_dataset* out);
 
-/** Adds `data` (a vtv_volume, vtv_vector_field or vtv_tensor_field) under `name`, replacing the
+/** Adds `data` (a vtv_volume, vtv_vector_field, vtv_tensor_field or vtv_unstructured_grid) under `name`, replacing the
  *  array of that name. The array is shared, not copied: a later vtv_volume_update shows.
  *  VT_ERROR_INVALID_ARGUMENT for an empty name, VT_ERROR_NOT_FOUND for no such data. */
 VTV_API vt_status vtv_dataset_set_array(vt_engine* engine, vtv_dataset set, const char* name, uint64_t data);

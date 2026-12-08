@@ -83,6 +83,21 @@ int main()
               set.names()[1] == "velocity",
         "a name is held once: set again as another kind, it is replaced in its place");
 
+    // Scalars on an unstructured grid are a kind of their own.
+    {
+        auto mesh = std::make_shared<UnstructuredScalarField3D>();
+        mesh->positions = {{0.0f, 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+        mesh->values = {0.0f, 1.0f, 2.0f, 3.0f};
+        mesh->cells = {{CellType::Tetrahedron, 0}};
+        mesh->connectivity = {0, 1, 2, 3};
+        mesh->updateDomain();
+        check(set.set("mesh", DataSet::Grid(mesh)) && set.kind("mesh") == DataSet::Kind::Grid && set.grid("mesh") == mesh &&
+                  !set.scalar("mesh") && set.first(DataSet::Kind::Grid) == "mesh" && set.names(DataSet::Kind::Grid).size() == 1 &&
+                  set.bounds().max[0] == 5.0f,
+            "an unstructured grid is held by name too, and the box grows to it");
+        set.remove("mesh");
+    }
+
     const uint64_t held = set.version();
     check(set.remove("velocity") && !set.remove("velocity") && !set.has("velocity") && set.size() == 3 && set.version() != held,
         "an array is removed once");

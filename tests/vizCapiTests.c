@@ -1248,6 +1248,19 @@ int main(void)
                     vtv_entity_set_time_series(engine, result, steps) == VT_OK && vt_update(engine, dt) == VT_OK &&
                     vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, result, "probe.value") - 2.0f) < 1e-5f,
                     "pushed into a time series as it stands at each step: the latest is shown");
+                {
+                    vtv_time_series_info held;
+                    struct { uint32_t size; uint64_t volume_count, vector_field_count; double time_min, time_max; } older;
+                    memset(&held, 0, sizeof(held));
+                    held.size = sizeof(held);
+                    older.size = sizeof(older);
+                    older.volume_count = 7;
+                    check(vtv_time_series_get_info(engine, steps, &held) == VT_OK && held.dataset_count == 2 && held.volume_count == 0 &&
+                        held.time_min == 0.0 && held.time_max == 1.0,
+                        "the series' info counts its data sets and spans their times");
+                    check(vtv_time_series_get_info(engine, steps, (vtv_time_series_info*)&older) == VT_OK && older.volume_count == 0 &&
+                        older.time_max == 1.0, "a caller with the struct as it was before the count is still answered");
+                }
                 check(vt_set_float(engine, result, property("timeSeries.time"), 0.0f) == VT_OK && vt_update(engine, dt) == VT_OK &&
                     vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, result, "probe.value") - 1.0f) < 1e-5f,
                     "and the earlier step at its time, unchanged by what the set became");
@@ -1337,6 +1350,22 @@ int main(void)
             gdesc.connectivity_count = 15;
             check(vtv_unstructured_grid_create(engine, &gdesc, &loaded) == VT_ERROR_INVALID_ARGUMENT,
                 "and so is a connectivity that is not the cells' point counts added up");
+            {
+                vtv_dataset parts = 0;
+                vt_entity holder = 0;
+                char text[64];
+                size_t length = 0;
+                check(vtv_dataset_create(engine, &parts) == VT_OK && vtv_dataset_set_array(engine, parts, "height", mesh) == VT_OK &&
+                    vt_entity_create(engine, 0, "Holder", &holder) == VT_OK && vt_component_add(engine, holder, "dataSet") == VT_OK &&
+                    vt_component_add(engine, holder, "unstructuredGrid") == VT_OK &&
+                    vtv_entity_set_dataset(engine, holder, parts) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    intProperty(engine, holder, "unstructuredGrid.cellCount") == 2 &&
+                    vt_get_string(engine, holder, property("dataSet.activeGrid"), text, sizeof(text), &length) == VT_OK &&
+                    strcmp(text, "height") == 0,
+                    "an unstructured grid in a data set is drawn by the entity's unstructuredGrid");
+                vt_entity_destroy(engine, holder);
+                vtv_dataset_release(engine, parts);
+            }
             check(vtv_entity_set_unstructured_grid(engine, plane, mesh) == VT_ERROR_NO_TARGET &&
                 vtv_entity_set_unstructured_grid(engine, cells, 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
                 intProperty(engine, cells, "unstructuredGrid.cellCount") == 0,

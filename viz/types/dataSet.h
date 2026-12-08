@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// A data set: the named arrays of one result (scalar volumes, vector fields, tensor fields) held
-// together, so what is shown is picked by name. Each array keeps its own sampling; the set's box
+// A data set: the named arrays of one result (scalar volumes, vector fields, tensor fields,
+// scalars on an unstructured grid) held together, so what is shown is picked by name. Each array keeps its own sampling; the set's box
 // is the union of theirs. A name is held once, whatever its kind.
 //
 //   DataSet set;
@@ -23,6 +23,7 @@
 
 #include "../volume.h"
 #include "tensorField3d.h"
+#include "unstructuredGrid3d.h"
 #include "vectorField3d.h"
 
 namespace vis
@@ -35,12 +36,14 @@ namespace vis
             None = 0,
             Scalar = 1,
             Vector = 2,
-            Tensor = 3
+            Tensor = 3,
+            Grid = 4    ///< Scalars on an unstructured grid.
         };
 
         using Scalar = std::shared_ptr<const Volume3D>;
         using Vector = std::shared_ptr<const VectorField3D>;
         using Tensor = std::shared_ptr<const TensorField3D>;
+        using Grid = std::shared_ptr<const UnstructuredScalarField3D>;
 
         /// Display metadata only.
         std::string name;
@@ -50,6 +53,7 @@ namespace vis
         bool set(const std::string_view array, Scalar data) { return put(array, std::move(data)); }
         bool set(const std::string_view array, Vector data) { return put(array, std::move(data)); }
         bool set(const std::string_view array, Tensor data) { return put(array, std::move(data)); }
+        bool set(const std::string_view array, Grid data) { return put(array, std::move(data)); }
 
         bool remove(const std::string_view array)
         {
@@ -84,6 +88,7 @@ namespace vis
         [[nodiscard]] Scalar scalar(const std::string_view array) const { return get<Scalar>(array); }
         [[nodiscard]] Vector vector(const std::string_view array) const { return get<Vector>(array); }
         [[nodiscard]] Tensor tensor(const std::string_view array) const { return get<Tensor>(array); }
+        [[nodiscard]] Grid grid(const std::string_view array) const { return get<Grid>(array); }
 
         /// In the order added; Kind::None for all.
         [[nodiscard]] std::vector<std::string> names(const Kind kind = Kind::None) const
@@ -137,7 +142,7 @@ namespace vis
         struct Entry
         {
             std::string name;
-            std::variant<Scalar, Vector, Tensor> data;
+            std::variant<Scalar, Vector, Tensor, Grid> data;
         };
 
         [[nodiscard]] std::vector<Entry>::const_iterator find(const std::string_view array) const

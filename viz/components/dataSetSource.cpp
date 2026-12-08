@@ -12,6 +12,7 @@
 #include "slice.h"
 #include "streamSurface.h"
 #include "streamlines.h"
+#include "unstructuredGrid.h"
 #include "volumeRender.h"
 #include "../algorithms/lic3d.h"
 
@@ -52,6 +53,7 @@ namespace vis
         _activeScalar.clear();
         _activeVector.clear();
         _activeTensor.clear();
+        _activeGrid.clear();
         Entity* e = entity();
         if (!_set || !e) {
             return;
@@ -92,6 +94,14 @@ namespace vis
             if (auto* s = sibling<HyperStreamlines>(*e)) s->setField(tensor);
             if (!vector) {
                 if (auto* s = sibling<Glyphs>(*e)) s->setTensorField(tensor);
+            }
+        }
+        const std::string gridName = _grid.empty() ? _set->first(DataSet::Kind::Grid) : _grid;
+        if (const DataSet::Grid grid = _set->grid(gridName)) {
+            _activeGrid = gridName;
+            // A grid says nothing of its scalars: the array's name stands for the quantity.
+            if (auto* s = sibling<UnstructuredGrid>(*e)) {
+                if (s->field() != grid) s->setField(grid, gridName);
             }
         }
         // A probe reads the scalar when there are both.
