@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "core/math/color.h"
 #include "core/math/vector2.h"
@@ -419,8 +420,10 @@ namespace vis::example
             const std::function<void(float)>& onFrame = {})
         {
             frameTime();
+            loadScriptedKeys();
             while (true) {
                 _engine->waitForNextFrame();
+                pushScriptedKeys();
                 if (!pollEvents(onEvent)) {
                     break;
                 }
@@ -435,6 +438,55 @@ namespace vis::example
 
     private:
         ExampleApp() : _lastCounter(SDL_GetPerformanceCounter()) {}
+
+        // Keys pressed without a keyboard, to drive an example from a script:
+        // VISUTWIN_EXAMPLE_KEYS="2:Space 4.5:] 8:Escape" presses each (SDL's key names) that many
+        // seconds after run() starts.
+        struct ScriptedKey
+        {
+            double at = 0.0;
+            SDL_Keycode key = SDLK_UNKNOWN;
+        };
+        void loadScriptedKeys()
+        {
+            _scriptedFrom = SDL_GetPerformanceCounter();
+            const char* script = std::getenv("VISUTWIN_EXAMPLE_KEYS");
+            if (!script) {
+                return;
+            }
+            const std::string text(script);
+            for (size_t at = 0; at < text.size();) {
+                const size_t end = std::min(text.find(' ', at), text.size());
+                const std::string item = text.substr(at, end - at);
+                at = end + 1;
+                const size_t colon = item.find(':');
+                if (item.empty() || colon == std::string::npos) {
+                    continue;
+                }
+                const SDL_Keycode key = SDL_GetKeyFromName(item.substr(colon + 1).c_str());
+                if (key == SDLK_UNKNOWN) {
+                    spdlog::warn("VISUTWIN_EXAMPLE_KEYS: no key is named '{}'", item.substr(colon + 1));
+                    continue;
+                }
+                _scriptedKeys.push_back({std::atof(item.substr(0, colon).c_str()), key});
+            }
+            std::stable_sort(_scriptedKeys.begin(), _scriptedKeys.end(), [](const ScriptedKey& a, const ScriptedKey& b) { return a.at < b.at; });
+        }
+        void pushScriptedKeys()
+        {
+            const double now = static_cast<double>(SDL_GetPerformanceCounter() - _scriptedFrom) /
+                               static_cast<double>(SDL_GetPerformanceFrequency());
+            while (_scriptedNext < _scriptedKeys.size() && _scriptedKeys[_scriptedNext].at <= now) {
+                SDL_Event event{};
+                event.type = SDL_EVENT_KEY_DOWN;
+                event.key.key = _scriptedKeys[_scriptedNext++].key;
+                event.key.down = true;
+                SDL_PushEvent(&event);
+            }
+        }
+        std::vector<ScriptedKey> _scriptedKeys;
+        size_t _scriptedNext = 0;
+        uint64_t _scriptedFrom = 0;
 
         // True when the key was a standard one or none; false for Escape.
         bool standardKey(const SDL_Keycode key)
