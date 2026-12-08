@@ -62,7 +62,6 @@ namespace vis
 
         const int vertexCount = static_cast<int>(sliceMesh.vertexCount());
         constexpr int floatsPerVertex = 18;  // pos3+normal3+uv02+tangent4+uv12+color4
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 72
 
         FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);

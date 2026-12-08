@@ -57,7 +57,6 @@ namespace vis
         if (!device || terrainMesh.empty()) return result;
 
         constexpr int floatsPerVertex = 18;
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
         FloatBytes interleaved;
         interleaved.reserve(terrainMesh.vertexCount() * floatsPerVertex);

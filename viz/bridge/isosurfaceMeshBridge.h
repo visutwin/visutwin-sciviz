@@ -61,7 +61,6 @@ namespace vis
 
         const int vertexCount = static_cast<int>(isoMesh.vertexCount());
         constexpr int floatsPerVertex = 14; // pos3 + normal3 + uv02 + tangent4 + uv12
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
         FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);

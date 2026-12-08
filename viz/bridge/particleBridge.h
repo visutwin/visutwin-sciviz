@@ -70,7 +70,6 @@ namespace vis
 
         const auto particleCount = static_cast<int>(renderData.size());
         constexpr int floatsPerVertex = 18;
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float)); // 72
 
         FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(particleCount) * floatsPerVertex);

@@ -9,7 +9,6 @@ namespace vis
     namespace detail
     {
         constexpr int kFloatsPerVertex = 14;
-        constexpr int kBytesPerVertex = kFloatsPerVertex * static_cast<int>(sizeof(float));
 
         /// Packs one vertex into the 14-float interleaved layout.
         inline void pushVertex(

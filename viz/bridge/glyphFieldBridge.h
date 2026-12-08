@@ -89,7 +89,6 @@ namespace vis
         if (!device || glyphMesh.empty()) return result;
 
         constexpr int floatsPerVertex = 18;
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
         FloatBytes interleaved;
         interleaved.reserve(glyphMesh.vertexCount() * floatsPerVertex);
@@ -185,7 +184,6 @@ namespace vis
         if (!device || lineMesh.empty()) return result;
 
         constexpr int floatsPerVertex = 18;
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
         FloatBytes interleaved;
         interleaved.reserve(lineMesh.vertexCount() * floatsPerVertex);

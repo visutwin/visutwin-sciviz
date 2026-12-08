@@ -63,7 +63,6 @@ namespace vis
 
         const int vertexCount = static_cast<int>(tubeMesh.vertexCount());
         constexpr int floatsPerVertex = 18;
-        constexpr int bytesPerVertex = floatsPerVertex * static_cast<int>(sizeof(float));
 
         FloatBytes interleaved;
         interleaved.reserve(static_cast<size_t>(vertexCount) * floatsPerVertex);
