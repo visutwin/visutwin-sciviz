@@ -1,5 +1,6 @@
-// GPU marching cubes: uploads a Volume3D to a 3D texture (cached by version), runs the Metal
-// compute pass and wraps the output in engine objects, like isosurfaceMeshBridge.
+// GPU marching cubes: uploads a Volume3D to a 3D texture (cached by version), runs a Slang compute
+// kernel through the engine's Compute (any backend with compute) and wraps the output in engine
+// objects, like isosurfaceMeshBridge.
 //
 //   GpuMarchingCubes gpuMC(device);
 //   auto result = gpuMC.extract(volume, params, matParams);
@@ -7,33 +8,29 @@
 
 #pragma once
 
-// Metal only; without it, extract on the CPU (marchingCubes.h, flyingEdges3d.h).
-#if !defined(VISUTWIN_HAS_METAL)
-#error "viz/algorithms/gpuMarchingCubes.h needs a visutwin-engine built with the Metal backend"
-#endif
-
 #include <algorithm>
 #include <chrono>
-#include <cmath>
+#include <cstdint>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <vector>
 
 #include "marchingCubes.h"
+#include "marchingCubesTables.h"
 #include "../volume.h"
 #include "../bridge/isosurfaceMeshBridge.h"
 #include "../bridge/volumeTexture3d.h"
 
-#include "platform/graphics/metal/metalMarchingCubesPass.h"
-#include "platform/graphics/metal/metalGraphicsDevice.h"
+#include "platform/graphics/compute.h"
 #include "platform/graphics/graphicsDevice.h"
+#include "platform/graphics/shader.h"
 #include "platform/graphics/vertexBuffer.h"
 #include "platform/graphics/vertexFormat.h"
 #include "platform/graphics/constants.h"
 #include "scene/mesh.h"
 #include "scene/meshInstance.h"
 #include "scene/materials/standardMaterial.h"
+#include "scene/shader-lib/slangShaders.h"
 #include "core/shape/boundingBox.h"
 #include "core/math/vector3.h"
 
@@ -41,19 +38,176 @@
 
 namespace vis
 {
-    /// GPU marching-cubes extraction with a cached volume texture. Main rendering thread only.
+    namespace detail
+    {
+        // One kernel for both passes: with no capacity it only counts, else it takes its slots
+        // from the same counter and writes. Bindings follow compute.h's name-ordered table.
+        inline constexpr const char* kMarchingCubesSlang = R"slang(
+struct McParams
+{
+    uint4 dims;       // xyz: samples, w: vertices the output holds (0: count only)
+    float4 origin;    // xyz: domain min, w: isovalue
+    float4 spacing;   // xyz: sample spacing, w: != 0 flips the facing
+};
+
+[[vk::binding(0, 0)]] RWStructuredBuffer<uint> counter : register(u0);
+[[vk::binding(1, 0)]] RWStructuredBuffer<int> triTable : register(u1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> vertices : register(u2);
+[[vk::binding(3, 0)]] Texture3D<float> volume : register(t0);
+[[vk::binding(4, 0)]] ConstantBuffer<McParams> params : register(b3);
+
+static const int3 kCorner[8] = {
+    int3(0, 0, 0), int3(1, 0, 0), int3(1, 1, 0), int3(0, 1, 0),
+    int3(0, 0, 1), int3(1, 0, 1), int3(1, 1, 1), int3(0, 1, 1)
+};
+static const int2 kEdge[12] = {
+    int2(0, 1), int2(1, 2), int2(2, 3), int2(3, 0), int2(4, 5), int2(5, 6),
+    int2(6, 7), int2(7, 4), int2(0, 4), int2(1, 5), int2(2, 6), int2(3, 7)
+};
+
+float value(int3 p)
+{
+    return volume.Load(int4(clamp(p, int3(0, 0, 0), int3(params.dims.xyz) - 1), 0));
+}
+
+// Central differences in world units, one-sided at the walls.
+float3 gradient(int3 p)
+{
+    const int3 last = int3(params.dims.xyz) - 1;
+    const int3 lo = max(p - 1, int3(0, 0, 0));
+    const int3 hi = min(p + 1, last);
+    const float3 span = max(float3(hi - lo), float3(1.0, 1.0, 1.0)) * params.spacing.xyz;
+    return float3(
+        value(int3(hi.x, p.y, p.z)) - value(int3(lo.x, p.y, p.z)),
+        value(int3(p.x, hi.y, p.z)) - value(int3(p.x, lo.y, p.z)),
+        value(int3(p.x, p.y, hi.z)) - value(int3(p.x, p.y, lo.z))) / span;
+}
+
+[shader("compute")]
+[numthreads(4, 4, 4)]
+void marchingCubesMain(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id + 1u >= params.dims.xyz)) {
+        return;
+    }
+    const int3 cell = int3(id);
+    const float iso = params.origin.w;
+
+    float v[8];
+    uint cubeIndex = 0u;
+    for (int c = 0; c < 8; ++c) {
+        v[c] = value(cell + kCorner[c]);
+        if (v[c] >= iso) {
+            cubeIndex |= 1u << uint(c);
+        }
+    }
+    const uint row = cubeIndex * 16u;
+
+    uint count = 0u;
+    while (count < 15u && triTable[row + count] >= 0) {
+        count += 3u;
+    }
+    if (count == 0u) {
+        return;
+    }
+
+    uint base;
+    InterlockedAdd(counter[0], count, base);
+    if (base + count > params.dims.w) {
+        return;
+    }
+
+    const bool flip = params.spacing.w != 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        // The table winds toward higher values; the normals point toward lower ones unless
+        // flipped. Reversed to agree, so a triangle's front is the side it is lit on.
+        const uint corner = i % 3u;
+        const uint source = flip || corner == 0u ? i : i + 3u - 2u * corner;
+        const int2 ends = kEdge[triTable[row + source]];
+        const float denom = v[ends.y] - v[ends.x];
+        const float t = abs(denom) < 1.0e-10 ? 0.5 : clamp((iso - v[ends.x]) / denom, 0.0, 1.0);
+
+        const int3 a = cell + kCorner[ends.x];
+        const int3 b = cell + kCorner[ends.y];
+        const float3 position = params.origin.xyz + lerp(float3(a), float3(b), t) * params.spacing.xyz;
+
+        float3 normal = lerp(gradient(a), gradient(b), t) * (flip ? 1.0 : -1.0);
+        const float length2 = dot(normal, normal);
+        normal = length2 > 1.0e-16 ? normal * rsqrt(length2) : float3(0.0, 1.0, 0.0);
+
+        float3 tangent = cross(normal, float3(0.0, 1.0, 0.0));
+        if (dot(tangent, tangent) < 1.0e-12) {
+            tangent = cross(normal, float3(1.0, 0.0, 0.0));
+        }
+        tangent = normalize(tangent);
+
+        // The engine's 56-byte vertex: position, normal, uv0, tangent (xyz, handedness), uv1.
+        const uint o = (base + i) * 14u;
+        vertices[o] = position.x;
+        vertices[o + 1u] = position.y;
+        vertices[o + 2u] = position.z;
+        vertices[o + 3u] = normal.x;
+        vertices[o + 4u] = normal.y;
+        vertices[o + 5u] = normal.z;
+        vertices[o + 6u] = 0.0;
+        vertices[o + 7u] = 0.0;
+        vertices[o + 8u] = tangent.x;
+        vertices[o + 9u] = tangent.y;
+        vertices[o + 10u] = tangent.z;
+        vertices[o + 11u] = 1.0;
+        vertices[o + 12u] = 0.0;
+        vertices[o + 13u] = 0.0;
+    }
+}
+)slang";
+
+        struct McParams
+        {
+            uint32_t dims[4];
+            float origin[4];
+            float spacing[4];
+        };
+        static_assert(sizeof(McParams) == 48, "McParams must match the kernel's block");
+    }
+
+    /// GPU marching-cubes extraction with a cached volume texture. Main rendering thread only,
+    /// outside a render pass.
     class GpuMarchingCubes
     {
     public:
         explicit GpuMarchingCubes(visutwin::canvas::GraphicsDevice* device)
             : device_(device)
         {
-            metalDevice_ = dynamic_cast<visutwin::canvas::MetalGraphicsDevice*>(device);
-            if (metalDevice_) {
-                mcPass_ = std::make_unique<visutwin::canvas::MetalMarchingCubesPass>(metalDevice_);
-            } else {
-                spdlog::warn("[GpuMarchingCubes] Device is not MetalGraphicsDevice — GPU MC unavailable");
+            using namespace visutwin::canvas;
+            if (!device_ || !device_->supportsCompute()) {
+                spdlog::warn("[GpuMarchingCubes] The device has no compute: GPU marching cubes unavailable");
+                return;
             }
+            shader_ = getOrCreateSlangShaderFromSource(device_, "viz-marching-cubes", detail::kMarchingCubesSlang);
+
+            word_ = std::make_shared<VertexFormat>(4, true, false);
+            VertexBufferOptions tableOptions;
+            tableOptions.data.resize(256 * 16 * sizeof(int32_t));
+            auto* table = reinterpret_cast<int32_t*>(tableOptions.data.data());
+            for (int i = 0; i < 256; ++i) {
+                for (int j = 0; j < 16; ++j) {
+                    table[i * 16 + j] = mcTables::kTriTable[i][j];
+                }
+            }
+            triTable_ = device_->createVertexBuffer(word_, 256 * 16, tableOptions);
+
+            // Bound while counting, when nothing is written.
+            VertexBufferOptions placeholder;
+            placeholder.data.assign(kBytesPerVertex, 0);
+            placeholder_ = device_->createVertexBuffer(vertexFormat(), 1, placeholder);
+
+            if (!shader_ || !triTable_ || !placeholder_) {
+                spdlog::warn("[GpuMarchingCubes] The kernel or its buffers could not be created");
+                shader_.reset();
+                return;
+            }
+            compute_ = std::make_unique<Compute>(device_, shader_, "MarchingCubes");
+            compute_->setParameter("triTable", triTable_);
         }
 
         /// Extracts an isosurface as engine mesh + material; empty result on GPU failure.
@@ -62,139 +216,58 @@ namespace vis
             const MarchingCubesParams& params,
             const IsosurfaceMaterialParams& matParams = IsosurfaceMaterialParams{})
         {
-            using namespace visutwin::canvas;
-            IsosurfaceBridgeResult result;
-
-            if (!mcPass_ || !metalDevice_) return result;
-            if (!volume.valid()) return result;
-
-            auto t0 = std::chrono::high_resolution_clock::now();
-
-            ensureVolumeTexture(volume);
-            if (!volumeTexture_ || !volumeTexture_->texture) return result;
-
-            auto t1 = std::chrono::high_resolution_clock::now();
-
-            auto mcParams = buildComputeParams(volume, params);
-
-            auto mcResult = mcPass_->extract(volumeTexture_->texture.get(), mcParams);
-            // The pass hands over its buffer at +1; the vertex buffer retains its own, so ours is dropped on every path.
-            const ReleaseBuffers owned{{mcResult.vertexBuffer}};
-
-            auto t2 = std::chrono::high_resolution_clock::now();
-
-            if (!mcResult.success || mcResult.vertexCount == 0) {
-                auto gpuMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
-                spdlog::info("[GpuMarchingCubes] GPU extraction: 0 vertices ({:.2f} ms)", gpuMs);
-                return result;
-            }
-
-            result = wrapGpuOutput(mcResult, volume, matParams);
-
-            auto t3 = std::chrono::high_resolution_clock::now();
-
-            auto uploadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-            auto gpuMs    = std::chrono::duration<double, std::milli>(t2 - t1).count();
-            auto wrapMs   = std::chrono::duration<double, std::milli>(t3 - t2).count();
-            auto totalMs  = std::chrono::duration<double, std::milli>(t3 - t0).count();
-
-            spdlog::info("[GpuMarchingCubes] iso={:.4f}: {} verts ({} tris) | "
-                         "upload={:.1f}ms gpu={:.2f}ms wrap={:.1f}ms total={:.1f}ms",
-                params.isovalue,
-                mcResult.vertexCount, mcResult.vertexCount / 3,
-                uploadMs, gpuMs, wrapMs, totalMs);
-
-            return result;
+            auto results = extractBatch(volume, {params}, {matParams});
+            return results.empty() ? IsosurfaceBridgeResult{} : std::move(results.front());
         }
 
-        /// Extracts several isosurfaces sharing one volume upload and command buffer.
+        /// Extracts several isosurfaces sharing one volume upload.
         std::vector<IsosurfaceBridgeResult> extractBatch(
             const Volume3D& volume,
             const std::vector<MarchingCubesParams>& paramsList,
             const std::vector<IsosurfaceMaterialParams>& matParamsList)
         {
-            using namespace visutwin::canvas;
             std::vector<IsosurfaceBridgeResult> results(paramsList.size());
+            if (!compute_ || !volume.valid() || paramsList.empty()) return results;
+            // A one-voxel-thick axis has no cells.
+            if (std::min({volume.dims[0], volume.dims[1], volume.dims[2]}) < 2) return results;
 
-            if (!mcPass_ || !metalDevice_) return results;
-            if (!volume.valid() || paramsList.empty()) return results;
-
-            auto t0 = std::chrono::high_resolution_clock::now();
-
+            const auto t0 = std::chrono::high_resolution_clock::now();
             ensureVolumeTexture(volume);
             if (!volumeTexture_ || !volumeTexture_->texture) return results;
+            const auto t1 = std::chrono::high_resolution_clock::now();
 
-            auto t1 = std::chrono::high_resolution_clock::now();
+            compute_->setParameter("volume", volumeTexture_->texture.get());
+            compute_->setupDispatchThreads(static_cast<uint32_t>(volume.dims[0] - 1),
+                static_cast<uint32_t>(volume.dims[1] - 1), static_cast<uint32_t>(volume.dims[2] - 1));
 
-            MCComputeParams baseParams = buildComputeParams(volume, paramsList[0]);
-
-            std::vector<float> isovalues(paramsList.size());
-            std::vector<bool> flipNormals(paramsList.size());
+            uint64_t totalVerts = 0;
             for (size_t i = 0; i < paramsList.size(); ++i) {
-                isovalues[i] = paramsList[i].isovalue;
-                flipNormals[i] = paramsList[i].flipNormals;
+                const auto vertexBuffer = run(volume, paramsList[i]);
+                if (!vertexBuffer) continue;
+                totalVerts += static_cast<uint64_t>(vertexBuffer->numVertices());
+                results[i] = wrapGpuOutput(vertexBuffer, volume,
+                    i < matParamsList.size() ? matParamsList[i] : IsosurfaceMaterialParams{});
             }
+            // The count pass leaves a large buffer bound otherwise.
+            compute_->setParameter("vertices", placeholder_);
 
-            auto batchResult = mcPass_->extractBatch(
-                volumeTexture_->texture.get(), baseParams, isovalues, flipNormals);
-            ReleaseBuffers owned;
-            for (const auto& layer : batchResult.layers) {
-                owned.buffers.push_back(layer.vertexBuffer);
-            }
-
-            auto t2 = std::chrono::high_resolution_clock::now();
-
-            if (!batchResult.success) {
-                spdlog::warn("[GpuMarchingCubes] Batch extraction failed");
-                return results;
-            }
-
-            uint32_t totalVerts = 0;
-            for (size_t i = 0; i < batchResult.layers.size(); ++i) {
-                const auto& layer = batchResult.layers[i];
-                if (layer.vertexCount > 0 && layer.vertexBuffer) {
-                    MCExtractResult layerResult;
-                    layerResult.vertexBuffer = layer.vertexBuffer;
-                    layerResult.vertexCount = layer.vertexCount;
-                    layerResult.success = true;
-
-                    const auto& matParams = (i < matParamsList.size())
-                        ? matParamsList[i] : IsosurfaceMaterialParams{};
-
-                    results[i] = wrapGpuOutput(layerResult, volume, matParams);
-                    totalVerts += layer.vertexCount;
-                }
-            }
-
-            auto t3 = std::chrono::high_resolution_clock::now();
-
-            auto uploadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-            auto gpuMs    = std::chrono::duration<double, std::milli>(t2 - t1).count();
-            auto wrapMs   = std::chrono::duration<double, std::milli>(t3 - t2).count();
-            auto totalMs  = std::chrono::duration<double, std::milli>(t3 - t0).count();
-
-            spdlog::info("[GpuMarchingCubes] Batch: {} layers, {} total verts ({} tris) | "
-                         "upload={:.1f}ms gpu={:.2f}ms wrap={:.1f}ms total={:.1f}ms",
+            const auto t2 = std::chrono::high_resolution_clock::now();
+            spdlog::info("[GpuMarchingCubes] {} surface(s), {} verts ({} tris) | upload={:.1f}ms gpu={:.1f}ms",
                 paramsList.size(), totalVerts, totalVerts / 3,
-                uploadMs, gpuMs, wrapMs, totalMs);
-
+                std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                std::chrono::duration<double, std::milli>(t2 - t1).count());
             return results;
         }
 
-        [[nodiscard]] bool isAvailable() const { return mcPass_ != nullptr; }
+        [[nodiscard]] bool isAvailable() const { return compute_ != nullptr; }
 
     private:
-        /// Drops the references the marching-cubes pass hands over with its output buffers.
-        struct ReleaseBuffers
+        static constexpr int kBytesPerVertex = 56;   // 14 floats
+
+        static std::shared_ptr<visutwin::canvas::VertexFormat> vertexFormat()
         {
-            std::vector<MTL::Buffer*> buffers;
-            ~ReleaseBuffers()
-            {
-                for (auto* buffer : buffers) {
-                    if (buffer) buffer->release();
-                }
-            }
-        };
+            return std::make_shared<visutwin::canvas::VertexFormat>(kBytesPerVertex, true, false);
+        }
 
         void ensureVolumeTexture(const Volume3D& volume)
         {
@@ -203,60 +276,58 @@ namespace vis
 
             volumeTexture_ = VolumeTexture3D::createFrom(volume, device_);
             cachedVersion_ = volume.version;
-
-            if (volumeTexture_) {
-                spdlog::info("[GpuMarchingCubes] Volume texture uploaded: {}x{}x{} ({:.1f} MB)",
-                    volume.dims[0], volume.dims[1], volume.dims[2],
-                    static_cast<double>(volume.data.size() * sizeof(float)) / (1024.0 * 1024.0));
-            }
         }
 
-        visutwin::canvas::MCComputeParams buildComputeParams(
-            const Volume3D& volume,
-            const MarchingCubesParams& params)
+        bool dispatch(const detail::McParams& block, const std::shared_ptr<visutwin::canvas::VertexBuffer>& vertices)
         {
-            visutwin::canvas::MCComputeParams mcParams{};
-            mcParams.dimsX = static_cast<uint32_t>(volume.dims[0]);
-            mcParams.dimsY = static_cast<uint32_t>(volume.dims[1]);
-            mcParams.dimsZ = static_cast<uint32_t>(volume.dims[2]);
-            mcParams.isovalue = params.isovalue;
+            // A counter of its own: an earlier dispatch may still be queued with the last one.
+            visutwin::canvas::VertexBufferOptions zero;
+            zero.data.assign(sizeof(uint32_t), 0);
+            counter_ = device_->createVertexBuffer(word_, 1, zero);
+            if (!counter_) return false;
+            compute_->setParameter("counter", counter_);
+            compute_->setParameter("vertices", vertices);
+            compute_->setUniformBlock(&block, sizeof(block));
+            device_->computeDispatch({compute_.get()}, "marching-cubes");
+            return true;
+        }
 
-            mcParams.domainMinX = volume.domain.min[0];
-            mcParams.domainMinY = volume.domain.min[1];
-            mcParams.domainMinZ = volume.domain.min[2];
-            mcParams.domainMaxX = volume.domain.max[0];
-            mcParams.domainMaxY = volume.domain.max[1];
-            mcParams.domainMaxZ = volume.domain.max[2];
+        /// Counts, then generates into a buffer of exactly that size. Null when the surface is empty.
+        std::shared_ptr<visutwin::canvas::VertexBuffer> run(const Volume3D& volume, const MarchingCubesParams& params)
+        {
+            using namespace visutwin::canvas;
+            detail::McParams block{};
+            for (int a = 0; a < 3; ++a) {
+                block.dims[a] = static_cast<uint32_t>(volume.dims[a]);
+                block.origin[a] = volume.domain.min[a];
+                block.spacing[a] = (volume.domain.max[a] - volume.domain.min[a]) / static_cast<float>(volume.dims[a] - 1);
+            }
+            block.origin[3] = params.isovalue;
+            block.spacing[3] = params.flipNormals ? 1.0f : 0.0f;
 
-            // A one-voxel-thick axis has no cells; keep the texel size finite.
-            mcParams.texelSizeX = 1.0f / static_cast<float>(std::max(volume.dims[0] - 1, 1));
-            mcParams.texelSizeY = 1.0f / static_cast<float>(std::max(volume.dims[1] - 1, 1));
-            mcParams.texelSizeZ = 1.0f / static_cast<float>(std::max(volume.dims[2] - 1, 1));
+            uint32_t count = 0;
+            if (!dispatch(block, placeholder_) || !counter_->read(0, sizeof(count), &count) || count == 0) {
+                return nullptr;
+            }
 
-            // maxVertices is set by the Metal pass after Pass 1 counts exact vertices.
-            mcParams.maxVertices = 0;
-            mcParams.flipNormals = params.flipNormals ? 1 : 0;
-
-            return mcParams;
+            VertexBufferOptions options;
+            options.data.assign(static_cast<size_t>(count) * kBytesPerVertex, 0);
+            auto vertices = device_->createVertexBuffer(vertexFormat(), static_cast<int>(count), options);
+            block.dims[3] = count;
+            if (!vertices || !dispatch(block, vertices)) {
+                return nullptr;
+            }
+            return vertices;
         }
 
         IsosurfaceBridgeResult wrapGpuOutput(
-            const visutwin::canvas::MCExtractResult& mcResult,
+            const std::shared_ptr<visutwin::canvas::VertexBuffer>& vertexBuffer,
             const Volume3D& volume,
             const IsosurfaceMaterialParams& matParams)
         {
             using namespace visutwin::canvas;
             IsosurfaceBridgeResult result;
-
-            if (!mcResult.vertexBuffer || mcResult.vertexCount == 0) return result;
-
-            const int vertexCount = static_cast<int>(mcResult.vertexCount);
-            constexpr int bytesPerVertex = 56; // 14 floats
-
-            // Zero-copy: adopt the GPU's MTL::Buffer directly.
-            auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
-            auto vertexBuffer = metalDevice_->createVertexBufferFromMTLBuffer(
-                vertexFormat, vertexCount, mcResult.vertexBuffer);
+            const int vertexCount = vertexBuffer->numVertices();
 
             auto mesh = std::make_shared<Mesh>();
             mesh->setVertexBuffer(vertexBuffer);
@@ -296,14 +367,18 @@ namespace vis
 
             result.mesh = std::move(mesh);
             result.material = std::move(material);
-            result.vertexBuffer = std::move(vertexBuffer);
+            result.vertexBuffer = vertexBuffer;
 
             return result;
         }
 
         visutwin::canvas::GraphicsDevice* device_ = nullptr;
-        visutwin::canvas::MetalGraphicsDevice* metalDevice_ = nullptr;
-        std::unique_ptr<visutwin::canvas::MetalMarchingCubesPass> mcPass_;
+        std::shared_ptr<visutwin::canvas::Shader> shader_;
+        std::shared_ptr<visutwin::canvas::VertexFormat> word_;
+        std::shared_ptr<visutwin::canvas::VertexBuffer> triTable_;
+        std::shared_ptr<visutwin::canvas::VertexBuffer> counter_;
+        std::shared_ptr<visutwin::canvas::VertexBuffer> placeholder_;
+        std::unique_ptr<visutwin::canvas::Compute> compute_;
         std::shared_ptr<VolumeTexture3D> volumeTexture_;
         uint64_t cachedVersion_ = 0;
     };

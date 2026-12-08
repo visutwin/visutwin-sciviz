@@ -18,7 +18,7 @@ namespace vis
 {
     struct TransferFunctionTexture
     {
-        /// Nx1 2D texture rather than MTL::TextureType1D, for simpler sampling and compatibility.
+        /// Nx1 2D texture rather than a 1D one, for simpler sampling and compatibility.
         std::shared_ptr<visutwin::canvas::Texture> texture;
 
         int resolution = 0;

@@ -17,8 +17,6 @@
 #include <thread>
 #include <vector>
 
-#include <QuartzCore/QuartzCore.hpp>
-
 #include "extras/script/cameraControls.h"
 #include "framework/engine.h"
 #include "core/log.h"
@@ -37,7 +35,6 @@
 #include "framework/components/render/renderComponentSystem.h"
 #include "framework/components/script/scriptComponentSystem.h"
 #include "platform/graphics/graphicsDeviceCreate.h"
-#include "platform/graphics/metal/metalGraphicsDevice.h"
 #include "core/shape/boundingBox.h"
 #include "scene/materials/standardMaterial.h"
 

@@ -77,12 +77,9 @@ visutwin_viz_program(visutwin-visualization-demo
 visutwin_viz_program(visutwin-multimodal-demo
     SOURCES ${_demoDir}/multiModalMain.cpp ${_demoDir}/multiModalDemo.cpp ${_demoDir}/multiModalDemo.h)
 
-# On the engine's Metal compute passes (viz/algorithms/gpuMarchingCubes.h).
-if(VISUTWIN_ENGINE_BACKEND_METAL)
-    # A flood over a terrain: the water surface extracted on the GPU each step.
-    visutwin_viz_program(visutwin-flood INTERACTIVE com.visutwin.flood SOURCES flood-example.cpp)
-    # The multi-modal scenes with a window, and the Isabel hurricane through time.
-    visutwin_viz_program(visutwin-multimodal-visual-demo INTERACTIVE com.visutwin.multimodal-visual
-        SOURCES ${_demoDir}/multiModalVisualMain.cpp ${_demoDir}/multiModalVisualDemo.cpp
-                ${_demoDir}/multiModalVisualDemo.h)
-endif()
+# A flood over a terrain: the water surface extracted on the GPU each step.
+visutwin_viz_program(visutwin-flood INTERACTIVE com.visutwin.flood SOURCES flood-example.cpp)
+# The multi-modal scenes with a window, and the Isabel hurricane through time.
+visutwin_viz_program(visutwin-multimodal-visual-demo INTERACTIVE com.visutwin.multimodal-visual
+    SOURCES ${_demoDir}/multiModalVisualMain.cpp ${_demoDir}/multiModalVisualDemo.cpp
+            ${_demoDir}/multiModalVisualDemo.h)

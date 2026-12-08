@@ -1,5 +1,5 @@
 //
-// Volume3D as an R32F Metal 3D texture.
+// Volume3D as an R32F 3D texture.
 //
 
 #pragma once

@@ -112,10 +112,9 @@ engine only.
 | Linux, Vulkan | Builds are set up (`standalone-vulkan`) but not yet verified |
 | Windows | Not yet |
 
-GPU marching cubes (`viz/algorithms/gpuMarchingCubes.h`) and the two programs
-built on it (`visutwin-flood`, `visutwin-multimodal-visual-demo`) run on the
-engine's Metal compute passes and are left out over a Vulkan-only engine, where
-the CPU extractors do the same work.
+GPU marching cubes (`viz/algorithms/gpuMarchingCubes.h`) is a Slang kernel on
+the engine's compute API, so it and the two programs built on it
+(`visutwin-flood`, `visutwin-multimodal-visual-demo`) build on either backend.
 
 ## Using it
 
@@ -211,8 +210,8 @@ Built with `VISUTWIN_VIZ_BUILD_EXAMPLES=ON` (the presets turn it on), into
 | `visutwin-boron` | Lit volume rendering with an isosurface, axes and a legend | `tools/fetch-datasets.sh` |
 | `visutwin-isabel` | Three fields of Hurricane Isabel in one raymarch | `tools/fetch-datasets.sh` |
 | `visutwin-flywire` | Stream tubes through a fly-brain connectome field | `data/flywire/README.md` |
-| `visutwin-flood` | A flood over terrain, the water surface extracted on the GPU (Metal) | a DEM you supply |
-| `visutwin-multimodal-visual-demo` | Several of the above in one program, and Isabel through time (Metal) | procedural, Isabel optional |
+| `visutwin-flood` | A flood over terrain, the water surface extracted on the GPU | a DEM you supply |
+| `visutwin-multimodal-visual-demo` | Several of the above in one program, and Isabel through time | procedural, Isabel optional |
 | `visutwin-multimodal-demo`, `visutwin-visualization-demo` | The pipeline without a window | procedural |
 
 The interactive programs load environment maps and fonts from visutwin-engine's

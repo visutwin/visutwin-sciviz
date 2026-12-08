@@ -1,5 +1,5 @@
 //
-// GPU representation of a VectorField3D as a Metal 3D texture (RGBA32F).
+// GPU representation of a VectorField3D as a 3D texture (RGBA32F).
 // Channels: R = vx, G = vy, B = vz, A = magnitude.
 // Suitable for GPU-side flow visualization (LIC, particle advection, arrow glyphs).
 //

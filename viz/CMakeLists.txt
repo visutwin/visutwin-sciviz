@@ -88,12 +88,7 @@ if(VISUTWIN_VIZ_HAS_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/components/volumeRender.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/vizTypes.cpp
     )
-    # What runs on the engine's Metal compute passes only (viz/algorithms/gpuMarchingCubes.h, and
-    # the flood scene built on it): left out over an engine without the Metal backend, where
-    # the CPU extractors of viz-core do the same work.
-    if(VISUTWIN_ENGINE_BACKEND_METAL)
-        target_sources(visutwin-viz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bridge/floodScene.cpp)
-    endif()
+    target_sources(visutwin-viz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bridge/floodScene.cpp)
     add_library(visutwin::viz ALIAS visutwin-viz)
     # Linked into the shared C library (capi/) as well as into executables.
     set_target_properties(visutwin-viz PROPERTIES

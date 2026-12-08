@@ -15,9 +15,6 @@
 #include <string>
 #include <vector>
 
-// GPU marching cubes uses metal-cpp (selectors in metalCppImplementation.cpp).
-#include <QuartzCore/QuartzCore.hpp>
-
 #include "core/log.h"
 #include "exampleApp.h"
 #include "../bridge/floodScene.h"

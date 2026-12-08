@@ -115,11 +115,13 @@ if(TARGET visutwin-viz-c)
     set_tests_properties(viz-capi PROPERTIES LABELS engine)
 endif()
 
-# The Metal marching cubes on this machine's GPU, in a hidden window (label gpu: needs a device
-# and a window system; `ctest -LE gpu` leaves it out).
-if(TARGET visutwin-viz AND VISUTWIN_ENGINE_BACKEND_METAL)
+# GPU marching cubes on this machine's GPU, in a hidden window (label gpu: needs a device and a
+# window system; `ctest -LE gpu` leaves it out).
+if(TARGET visutwin-viz)
     visutwin_viz_add_unit_test(visutwin-viz-gpu-marching-cubes-tests gpu-marching-cubes
         gpuMarchingCubesTests.cpp ENGINE LABELS gpu)
+endif()
+if(TARGET visutwin-viz AND VISUTWIN_ENGINE_BACKEND_METAL)
     # Volume rendering captured offscreen: the scene depth comes from the camera's own target.
     if(TARGET visutwin-viz-c)
         add_executable(visutwin-viz-capi-gpu-tests vizCapiGpuTests.c)

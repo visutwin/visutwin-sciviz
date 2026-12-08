@@ -24,8 +24,6 @@
 #include <numbers>
 #include <utility>
 
-#include <QuartzCore/QuartzCore.hpp>
-
 #include "core/log.h"
 #include "exampleApp.h"
 #include "../bridge/navierStokesScene.h"

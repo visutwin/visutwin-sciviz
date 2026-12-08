@@ -3,14 +3,18 @@
 //
 // Created by Arnis Lektauers on 10.11.2026
 //
-// Metal marching cubes (GpuMarchingCubes) must match the CPU extractors on the sphere |p| = 0.5,
+// GPU marching cubes (GpuMarchingCubes) must match the CPU extractors on the sphere |p| = 0.5,
 // including orientation: by default surfaces face lower values (inward here), and each triangle's
 // CCW front must agree with its normals.
 
+// This executable's metal-cpp implementation unit.
+#ifdef VISUTWIN_HAS_METAL
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION
 #define MTK_PRIVATE_IMPLEMENTATION
 #define CA_PRIVATE_IMPLEMENTATION
+#include <QuartzCore/QuartzCore.hpp>
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -19,16 +23,13 @@
 #include <iostream>
 #include <memory>
 #include <string>
-
-#include <QuartzCore/QuartzCore.hpp>
+#include <vector>
 
 #include "platform/graphics/graphicsDeviceCreate.h"
-#include "platform/graphics/metal/metalGraphicsDevice.h"
-#include "platform/graphics/metal/metalMarchingCubesPass.h"
 
 #include "support/check.h"
+#include "viz/algorithms/gpuMarchingCubes.h"
 #include "viz/algorithms/marchingCubes.h"
-#include "viz/bridge/volumeTexture3d.h"
 
 using namespace visutwin::canvas;
 using namespace vis;
@@ -80,23 +81,20 @@ namespace
         return f;
     }
 
-    Facing extract(MetalMarchingCubesPass& pass, Texture* texture, const bool flip)
+    Facing extract(GpuMarchingCubes& gpu, const Volume3D& volume, const bool flip)
     {
-        MCComputeParams params{};
-        params.dimsX = params.dimsY = params.dimsZ = N;
+        MarchingCubesParams params;
         params.isovalue = 0.5f;
-        params.domainMinX = params.domainMinY = params.domainMinZ = -1.0f;
-        params.domainMaxX = params.domainMaxY = params.domainMaxZ = 1.0f;
-        params.texelSizeX = params.texelSizeY = params.texelSizeZ = 1.0f / (N - 1);
-        params.flipNormals = flip ? 1u : 0u;
-        const MCExtractResult result = pass.extract(texture, params);
-        if (!result.success || !result.vertexBuffer) {
+        params.flipNormals = flip;
+        const IsosurfaceBridgeResult result = gpu.extract(volume, params);
+        if (!result.vertexBuffer) {
             return {};
         }
-        pass.waitUntilCompleted();   // extract() only queues the vertex generation
-        const Facing f = facing(static_cast<const uint8_t*>(result.vertexBuffer->contents()), result.vertexCount);
-        result.vertexBuffer->release();   // handed over at +1
-        return f;
+        std::vector<uint8_t> bytes(static_cast<size_t>(result.vertexBuffer->numBytes()));
+        if (!result.vertexBuffer->read(0, bytes.size(), bytes.data())) {
+            return {};
+        }
+        return facing(bytes.data(), static_cast<uint32_t>(result.vertexBuffer->numVertices()));
     }
 }
 
@@ -104,21 +102,25 @@ int main()
 {
     std::cout << std::unitbuf;
 
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+    const Backend backend = defaultBackend();
+    if (backend == Backend::Metal) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+    }
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         std::cout << "  skipped: no video (" << SDL_GetError() << ")\n";
         return finish("gpu-marching-cubes");
     }
-    SDL_Window* window = SDL_CreateWindow("gpu-marching-cubes", 64, 64, SDL_WINDOW_HIDDEN | SDL_WINDOW_METAL);
-    SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
-    void* layer = renderer ? SDL_GetRenderMetalLayer(renderer) : nullptr;
+    SDL_Window* window = SDL_CreateWindow("gpu-marching-cubes", 64, 64,
+        SDL_WINDOW_HIDDEN | (backend == Backend::Vulkan ? SDL_WINDOW_VULKAN : SDL_WINDOW_METAL));
+    // The SDL renderer only supplies Metal's layer.
+    SDL_Renderer* renderer = window && backend == Backend::Metal ? SDL_CreateRenderer(window, nullptr) : nullptr;
     GraphicsDeviceOptions options;
-    options.backend = Backend::Metal;
+    options.backend = backend;
     options.window = window;
-    options.swapChain = layer;
-    std::shared_ptr<GraphicsDevice> device = layer ? createGraphicsDevice(options) : nullptr;
-    auto* metal = dynamic_cast<MetalGraphicsDevice*>(device.get());
-    if (!check(metal != nullptr, "a Metal device in a hidden window")) {
+    options.swapChain = renderer ? SDL_GetRenderMetalLayer(renderer) : nullptr;
+    const bool ready = window && (backend != Backend::Metal || options.swapChain);
+    std::shared_ptr<GraphicsDevice> device = ready ? createGraphicsDevice(options) : nullptr;
+    if (!check(device != nullptr, std::string("a ") + backendName(backend) + " device in a hidden window")) {
         return finish("gpu-marching-cubes");
     }
 
@@ -136,10 +138,10 @@ int main()
     volume.touch();
 
     {
-        auto texture = VolumeTexture3D::createFrom(volume, device.get());
-        MetalMarchingCubesPass pass(metal);
-        const Facing fallback = extract(pass, texture->texture.get(), false);
-        const Facing flipped = extract(pass, texture->texture.get(), true);
+        GpuMarchingCubes gpu(device.get());
+        check(gpu.isAvailable(), "the kernel compiles");
+        const Facing fallback = extract(gpu, volume, false);
+        const Facing flipped = extract(gpu, volume, true);
 
         MarchingCubesParams cpuParams;
         cpuParams.isovalue = 0.5f;
@@ -162,7 +164,9 @@ int main()
     }
 
     device.reset();
-    SDL_DestroyRenderer(renderer);
+    if (renderer) {
+        SDL_DestroyRenderer(renderer);
+    }
     SDL_DestroyWindow(window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return finish("gpu-marching-cubes");
