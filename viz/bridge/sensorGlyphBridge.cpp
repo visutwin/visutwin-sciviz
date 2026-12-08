@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
+#include "vertexFormats.h"
 #include "sensorGlyphBridge.h"
 #include "engineShaderBits.h"
 
@@ -332,7 +333,7 @@ namespace vis
             std::memcpy(vbBytes.data(), interleavedVerts.data(), vbBytes.size());
             VertexBufferOptions vbOptions;
             vbOptions.data = std::move(vbBytes);
-            auto vf = std::make_shared<VertexFormat>(kBytesPerVertex, true, false);
+            auto vf = standardVertexFormat();
             auto vb = device->createVertexBuffer(vf, vertexCount, vbOptions);
 
             std::vector<uint8_t> ibBytes(indexData.size() * sizeof(uint32_t));
@@ -615,7 +616,7 @@ namespace vis
                 model, tfColor[0], tfColor[1], tfColor[2], tfColor[3]);
         }
 
-        auto instanceFormat = std::make_shared<VertexFormat>(detail::kInstanceDataBytes, false, true);
+        auto instanceFormat = colorInstanceFormat();
         VertexBufferOptions instanceVBOptions;
         instanceVBOptions.data = std::move(instanceBytes);
         result.instanceBuffer = device->createVertexBuffer(instanceFormat, count, instanceVBOptions);

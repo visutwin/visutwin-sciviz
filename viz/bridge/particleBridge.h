@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+#include "vertexFormats.h"
 #include "floatBytes.h"
 #include "../algorithms/particleSystem3d.h"
 
@@ -141,7 +142,7 @@ namespace vis
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
 
-        auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
+        auto vertexFormat = coloredVertexFormat();
         result.vertexBuffer = device->createVertexBuffer(
             vertexFormat, packedCount, vbOptions);
 

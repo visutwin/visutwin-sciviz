@@ -4,6 +4,7 @@
 // Real Isabel data, when found, replaces the procedural Mode 1 field.
 //
 
+#include "../bridge/vertexFormats.h"
 #include "multiModalVisualDemo.h"
 
 #include <SDL3/SDL.h>
@@ -194,7 +195,7 @@ namespace vis
         std::memcpy(vbBytes.data(), interleaved.data(), vbBytes.size());
         VertexBufferOptions vbOpts;
         vbOpts.data = std::move(vbBytes);
-        auto vfmt = std::make_shared<VertexFormat>(floatsPerVertex * static_cast<int>(sizeof(float)), true, false);
+        auto vfmt = vis::standardVertexFormat();
         auto vb = device->createVertexBuffer(vfmt, vertexCount, vbOpts);
 
         std::vector<uint8_t> ibBytes(indices.size() * sizeof(uint32_t));

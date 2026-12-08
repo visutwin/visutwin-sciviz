@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "vertexFormats.h"
 #include "floatBytes.h"
 #include "../generators/tubeMeshGenerator.h"
 
@@ -151,7 +152,7 @@ namespace vis
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
 
-        auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
+        auto vertexFormat = coloredVertexFormat();
         auto vertexBuffer = device->createVertexBuffer(vertexFormat, vertexCount, vbOptions);
 
         const int indexCount = static_cast<int>(tubeMesh.indices.size());

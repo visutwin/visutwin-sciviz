@@ -3,6 +3,7 @@
 //
 // Created by Arnis Lektauers on 16.11.2026
 //
+#include "../bridge/vertexFormats.h"
 #include "coloredMesh.h"
 
 #include <algorithm>
@@ -140,7 +141,7 @@ namespace vis::detail_components
             }
             VertexBufferOptions options;
             options.data = std::move(bytes);
-            auto vertices = device->createVertexBuffer(std::make_shared<VertexFormat>(static_cast<int>(kFloats * sizeof(float)), true, false),
+            auto vertices = device->createVertexBuffer(standardVertexFormat(),
                 static_cast<int>(count), options);
             std::vector<uint8_t> indexBytes(shape.indices.size() * sizeof(uint32_t));
             std::memcpy(indexBytes.data(), shape.indices.data(), indexBytes.size());
@@ -188,7 +189,7 @@ namespace vis::detail_components
                     VertexBufferOptions options;
                     options.data.resize(instances.size() * sizeof(GlyphInstance));
                     std::memcpy(options.data.data(), instances.data(), options.data.size());
-                    buffer = device->createVertexBuffer(std::make_shared<VertexFormat>(VertexFormat::INSTANCING_MATRIX_COLOR_SIZE, false, true),
+                    buffer = device->createVertexBuffer(colorInstanceFormat(),
                         static_cast<int>(instances.size()), options);
                 }
             }

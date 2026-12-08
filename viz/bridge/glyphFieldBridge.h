@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "vertexFormats.h"
 #include "floatBytes.h"
 #include "../algorithms/glyphGenerator3d.h"
 
@@ -114,7 +115,7 @@ namespace vis
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
 
-        auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
+        auto vertexFormat = coloredVertexFormat();
         result.vertexBuffer = device->createVertexBuffer(
             vertexFormat, static_cast<int>(glyphMesh.vertexCount()), vbOptions);
         if (!result.vertexBuffer) return result;
@@ -210,7 +211,7 @@ namespace vis
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
 
-        auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
+        auto vertexFormat = coloredVertexFormat();
         result.vertexBuffer = device->createVertexBuffer(
             vertexFormat, static_cast<int>(lineMesh.vertexCount()), vbOptions);
         if (!result.vertexBuffer) return result;

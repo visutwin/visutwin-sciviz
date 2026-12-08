@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+#include "../bridge/vertexFormats.h"
 #include "marchingCubes.h"
 #include "marchingCubesTables.h"
 #include "../volume.h"
@@ -266,7 +267,7 @@ void marchingCubesMain(uint3 id : SV_DispatchThreadID)
 
         static std::shared_ptr<visutwin::canvas::VertexFormat> vertexFormat()
         {
-            return std::make_shared<visutwin::canvas::VertexFormat>(kBytesPerVertex, true, false);
+            return standardVertexFormat();
         }
 
         void ensureVolumeTexture(const Volume3D& volume)

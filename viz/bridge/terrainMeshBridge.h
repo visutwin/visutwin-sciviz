@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "vertexFormats.h"
 #include "floatBytes.h"
 #include "../algorithms/terrainMeshGenerator.h"
 
@@ -127,7 +128,7 @@ namespace vis
         VertexBufferOptions vbOptions;
         vbOptions.data = std::move(vertexBytes);
 
-        auto vertexFormat = std::make_shared<VertexFormat>(bytesPerVertex, true, false);
+        auto vertexFormat = coloredVertexFormat();
         result.vertexBuffer = device->createVertexBuffer(
             vertexFormat, static_cast<int>(terrainMesh.vertexCount()), vbOptions);
         if (!result.vertexBuffer) return result;
