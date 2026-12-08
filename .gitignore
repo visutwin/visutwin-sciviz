@@ -5,6 +5,7 @@ build-install
 build-core
 build-standalone
 build-standalone-vulkan
+build-vulkan-local
 cmake-build-debug
 cmake-build-release
 
@@ -39,6 +40,9 @@ CMakeUserPresets.json
 
 # Sample volumes fetched by tools/fetch-datasets.sh.
 /data/volumes/
+
+# Local research and design notes.
+/viz/research/
 
 # Window state written by tools run from the repository root.
 imgui.ini
