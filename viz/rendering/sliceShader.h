@@ -82,7 +82,7 @@ namespace vis
         for (size_t a = 0; a < 3; ++a) {
             point[a] = p.domain.min[a] + p.position[a] * (p.domain.max[a] - p.domain.min[a]);
         }
-        Domain3D box{point, point};
+        Domain3D box{point, point, p.domain.origin};
         const auto corner = [&p](const int i) {
             return Vec3f{i & 1 ? p.domain.max[0] : p.domain.min[0], i & 2 ? p.domain.max[1] : p.domain.min[1],
                 i & 4 ? p.domain.max[2] : p.domain.min[2]};

@@ -27,9 +27,6 @@ namespace vis
         const size_t pointCount = sliceSize * static_cast<size_t>(nz);
 
         // World scaling matches marchingCubes.h exactly.
-        const float sx = volume.domain.extentX() / static_cast<float>(nx - 1);
-        const float sy = volume.domain.extentY() / static_cast<float>(ny - 1);
-        const float sz = volume.domain.extentZ() / static_cast<float>(nz - 1);
 
         // Pass 1: inside/outside flag per point (uint8_t, not vector<bool>, to stay vectorisable).
         std::vector<uint8_t> pointAbove(pointCount, 0);

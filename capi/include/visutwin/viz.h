@@ -296,12 +296,18 @@ VTV_API vt_status vtv_entity_set_color_volume(vt_engine* engine, vt_entity entit
  *
  * Ticks are in data coordinates; labels need the font file and a camera. */
 
-/** Where the box of a volume or vector field has its zero, in the data's own coordinates (a map
- *  projection, say), as three doubles: a point of the data is origin + its place in the box.
- *  Keep the box near zero and the far part here, so coordinates in the millions lose nothing.
- *  Files read with their origin far from zero come so. Zero by default. */
+/** Where the box of a volume, vector field, tensor field or unstructured grid has its zero, in the
+ *  data's own coordinates (a map projection, say), as three doubles: a point of the data is
+ *  origin + its place in the box. Keep the box (and a grid's points) near zero and the far part
+ *  here, so coordinates in the millions lose nothing. Files read with their origin far from zero
+ *  come so. Zero by default. */
 VTV_API vt_status vtv_data_set_origin(vt_engine* engine, uint64_t data, const double origin[3]);
 VTV_API vt_status vtv_data_get_origin(vt_engine* engine, uint64_t data, double origin[3]);
+
+/** The scene's origin for an entity's "originPlacement" component: the entity is kept at its
+ *  data's origin less this one. NULL takes it away. The component's anchor entity, when it has
+ *  data, wins over it. */
+VTV_API vt_status vtv_entity_set_reference_origin(vt_engine* engine, vt_entity entity, const double origin[3]);
 
 /** Names axis 0-2 of a data box and its unit. NULL leaves one as it is; "" clears it. Carried to
  *  volumes derived from a field. */

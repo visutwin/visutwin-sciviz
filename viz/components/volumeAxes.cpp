@@ -26,15 +26,7 @@
 #include "scene/scene.h"
 #include "spdlog/spdlog.h"
 
-#include "glyphs.h"
-#include "hyperstreamlines.h"
-#include "isosurface.h"
-#include "pathlines.h"
-#include "slice.h"
-#include "streamSurface.h"
-#include "unstructuredGrid.h"
-#include "streamlines.h"
-#include "volumeRender.h"
+#include "dataBox.h"
 
 namespace vis
 {
@@ -101,54 +93,13 @@ namespace vis
         if (!source) {
             return false;
         }
-        const Volume3D* volume = nullptr;
-        if (const auto* render = scriptOf<VolumeRender>(*source); render && render->volume()) {
-            volume = render->volume().get();
-        } else if (const auto* surface = scriptOf<Isosurface>(*source); surface && surface->volume()) {
-            volume = surface->volume().get();
-        } else if (const auto* slice = scriptOf<Slice>(*source); slice && slice->volume()) {
-            volume = slice->volume().get();
-        }
-        const Domain3D* domain = nullptr;
-        if (volume) {
-            domain = &volume->domain;
-            names = volume->axisNames;
-            units = volume->axisUnits;
-        } else {
-            const VectorField3D* field = nullptr;
-            if (const auto* lines = scriptOf<Streamlines>(*source); lines && lines->fieldBox()) {
-                domain = lines->fieldBox();
-                field = lines->fieldTraced();
-            } else if (const auto* paths = scriptOf<Pathlines>(*source); paths && paths->fieldBox()) {
-                domain = paths->fieldBox();
-                field = paths->fieldTraced();
-            } else if (const auto* sheet = scriptOf<StreamSurfaceComponent>(*source); sheet && sheet->field()) {
-                domain = &sheet->field()->domain;
-                field = sheet->field().get();
-            } else if (const auto* hyper = scriptOf<HyperStreamlines>(*source); hyper && hyper->field()) {
-                domain = &hyper->field()->domain;   // a tensor field's axes have no names
-            } else if (const auto* glyphs = scriptOf<Glyphs>(*source); glyphs && glyphs->field()) {
-                domain = &glyphs->field()->domain;
-                field = glyphs->field().get();
-            } else if (const auto* glyphs = scriptOf<Glyphs>(*source); glyphs && glyphs->tensorField()) {
-                domain = &glyphs->tensorField()->domain;
-            } else if (const auto* grid = scriptOf<UnstructuredGrid>(*source); grid && grid->field()) {
-                domain = &grid->field()->domain;    // nor an unstructured grid's
-            }
-            if (field) {
-                names = field->axisNames;
-                units = field->axisUnits;
-            }
-        }
-        if (!domain) {
+        auto data = dataBoxOf(*source);
+        if (!data) {
             return false;
         }
-        for (int a = 0; a < 3; ++a) {
-            if (!std::isfinite(domain->min[a]) || !std::isfinite(domain->max[a])) {
-                return false;
-            }
-        }
-        box = *domain;
+        box = data->box;
+        names = std::move(data->names);
+        units = std::move(data->units);
         return true;
     }
 

@@ -49,8 +49,8 @@ namespace vis::io
         return 0;
     }
 
-    /// Sample `i` of a packed array of `type` as a float, from either byte order.
-    inline float readSample(const uint8_t* data, const size_t i, const SampleType type, const bool bigEndian)
+    /// Sample `i` of a packed array of `type`, from either byte order: every type exactly.
+    inline double readSampleDouble(const uint8_t* data, const size_t i, const SampleType type, const bool bigEndian)
     {
         const size_t n = sampleSize(type);
         uint8_t b[8];
@@ -59,16 +59,22 @@ namespace vis::io
             for (size_t k = 0; k < n / 2; ++k) std::swap(b[k], b[n - 1 - k]);
         }
         switch (type) {
-        case SampleType::Int8: { int8_t v; std::memcpy(&v, b, 1); return float(v); }
-        case SampleType::UInt8: return float(b[0]);
-        case SampleType::Int16: { int16_t v; std::memcpy(&v, b, 2); return float(v); }
-        case SampleType::UInt16: { uint16_t v; std::memcpy(&v, b, 2); return float(v); }
-        case SampleType::Int32: { int32_t v; std::memcpy(&v, b, 4); return float(v); }
-        case SampleType::UInt32: { uint32_t v; std::memcpy(&v, b, 4); return float(v); }
+        case SampleType::Int8: { int8_t v; std::memcpy(&v, b, 1); return double(v); }
+        case SampleType::UInt8: return double(b[0]);
+        case SampleType::Int16: { int16_t v; std::memcpy(&v, b, 2); return double(v); }
+        case SampleType::UInt16: { uint16_t v; std::memcpy(&v, b, 2); return double(v); }
+        case SampleType::Int32: { int32_t v; std::memcpy(&v, b, 4); return double(v); }
+        case SampleType::UInt32: { uint32_t v; std::memcpy(&v, b, 4); return double(v); }
         case SampleType::Float32: { float v; std::memcpy(&v, b, 4); return v; }
-        case SampleType::Float64: { double v; std::memcpy(&v, b, 8); return float(v); }
+        case SampleType::Float64: { double v; std::memcpy(&v, b, 8); return v; }
         }
-        return 0.0f;
+        return 0.0;
+    }
+
+    /// The same as a float.
+    inline float readSample(const uint8_t* data, const size_t i, const SampleType type, const bool bigEndian)
+    {
+        return float(readSampleDouble(data, i, type, bigEndian));
     }
 
     /// Appends a float32 in the given byte order.

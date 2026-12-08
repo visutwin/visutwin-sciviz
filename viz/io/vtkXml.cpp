@@ -930,20 +930,19 @@ namespace vis::io
             }
         } else if (rectilinear) {
             const Node* coordinates = piece->child("Coordinates");
-            std::vector<float> axes[3];
+            std::vector<double> axes[3];
             int axis = 0;
             if (!coordinates) return fail("no <Coordinates>");
             for (const auto& a : coordinates->children) {
                 if (a.name != "DataArray" || axis == 3) continue;
-                axes[axis] = in.numbers<float>(a, size_t(dims[axis]));
+                axes[axis] = in.numbers<double>(a, size_t(dims[axis]));
                 if (!in.error.empty()) return fail(in.error);
                 ++axis;
             }
             if (axis != 3) return fail("<Coordinates> needs three arrays");
             auto setAxes = [&](auto& g) {
-                g.xCoords = axes[0];
-                g.yCoords = axes[1];
-                g.zCoords = axes[2];
+                std::vector<float>* local[3] = {&g.xCoords, &g.yCoords, &g.zCoords};
+                g.domain.origin = localAxes(axes, local);
                 g.updateDomain();
             };
             if (scalarArray) {
@@ -961,13 +960,16 @@ namespace vis::io
         } else {
             const Node* pointsArray = firstArray(*piece, "Points");
             if (!pointsArray || componentsOf(*pointsArray) != 3) return fail("no <Points> array of three components");
-            const std::vector<Vec3f> positions = toVec3(in.numbers<float>(*pointsArray, pointCount * 3));
+            const std::vector<double> points = in.numbers<double>(*pointsArray, pointCount * 3);
             if (!in.error.empty()) return fail(in.error);
+            std::vector<Vec3f> positions;
+            const Vec3d pointsOrigin = localPoints(points, positions);
 
             if (structured) {
                 auto setPoints = [&](auto& g) {
                     g.dims = d;
                     g.positions = positions;
+                    g.domain.origin = pointsOrigin;
                     g.updateDomain();
                 };
                 if (scalarArray) {
@@ -1039,6 +1041,7 @@ namespace vis::io
                     g.positions = positions;
                     g.cells = cells;
                     g.connectivity = connectivity;
+                    g.domain.origin = pointsOrigin;
                     g.updateDomain();
                 };
                 if (scalarArray) {

@@ -39,6 +39,7 @@
 #include "viz/components/probe.h"
 #include "viz/components/timeSeriesSource.h"
 #include "viz/components/dataSetSource.h"
+#include "viz/components/originPlacement.h"
 #include "viz/components/hyperstreamlines.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -1275,7 +1276,19 @@ namespace
             touch = [f = it->second] { f->touch(); };
             return VT_OK;
         }
-        return fail(VT_ERROR_NOT_FOUND, "no volume or vector field " + std::to_string(data) + " in this engine");
+        if (const auto it = volumes->tensors.find(data); it != volumes->tensors.end()) {
+            keep = it->second;
+            domain = &it->second->domain;
+            touch = [] {};
+            return VT_OK;
+        }
+        if (const auto it = volumes->grids.find(data); it != volumes->grids.end()) {
+            keep = it->second.field;
+            domain = &it->second.field->domain;
+            touch = [] {};
+            return VT_OK;
+        }
+        return fail(VT_ERROR_NOT_FOUND, "no volume, field or grid " + std::to_string(data) + " in this engine");
     }
 }
 
@@ -1310,6 +1323,25 @@ vt_status vtv_data_get_origin(vt_engine* engine, const uint64_t data, double ori
             return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
         }
         for (size_t a = 0; a < 3; ++a) origin[a] = domain->origin[a];
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_set_reference_origin(vt_engine* engine, const vt_entity entity, const double origin[3])
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* placement = viz<vis::OriginPlacement>(*e);
+        if (!placement) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no originPlacement");
+        }
+        if (origin && (!std::isfinite(origin[0]) || !std::isfinite(origin[1]) || !std::isfinite(origin[2]))) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an origin is three finite numbers");
+        }
+        placement->setReference(origin ? std::optional<vis::Vec3d>{{origin[0], origin[1], origin[2]}} : std::nullopt);
         return VT_OK;
     });
 }

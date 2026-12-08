@@ -123,12 +123,9 @@ namespace vis
         {
             const auto [minElev, maxElev] = elevationRange();
             return Domain3D{
-                {static_cast<float>(xllcorner),
-                 static_cast<float>(yllcorner),
-                 minElev - zPad},
-                {static_cast<float>(xllcorner + extentX()),
-                 static_cast<float>(yllcorner + extentY()),
-                 maxElev + zPad}
+                {0.0f, 0.0f, minElev - zPad},
+                {static_cast<float>(extentX()), static_cast<float>(extentY()), maxElev + zPad},
+                {xllcorner, yllcorner, 0.0}
             };
         }
 

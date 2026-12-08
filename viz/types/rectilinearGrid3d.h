@@ -87,7 +87,7 @@ namespace vis
             void updateDomain()
             {
                 if (xCoords.empty() || yCoords.empty() || zCoords.empty()) {
-                    domain = {};
+                    domain = Domain3D{.origin = domain.origin};
                     return;
                 }
                 domain.min = {xCoords.front(), yCoords.front(), zCoords.front()};

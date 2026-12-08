@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace vis
 {
@@ -98,5 +100,63 @@ namespace vis
             box.origin = first;
         }
         return box;
+    }
+
+    /// The origin for points spanning lo..hi with about `counts` of them along each axis: zero
+    /// where floats hold them to a thousandth of their mean spacing, else `lo`.
+    [[nodiscard]] inline Vec3d pointsOrigin(const Vec3d& lo, const Vec3d& hi, const Vec3i& counts)
+    {
+        Vec3d step;
+        for (size_t a = 0; a < 3; ++a) {
+            step[a] = (hi[a] - lo[a]) / double(counts[a] > 1 ? counts[a] - 1 : 1);
+        }
+        return gridDomain(lo, step, counts).origin;
+    }
+
+    /// Points given in doubles (x y z, ...) as floats about the origin returned.
+    inline Vec3d localPoints(const std::span<const double> xyz, std::vector<Vec3f>& out)
+    {
+        const size_t n = xyz.size() / 3;
+        out.resize(n);
+        if (n == 0) {
+            return {};
+        }
+        Vec3d lo{xyz[0], xyz[1], xyz[2]}, hi = lo;
+        for (size_t i = 1; i < n; ++i) {
+            for (size_t a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], xyz[3 * i + a]);
+                hi[a] = std::max(hi[a], xyz[3 * i + a]);
+            }
+        }
+        const int side = std::max(2, int(std::cbrt(double(n))));
+        const Vec3d origin = pointsOrigin(lo, hi, {side, side, side});
+        for (size_t i = 0; i < n; ++i) {
+            for (size_t a = 0; a < 3; ++a) {
+                out[i][a] = float(xyz[3 * i + a] - origin[a]);
+            }
+        }
+        return origin;
+    }
+
+    /// A grid's three ascending axes of coordinates as floats about the origin returned.
+    inline Vec3d localAxes(const std::vector<double> axes[3], std::vector<float>* out[3])
+    {
+        Vec3d lo{}, hi{};
+        Vec3i counts{1, 1, 1};
+        for (size_t a = 0; a < 3; ++a) {
+            if (!axes[a].empty()) {
+                lo[a] = axes[a].front();
+                hi[a] = axes[a].back();
+                counts[a] = int(axes[a].size());
+            }
+        }
+        const Vec3d origin = pointsOrigin(lo, hi, counts);
+        for (size_t a = 0; a < 3; ++a) {
+            out[a]->resize(axes[a].size());
+            for (size_t i = 0; i < axes[a].size(); ++i) {
+                (*out[a])[i] = float(axes[a][i] - origin[a]);
+            }
+        }
+        return origin;
     }
 }

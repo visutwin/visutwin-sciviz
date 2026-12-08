@@ -27,6 +27,7 @@
 #include "probe.h"
 #include "timeSeriesSource.h"
 #include "dataSetSource.h"
+#include "originPlacement.h"
 #include "hyperstreamlines.h"
 #include "slice.h"
 #include "streamSurface.h"
@@ -900,6 +901,27 @@ namespace vis
                     .describe("Whether the labels and the title are drawn: a font is there.");
         }
 
+        void registerOriginPlacement(PropertyRegistry& registry)
+        {
+            using S = OriginPlacement;
+            auto type = registry.registerType<S>("originPlacement",
+                "Places its entity by the origin of the data drawn on it, so data with different origins lines "
+                "up: after every update the entity's position is the data's origin less the scene's, taken in "
+                "doubles. The scene's origin is that of the data on the anchor entity, or one given from C++ "
+                "(OriginPlacement::setReference); with neither the entity is left alone. Draws nothing; a script "
+                "on the script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("anchor", &S::anchor, &S::setAnchor)
+                    .describe("The entity whose data's origin is the scene's: this one is placed from the anchor's "
+                              "position, so both belong under one unrotated, unscaled parent. 0 for the reference.")
+                .property("placed", &S::placed)
+                    .describe("Whether the entity was placed at the last update: it has data and a scene origin.")
+                .property("offset", [](const S& s) { return Vector3(s.offset()[0], s.offset()[1], s.offset()[2]); })
+                    .describe("Where it was placed.");
+        }
+
         bool removeVolumeAxes(Entity& entity)
         {
             auto* axes = scriptOf<VolumeAxes>(entity);
@@ -1020,6 +1042,9 @@ namespace vis
             }
             if (!registry.type("dataSet")) {
                 registerDataSet(registry);
+            }
+            if (!registry.type("originPlacement")) {
+                registerOriginPlacement(registry);
             }
             if (!registry.type("unstructuredGrid")) {
                 registerUnstructuredGrid(registry);

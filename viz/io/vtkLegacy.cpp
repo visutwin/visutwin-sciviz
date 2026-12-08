@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <sstream>
 
 namespace vis::io
@@ -83,7 +84,7 @@ namespace vis::io
                         return out;
                     }
                     out.resize(count);
-                    for (size_t i = 0; i < count; ++i) out[i] = readSample(bytes.data() + pos, i, *t, true);
+                    for (size_t i = 0; i < count; ++i) out[i] = readSampleDouble(bytes.data() + pos, i, *t, true);
                     pos += count * n;
                     return out;
                 }
@@ -316,9 +317,8 @@ namespace vis::io
                 !expect(scalars, 1, *structuredCount) || !expect(vectors, 3, *structuredCount))
                 return fail("the coordinates or point data do not match DIMENSIONS");
             auto setAxes = [&](auto& g) {
-                g.xCoords.assign(coords[0].begin(), coords[0].end());
-                g.yCoords.assign(coords[1].begin(), coords[1].end());
-                g.zCoords.assign(coords[2].begin(), coords[2].end());
+                std::vector<float>* axes[3] = {&g.xCoords, &g.yCoords, &g.zCoords};
+                g.domain.origin = localAxes(coords, axes);
                 g.updateDomain();
             };
             if (!scalars.empty()) {
@@ -339,8 +339,7 @@ namespace vis::io
                 return fail("the points or point data do not match DIMENSIONS");
             auto setPoints = [&](auto& g) {
                 g.dims = d;
-                g.positions.resize(*structuredCount);
-                for (size_t i = 0; i < *structuredCount; ++i) g.positions[i] = {float(points[3 * i]), float(points[3 * i + 1]), float(points[3 * i + 2])};
+                g.domain.origin = localPoints(points, g.positions);
                 g.updateDomain();
             };
             if (!scalars.empty()) {
@@ -379,8 +378,7 @@ namespace vis::io
             }
             if (spans.size() != cellTypes.size()) return fail("CELLS and CELL_TYPES disagree on the cell count");
             auto setCells = [&](auto& g) -> std::string {
-                g.positions.resize(np);
-                for (size_t i = 0; i < np; ++i) g.positions[i] = {float(points[3 * i]), float(points[3 * i + 1]), float(points[3 * i + 2])};
+                g.domain.origin = localPoints(points, g.positions);
                 for (size_t c = 0; c < spans.size(); ++c) {
                     const auto listed = indexUpTo(cellTypes[c], 1u << 20);
                     const int type = listed ? int(*listed) : -1;   // -1: no VTK cell type
@@ -453,6 +451,26 @@ namespace vis::io
             (void)text;
         }
 
+        /// A double block: big-endian binary, or ASCII 17 digits.
+        inline void doubles(std::vector<uint8_t>& body, const bool binary, const std::vector<double>& v)
+        {
+            if (binary) {
+                for (const double x : v) {
+                    uint64_t bits;
+                    std::memcpy(&bits, &x, sizeof bits);
+                    for (int shift = 56; shift >= 0; shift -= 8) body.push_back(uint8_t(bits >> shift));
+                }
+                body.push_back('\n');
+            } else {
+                std::ostringstream s;
+                s.precision(17);
+                for (size_t i = 0; i < v.size(); ++i) s << v[i] << ((i + 1) % 9 ? ' ' : '\n');
+                s << '\n';
+                const std::string t = s.str();
+                body.insert(body.end(), t.begin(), t.end());
+            }
+        }
+
         inline void line(std::vector<uint8_t>& body, const std::string& s) { body.insert(body.end(), s.begin(), s.end()); }
 
         std::vector<float> withNaN(const Volume3D& v)
@@ -519,11 +537,22 @@ namespace vis::io
         using namespace detail_vtk;
         if (!g.valid()) { if (error) *error = "the grid is not valid"; return false; }
         std::vector<uint8_t> body;
-        line(body, "DATASET UNSTRUCTURED_GRID\nPOINTS " + std::to_string(g.positions.size()) + " float\n");
-        std::vector<float> flat;
-        for (const auto& p : g.positions) flat.insert(flat.end(), p.begin(), p.end());
+        // Doubles only where the grid has an origin, so plain grids are written as before.
+        const bool far = g.domain.origin != Vec3d{};
+        line(body, "DATASET UNSTRUCTURED_GRID\nPOINTS " + std::to_string(g.positions.size()) + (far ? " double\n" : " float\n"));
         std::string unused;
-        floats(unused, body, binary, flat);
+        if (far) {
+            std::vector<double> flat;
+            for (const auto& p : g.positions) {
+                const Vec3d at = g.domain.toGlobal(p);
+                flat.insert(flat.end(), at.begin(), at.end());
+            }
+            doubles(body, binary, flat);
+        } else {
+            std::vector<float> flat;
+            for (const auto& p : g.positions) flat.insert(flat.end(), p.begin(), p.end());
+            floats(unused, body, binary, flat);
+        }
         size_t listSize = 0;
         for (const auto& c : g.cells) listSize += 1 + size_t(c.type);
         line(body, "CELLS " + std::to_string(g.cells.size()) + " " + std::to_string(listSize) + "\n");

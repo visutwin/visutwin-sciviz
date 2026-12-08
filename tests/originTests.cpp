@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -142,6 +143,94 @@ int main()
         check(volume && volume->domain.origin[0] == kCorner[0] && volume->domain.origin[1] == kCorner[1] && volume->domain.min[0] == 0.0f &&
                   near(volume->domain.max[0], 1.0f, 1e-6f) && near(volume->domain.max[1], 0.75f, 1e-6f),
             "the flood volume's box is about the same corner");
+    }
+
+    std::cout << "\ngrids of points far from zero\n";
+    {
+        const auto dir = std::filesystem::temp_directory_path() / ("visutwin-viz-origin-grids-" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(dir);
+
+        // One tetrahedron with sides of 0.25 m, where a float's spacing is 0.5 m.
+        const double points[12] = {kCorner[0], kCorner[1], kCorner[2], kCorner[0] + 0.25, kCorner[1], kCorner[2],
+            kCorner[0], kCorner[1] + 0.25, kCorner[2], kCorner[0], kCorner[1], kCorner[2] + 0.25};
+        std::vector<Vec3f> local;
+        const Vec3d origin = localPoints(points, local);
+        check(origin == kCorner && local[1] == Vec3f{0.25f, 0.0f, 0.0f} && local[2] == Vec3f{0.0f, 0.25f, 0.0f},
+            "points in doubles become floats about their low corner");
+        const double close[6] = {0.0, 0.0, 0.0, 1.0, 2.0, 3.0};
+        check(localPoints(close, local) == Vec3d{} && local[1] == Vec3f{1.0f, 2.0f, 3.0f}, "points near zero stay as they are");
+
+        const auto legacy = (dir / "tet.vtk").string();
+        {
+            std::ofstream out(legacy);
+            out.precision(17);
+            out << "# vtk DataFile Version 3.0\nfar\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 4 double\n";
+            for (const double p : points) out << p << ' ';
+            out << "\nCELLS 1 5\n4 0 1 2 3\nCELL_TYPES 1\n10\nPOINT_DATA 4\nSCALARS s float 1\nLOOKUP_TABLE default\n0 1 2 3\n";
+        }
+        const auto read = readVtk(legacy);
+        const auto grid = read ? read.value->unstructuredScalars : nullptr;
+        check(grid && grid->domain.origin == kCorner && grid->positions[1] == Vec3f{0.25f, 0.0f, 0.0f} &&
+                  grid->domain.min == Vec3f{0.0f, 0.0f, 0.0f} && grid->domain.max == Vec3f{0.25f, 0.25f, 0.25f} &&
+                  near(grid->sampleTrilinear({0.125f, 0.0f, 0.0f}), 0.5f, 1e-5f),
+            "an unstructured grid read from a file keeps its points apart and its place in doubles");
+
+        const auto again = (dir / "again.vtk").string();
+        for (const bool binary : {false, true}) {
+            const auto back = grid && writeVtk(again, *grid, binary) ? readVtk(again) : Result<VtkData>{};
+            const auto g = back ? back.value->unstructuredScalars : nullptr;
+            check(g && g->domain.origin == kCorner && g->positions == grid->positions,
+                binary ? "written binary and read back, the same" : "written as text and read back, the same");
+        }
+
+        const auto xml = (dir / "tet.vtu").string();
+        {
+            std::ofstream out(xml);
+            out.precision(17);
+            out << "<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\">\n"
+                   "<UnstructuredGrid><Piece NumberOfPoints=\"4\" NumberOfCells=\"1\">\n"
+                   "<PointData Scalars=\"s\"><DataArray type=\"Float32\" Name=\"s\" format=\"ascii\">0 1 2 3</DataArray></PointData>\n"
+                   "<Points><DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">";
+            for (const double p : points) out << p << ' ';
+            out << "</DataArray></Points>\n<Cells>"
+                   "<DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">0 1 2 3</DataArray>"
+                   "<DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">4</DataArray>"
+                   "<DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">10</DataArray>"
+                   "</Cells>\n</Piece></UnstructuredGrid></VTKFile>\n";
+        }
+        const auto readXml = readVtkXml(xml);
+        const auto xmlGrid = readXml ? readXml.value->unstructuredScalars : nullptr;
+        check(xmlGrid && xmlGrid->domain.origin == kCorner && xmlGrid->positions[3] == Vec3f{0.0f, 0.0f, 0.25f},
+            "and so does one from a .vtu");
+
+        const auto axes = (dir / "axes.vtk").string();
+        {
+            std::ofstream out(axes);
+            out.precision(17);
+            out << "# vtk DataFile Version 3.0\nfar\nASCII\nDATASET RECTILINEAR_GRID\nDIMENSIONS 2 2 2\n"
+                << "X_COORDINATES 2 double\n" << kCorner[0] << ' ' << kCorner[0] + 0.25 << "\n"
+                << "Y_COORDINATES 2 double\n" << kCorner[1] << ' ' << kCorner[1] + 0.75 << "\n"
+                << "Z_COORDINATES 2 double\n" << kCorner[2] << ' ' << kCorner[2] + 1.0 << "\n"
+                << "POINT_DATA 8\nSCALARS s float 1\nLOOKUP_TABLE default\n0 1 2 3 4 5 6 7\n";
+        }
+        const auto readAxes = readVtk(axes);
+        const auto rect = readAxes ? readAxes.value->rectilinearScalars : nullptr;
+        check(rect && rect->domain.origin == kCorner && rect->xCoords[1] == 0.25f && rect->yCoords[1] == 0.75f &&
+                  rect->domain.max == Vec3f{0.25f, 0.75f, 1.0f},
+            "a rectilinear grid's axes likewise");
+        std::filesystem::remove_all(dir);
+
+        Heightfield2D hf;
+        hf.cols = 3;
+        hf.rows = 2;
+        hf.cellsize = 2.0;
+        hf.xllcorner = kCorner[0];
+        hf.yllcorner = kCorner[1];
+        hf.data = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+        const Domain3D ground = hf.domain3D(0.0f);
+        check(ground.origin == Vec3d{kCorner[0], kCorner[1], 0.0} && ground.min[0] == 0.0f && ground.min[2] == 1.0f &&
+                  near(ground.max[0], static_cast<float>(hf.extentX()), 1e-5f),
+            "a heightfield's box starts at zero with the corner as its origin");
     }
 
     std::cout << "\ntogether and over the wire\n";

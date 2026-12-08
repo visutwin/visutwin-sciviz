@@ -42,6 +42,7 @@
 #include "viz/components/pathlines.h"
 #include "viz/components/timeSeriesSource.h"
 #include "viz/components/dataSetSource.h"
+#include "viz/components/originPlacement.h"
 #include "viz/components/probe.h"
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
@@ -584,6 +585,48 @@ int main()
         const TypeDesc* type = PropertyRegistry::instance().type("probe");
         check(type && type->removeFrom(*e) && e->script() == nullptr && e->findComponent<RenderComponent>() == nullptr,
             "the table's removeFrom removes it and what it added");
+    }
+
+    std::cout << "\nentities placed by their data's origin\n";
+    {
+        Entity* first = addEntity(*engine, "First");
+        Entity* second = addEntity(*engine, "Second");
+        auto* slice = added<Slice>(*first, "slice");
+        auto* other = added<Slice>(*second, "slice");
+        auto* placement = added<OriginPlacement>(*second, "originPlacement");
+        const auto at = [](const Vec3d& origin) {
+            auto v = std::make_shared<Volume3D>();
+            v->resize({2, 2, 2});
+            v->domain.origin = origin;
+            v->touch();
+            return v;
+        };
+        if (check(slice && other && placement, "the property table gives an entity an originPlacement")) {
+            slice->setVolume(at({536800.0, 6295798.0, 0.0}));
+            other->setVolume(at({536900.25, 6295748.0, 3.0}));
+            second->setLocalPosition(9.0f, 9.0f, 9.0f);
+            engine->update(frame);
+            check(!read<bool>(*second, "originPlacement.placed") && second->localPosition().getX() == 9.0f,
+                "with no anchor and no reference the entity is left alone");
+
+            first->setLocalPosition(1.0f, 0.0f, 0.0f);
+            write(*second, "originPlacement.anchor", first->id());
+            engine->update(frame);
+            const Vector3 p = second->localPosition();
+            check(read<bool>(*second, "originPlacement.placed") && p.getX() == 101.25f && p.getY() == -50.0f && p.getZ() == 3.0f &&
+                      read<Vector3>(*second, "originPlacement.offset").getX() == 101.25f,
+                "anchored, it sits at the difference of the origins from the anchor's position");
+
+            write(*second, "originPlacement.anchor", EntityId{});
+            placement->setReference(Vec3d{536900.0, 6295748.0, 0.0});
+            engine->update(frame);
+            check(second->localPosition().getX() == 0.25f && second->localPosition().getZ() == 3.0f,
+                "with a reference, at its data's origin less the reference");
+
+            other->setVolume(nullptr);
+            engine->update(frame);
+            check(!placement->placed() && second->localPosition().getX() == 0.25f, "without data it stays where it was");
+        }
     }
 
     std::cout << "\na data set for the components of an entity\n";

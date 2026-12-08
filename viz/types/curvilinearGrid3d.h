@@ -39,7 +39,7 @@ namespace vis
             void updateDomain()
             {
                 if (positions.empty()) {
-                    domain = {};
+                    domain = Domain3D{.origin = domain.origin};
                     return;
                 }
                 Vec3f lo = positions[0];

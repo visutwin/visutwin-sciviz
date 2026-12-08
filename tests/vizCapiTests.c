@@ -1009,6 +1009,14 @@ int main(void)
                 fabsf(floatProperty(engine, hyper, "hyperstreamlines.valueMax") - 1.0f) < 1e-4f &&
                 vt_entity_bounds(engine, hyper, &c, &h) == VT_OK && fabsf(h.z - 1.0f) < 0.03f,
                 "it follows the eigenvalue 3; set to minor, the eigenvalue 1 along z");
+            {
+                const double place[3] = {536800.0804, 6295798.1206, 12.5};
+                double got[3] = {1.0, 1.0, 1.0};
+                check(vtv_data_get_origin(engine, stress, got) == VT_OK && got[0] == 0.0 &&
+                    vtv_data_set_origin(engine, stress, place) == VT_OK && vtv_data_get_origin(engine, stress, got) == VT_OK &&
+                    got[0] == place[0] && got[1] == place[1] && got[2] == place[2],
+                    "a tensor field has an origin too");
+            }
             check(vtv_hyperstreamlines_set_field(engine, sheet, stress) == VT_ERROR_NO_TARGET &&
                 vtv_hyperstreamlines_set_field(engine, hyper, 987654) == VT_ERROR_NOT_FOUND,
                 "an entity without hyperstreamlines and an unknown field are refused");
@@ -1260,6 +1268,31 @@ int main(void)
                 vtv_unstructured_grid_get_info(engine, mesh, &info) == VT_OK && info.point_count == 12 && info.cell_count == 2 &&
                 info.domain_max.x == 2.0f && info.value_min == 0.0f && info.value_max == 2.0f,
                 "an unstructured grid from arrays: two hexahedra, its box and range read back");
+            {
+                const double place[3] = {536800.0804, 6295798.1206, 12.5};
+                const double scene[3] = {536700.0804, 6295798.1206, 10.0};
+                double got[3] = {1.0, 1.0, 1.0};
+                vt_entity placed = 0;
+                vt_vec3 where;
+                int32_t is = 0;
+                check(vtv_data_set_origin(engine, mesh, place) == VT_OK && vtv_data_get_origin(engine, mesh, got) == VT_OK &&
+                    got[0] == place[0] && got[1] == place[1] && got[2] == place[2], "and so has an unstructured grid");
+                check(vt_entity_create(engine, 0, "Placed", &placed) == VT_OK &&
+                    vtv_entity_set_reference_origin(engine, placed, scene) == VT_ERROR_NO_TARGET &&
+                    vt_component_add(engine, placed, "unstructuredGrid") == VT_OK &&
+                    vt_component_add(engine, placed, "originPlacement") == VT_OK &&
+                    vtv_entity_set_unstructured_grid(engine, placed, mesh) == VT_OK &&
+                    vtv_entity_set_reference_origin(engine, placed, scene) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_get_bool(engine, placed, property("originPlacement.placed"), &is) == VT_OK && is == 1 &&
+                    vt_get_vec3(engine, placed, property("originPlacement.offset"), &where) == VT_OK &&
+                    where.x == 100.0f && where.y == 0.0f && where.z == 2.5f,
+                    "an entity with an originPlacement sits at its data's origin less the scene's");
+                check(vtv_entity_set_reference_origin(engine, placed, NULL) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                    vt_get_bool(engine, placed, property("originPlacement.placed"), &is) == VT_OK && is == 0,
+                    "with the reference taken away it is left alone");
+                vt_entity_destroy(engine, placed);
+                vtv_data_set_origin(engine, mesh, (const double[3]){0.0, 0.0, 0.0});
+            }
             check(vt_entity_create(engine, 0, "Cells", &cells) == VT_OK && vt_component_add(engine, cells, "unstructuredGrid") == VT_OK &&
                 vtv_entity_set_unstructured_grid(engine, cells, mesh) == VT_OK && vt_update(engine, dt) == VT_OK &&
                 vt_entity_bounds(engine, cells, &c, &h) == VT_OK && fabsf(c.x - 1.0f) < 1e-4f && fabsf(h.x - 1.0f) < 1e-4f &&
