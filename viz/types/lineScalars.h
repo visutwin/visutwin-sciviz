@@ -16,6 +16,14 @@
 #include "fieldInterface3d.h"
 #include "lineSet3d.h"
 
+// The channels returned live in the set, not in the temporaries passed beside it; GCC 14's
+// -Wdangling-reference cannot tell.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
+#define VIS_NO_DANGLING [[gnu::no_dangling]]
+#else
+#define VIS_NO_DANGLING
+#endif
+
 namespace vis
 {
     /// Picks the scalar at one point of a polyline; gets the whole line so a selector can
@@ -222,7 +230,7 @@ namespace vis
     }
 
     /// Evaluates `scalar` at every vertex and stores it as channel `name`, replacing any existing one.
-    inline const LineChannel& computeChannel(LineSet3D& set, std::string name, const LineScalarFn& scalar,
+    VIS_NO_DANGLING inline const LineChannel& computeChannel(LineSet3D& set, std::string name, const LineScalarFn& scalar,
                                              std::string unit = {})
     {
         LineChannel channel;
@@ -240,7 +248,7 @@ namespace vis
 
     /// Samples a scalar field at every vertex into channel `name`. The field must be in the
     /// lines' coordinates; out-of-box behaviour is the field's own (Volume3D clamps).
-    inline const LineChannel& sampleChannel(LineSet3D& set, std::string name, const IScalarField3D& field,
+    VIS_NO_DANGLING inline const LineChannel& sampleChannel(LineSet3D& set, std::string name, const IScalarField3D& field,
                                             std::string unit = {})
     {
         return computeChannel(set, std::move(name),
