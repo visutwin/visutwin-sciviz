@@ -12,7 +12,7 @@
 //   F  focus    R  reset camera    ESC  quit
 //   N  the next scene (or start in one: visutwin-fields 2)      C  cycle the transfer function
 //   slice:   P  the plane across x / y / z / oblique      [ ]  move it      K  contour lines (0, 6, 12)
-//   glyphs:  G  the vector field / the tensor field       [ ]  fewer / more glyphs
+//   glyphs:  G  the vector field / the tensor field (or start on it: visutwin-fields 2 tensors)       [ ]  fewer / more glyphs
 //            M  sized by magnitude on / off
 //   grid:    T  threshold on / off      X  clip on / off      I  surface / isosurface
 //            [ ]  move the clip plane (or the isovalue, for an isosurface)
@@ -252,6 +252,12 @@ int main(const int argc, char** argv)
         spdlog::info("Scene: {}", kSceneNames[scene]);
     };
     showScene();
+    // Optionally start the glyphs on the tensor field: visutwin-fields 2 tensors
+    bool tensorGlyphs = argc > 2 && std::string_view(argv[2]) == "tensors";
+    if (tensorGlyphs) {
+        glyphs->setTensorField(tensors);
+        glyphs->setStride(2);
+    }
 
     const BoundingBox box(Vector3(0.0f, 0.0f, 0.0f), Vector3(1.0f, 1.0f, 1.0f));
     auto& camera = app->addOrbitCamera(box, Vector3(2.4f, 1.8f, 3.0f), 2.4f, 2.2f);
@@ -264,7 +270,6 @@ int main(const int argc, char** argv)
     const std::vector<std::string> presets = vis::presets::names();
     int planeAxis = 2;                  // across z, as the slice comes
     float along = 0.5f;                 // the slice's place, and the grid's clip plane's
-    bool tensorGlyphs = false;
 
     const auto placeSlice = [&] {
         const Vector3 normals[4] = {Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(0.5f, 0.3f, 1.0f)};

@@ -202,7 +202,7 @@ namespace detail
         };
     }
 
-    /// Rotation only: exact for uniform scale, an accepted approximation for ellipsoid glyphs.
+    /// Turned and made unit length.
     inline Vec3f transformNormal(const Vec3f& n, const std::array<Vec3f, 3>& R)
     {
         Vec3f result{
@@ -378,6 +378,75 @@ std::vector<GlyphInstance> generateArrowInstances(
     return result;
 }
 
+namespace detail
+{
+    struct PlacedEllipsoid
+    {
+        Vec3f position;
+        std::array<Vec3f, 3> axes;  // unit columns, right-handed
+        Vec3f scale;
+        float t = 0.0f;             // von Mises over the largest eigenvalue, 0-1
+    };
+
+    inline PlacedEllipsoid ellipsoidAt(const TensorField3D& field, const TensorGlyphParams& params, const int ix, const int iy,
+        const int iz)
+    {
+        PlacedEllipsoid out;
+        out.position = {field.domain.min[0] + (static_cast<float>(ix) + 0.5f) / field.dims[0] * field.domain.extentX(),
+            field.domain.min[1] + (static_cast<float>(iy) + 0.5f) / field.dims[1] * field.domain.extentY(),
+            field.domain.min[2] + (static_cast<float>(iz) + 0.5f) / field.dims[2] * field.domain.extentZ()};
+        const float eigenRange = std::max(params.eigenvalueMax, 1e-6f);
+        const Vec6f t = field.values[field.index(ix, iy, iz)];
+        const auto eigen = tensor::eigendecompose(t);
+        if (params.scaleByEigen) {
+            for (int d = 0; d < 3; ++d) {
+                const float s = std::clamp(std::abs(eigen.eigenvalues[d]) / eigenRange, 0.0f, 1.0f) * params.scale;
+                out.scale[d] = std::max(s, params.minRadius);
+            }
+        } else {
+            out.scale = {params.scale, params.scale, params.scale};
+        }
+        out.axes = eigen.eigenvectors;
+        // An eigenvector's sign is free: a left-handed set would turn the triangles inside out.
+        const Vec3f& a = out.axes[0];
+        const Vec3f& b = out.axes[1];
+        Vec3f& c = out.axes[2];
+        const float det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        if (det < 0.0f) {
+            c = {-c[0], -c[1], -c[2]};
+        }
+        out.t = std::clamp(tensor::vonMises(t) / eigenRange, 0.0f, 1.0f);
+        return out;
+    }
+}
+
+std::vector<GlyphInstance> generateTensorInstances(
+    const TensorField3D& field,
+    const TensorGlyphParams& params,
+    const GlyphPlacement& placement,
+    const TransferFunction1D& tf)
+{
+    std::vector<GlyphInstance> result;
+    if (!field.valid()) return result;
+    for (int iz = 0; iz < field.dims[2]; iz += std::max(placement.stride[2], 1)) {
+        for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
+            for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
+                const detail::PlacedEllipsoid e = detail::ellipsoidAt(field, params, ix, iy, iz);
+                GlyphInstance instance;
+                for (size_t c = 0; c < 3; ++c) {
+                    for (size_t r = 0; r < 3; ++r) {
+                        instance.model[c * 4 + r] = e.axes[c][r] * e.scale[c];
+                    }
+                    instance.model[12 + c] = e.position[c];
+                }
+                instance.color = tf.sample(e.t);
+                result.push_back(instance);
+            }
+        }
+    }
+    return result;
+}
+
 GlyphMesh generateTensorGlyphs(
     const TensorField3D& field,
     const TensorGlyphParams& params,
@@ -394,48 +463,20 @@ GlyphMesh generateTensorGlyphs(
     const auto templateVertCount = static_cast<uint32_t>(templatePos.size());
     const auto templateIdxCount = templateIdx.size();
 
-
-    const float eigenRange = std::max(params.eigenvalueMax, 1e-6f);
-
     result = detail::glyphPlanes(field.dims[2], placement.stride[2], [&](GlyphMesh& result, const int iz) {
         for (int iy = 0; iy < field.dims[1]; iy += std::max(placement.stride[1], 1)) {
             for (int ix = 0; ix < field.dims[0]; ix += std::max(placement.stride[0], 1)) {
-                const float px = field.domain.min[0] + (static_cast<float>(ix) + 0.5f) /
-                    field.dims[0] * field.domain.extentX();
-                const float py = field.domain.min[1] + (static_cast<float>(iy) + 0.5f) /
-                    field.dims[1] * field.domain.extentY();
-                const float pz = field.domain.min[2] + (static_cast<float>(iz) + 0.5f) /
-                    field.dims[2] * field.domain.extentZ();
-                const Vec3f pos{px, py, pz};
-
-                const Vec6f t = field.values[field.index(ix, iy, iz)];
-                const auto eigen = tensor::eigendecompose(t);
-
-                Vec3f scale;
-                if (params.scaleByEigen) {
-                    for (int d = 0; d < 3; ++d) {
-                        float ev = std::abs(eigen.eigenvalues[d]);
-                        float s = std::clamp(ev / eigenRange, 0.0f, 1.0f) * params.scale;
-                        scale[d] = std::max(s, params.minRadius);
-                    }
-                } else {
-                    scale = {params.scale, params.scale, params.scale};
-                }
-
-                // Rotation from eigenvectors (columns of rotation matrix).
-                const auto& R = eigen.eigenvectors;
-
-                // Color from von Mises stress.
-                const float vm = tensor::vonMises(t);
-                const float tNorm = std::clamp(vm / eigenRange, 0.0f, 1.0f);
-                const Vec4f color = tf.sample(tNorm);
+                const detail::PlacedEllipsoid e = detail::ellipsoidAt(field, params, ix, iy, iz);
+                const Vec4f color = tf.sample(e.t);
 
                 const auto baseVertex = static_cast<uint32_t>(result.vertices.size());
                 for (uint32_t vi = 0; vi < templateVertCount; ++vi) {
                     GlyphVertex gv;
-                    gv.position = detail::transformVertex(templatePos[vi], R, scale, pos);
-                    gv.normal = detail::transformNormal(templateNrm[vi], R);
-                    gv.uv = {tNorm, 0.0f};
+                    gv.position = detail::transformVertex(templatePos[vi], e.axes, e.scale, e.position);
+                    // An ellipsoid's normal: the sphere's over the half-axes, then turned.
+                    const Vec3f& n = templateNrm[vi];
+                    gv.normal = detail::transformNormal({n[0] / e.scale[0], n[1] / e.scale[1], n[2] / e.scale[2]}, e.axes);
+                    gv.uv = {e.t, 0.0f};
                     gv.color = color;
                     result.vertices.push_back(gv);
                 }

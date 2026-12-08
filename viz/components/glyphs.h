@@ -5,8 +5,8 @@
 //
 // A glyphs component ("glyphs"): at every `stride`-th sample, arrows for a vector field (coloured by
 // speed) or eigenvector-aligned ellipsoids for a symmetric tensor field (coloured by von Mises).
-// The field given last is drawn. Arrows are instances of one mesh, drawn in one call (80 bytes a
-// glyph); ellipsoids, and arrows in Mesh mode, are one merged mesh. Rebuilt only when the field or look change.
+// The field given last is drawn. Glyphs are instances of one mesh, drawn in one call (80 bytes a
+// glyph), or in Mesh mode one merged mesh. Rebuilt only when the field or look change.
 //
 #pragma once
 
@@ -37,7 +37,7 @@ namespace vis
     public:
         SCRIPT_NAME("glyphs")
 
-        /// Instanced: arrows as instances of one mesh. Mesh: every glyph's triangles in one mesh.
+        /// Instanced: glyphs as instances of one mesh. Mesh: every glyph's triangles in one mesh.
         enum class Mode { Instanced, Mesh };
 
         Glyphs();
@@ -45,7 +45,7 @@ namespace vis
 
         [[nodiscard]] Mode mode() const { return _mode; }
         void setMode(Mode value) { _mode = value; }
-        /// How the glyphs are drawn now: ellipsoids are always a mesh (instancing would bend their shading).
+        /// How the glyphs are drawn now.
         [[nodiscard]] Mode activeMode() const { return _activeMode; }
 
         /// Null (with no tensor field) draws nothing. Replaces the tensor field. Call touch() after in-place edits.
@@ -108,7 +108,7 @@ namespace vis
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;            // Mesh mode
         std::shared_ptr<visutwin::canvas::StandardMaterial> _instancedMaterial;
-        std::shared_ptr<visutwin::canvas::Mesh> _arrow;                           // the instanced shape
+        std::shared_ptr<visutwin::canvas::Mesh> _arrow, _sphere;                  // the instanced shapes
 
         struct Key
         {
@@ -128,7 +128,7 @@ namespace vis
 
         int _glyphCount = 0;
         int _triangleCount = 0;
-        int _arrowTriangles = 0;
+        int _arrowTriangles = 0, _sphereTriangles = 0;
         float _valueMin = 0.0f, _valueMax = 0.0f;
         uint64_t _computeCount = 0;
         bool _ownsRenderComponent = false;

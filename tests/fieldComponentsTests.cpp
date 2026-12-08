@@ -424,7 +424,56 @@ int main()
         tensors->version = 1;
         glyphs->setTensorField(tensors);
         engine->update(frame);
-        check(glyphs->activeMode() == Glyphs::Mode::Mesh && drawn() && drawn()->instancingCount() == 0, "ellipsoids are a mesh in either mode");
+        check(glyphs->activeMode() == Glyphs::Mode::Instanced && drawn() && drawn()->instancingCount() == glyphs->glyphCount() && drawnMesh(*e) != arrow &&
+                  glyphs->glyphCount() > 0 && glyphs->triangleCount() == glyphs->glyphCount() * 320,
+            "ellipsoids are instances of one sphere");
+        glyphs->setMode(Glyphs::Mode::Mesh);
+        engine->update(frame);
+        check(glyphs->activeMode() == Glyphs::Mode::Mesh && drawn() && drawn()->instancingCount() == 0 && glyphs->triangleCount() == glyphs->glyphCount() * 320,
+            "or one mesh, in mesh mode");
+        glyphs->setMode(Glyphs::Mode::Instanced);
+        {
+            // Half-axes 3 : 2 : 1 turned off the axes: each instance's matrix has them as its
+            // columns, and the mesh's normals are the ellipsoid's own, not the sphere's.
+            auto turned = std::make_shared<TensorField3D>();
+            turned->dims = {1, 1, 1};
+            turned->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+            turned->values.assign(1, Vec6f{2.5f, 2.5f, 1.0f, 0.5f, 0.0f, 0.0f});    // 3 and 2 at 45 degrees in xy, 1 along z
+            turned->version = 1;
+            TensorGlyphParams params;
+            params.scale = 0.3f;
+            params.subdivisions = 2;
+            params.eigenvalueMax = 3.0f;
+            const auto instances = generateTensorInstances(*turned, params);
+            const GlyphMesh merged = generateTensorGlyphs(*turned, params);
+            bool columns = instances.size() == 1;
+            float lengths[3] = {}, det = 0.0f;
+            if (columns) {
+                const auto& m = instances[0].model;
+                for (int c = 0; c < 3; ++c) lengths[c] = std::sqrt(m[c * 4] * m[c * 4] + m[c * 4 + 1] * m[c * 4 + 1] + m[c * 4 + 2] * m[c * 4 + 2]);
+                std::sort(lengths, lengths + 3);
+                det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+                columns = near(lengths[0], 0.1f, 1e-4f) && near(lengths[1], 0.2f, 1e-4f) && near(lengths[2], 0.3f, 1e-4f) && det > 0.0f &&
+                          m[12] == 0.0f && m[13] == 0.0f && m[14] == 0.0f;
+            }
+            check(columns, "an ellipsoid's instance: its half-axes as the matrix's columns, right-handed, at the sample");
+            float worst = 1.0f;
+            if (columns) {
+                const auto& m = instances[0].model;
+                for (const GlyphVertex& v : merged.vertices) {
+                    // The gradient of the ellipsoid's own equation at the vertex.
+                    float g[3] = {};
+                    for (int c = 0; c < 3; ++c) {
+                        const float s2 = m[c * 4] * m[c * 4] + m[c * 4 + 1] * m[c * 4 + 1] + m[c * 4 + 2] * m[c * 4 + 2];
+                        const float along = (m[c * 4] * v.position[0] + m[c * 4 + 1] * v.position[1] + m[c * 4 + 2] * v.position[2]) / (s2 * s2);
+                        for (int r = 0; r < 3; ++r) g[r] += m[c * 4 + r] * along;
+                    }
+                    const float length = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+                    worst = std::min(worst, (g[0] * v.normal[0] + g[1] * v.normal[1] + g[2] * v.normal[2]) / length);
+                }
+            }
+            check(merged.glyphCount == 1 && worst > 0.9999f, "the merged mesh's normals are the ellipsoid's own");
+        }
         glyphs->setTensorField(nullptr);
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && glyphs->glyphCount() == 0, "no field, nothing drawn");

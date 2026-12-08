@@ -124,6 +124,14 @@ std::vector<GlyphInstance> generateArrowInstances(
     const GlyphPlacement& placement = {},
     const TransferFunction1D& tf = presets::turbo());
 
+/// The ellipsoids of generateTensorGlyphs as instances of sphereGlyphTemplate, in the same order.
+/// Their matrices scale unevenly: the shader has to carry normals by the inverse transpose.
+std::vector<GlyphInstance> generateTensorInstances(
+    const TensorField3D& field,
+    const TensorGlyphParams& params = {},
+    const GlyphPlacement& placement = {},
+    const TransferFunction1D& tf = presets::turbo());
+
 /// Ellipsoids with eigenvalue-scaled semi-axes along the eigenvectors, coloured by Von Mises stress.
 GlyphMesh generateTensorGlyphs(
     const TensorField3D& field,

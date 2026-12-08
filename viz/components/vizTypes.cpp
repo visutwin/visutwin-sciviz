@@ -591,8 +591,8 @@ namespace vis
             type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
                 .property("mode", &S::mode, &S::setMode)
                     .options({{static_cast<int>(S::Mode::Instanced), "instanced"}, {static_cast<int>(S::Mode::Mesh), "mesh"}})
-                    .describe("instanced: arrows are instances of one mesh, drawn in one call. mesh: every glyph's "
-                              "triangles in one mesh. Ellipsoids are always a mesh.")
+                    .describe("instanced: the glyphs are instances of one mesh, drawn in one call. mesh: every glyph's "
+                              "triangles in one mesh.")
                 .property("stride", &S::stride, &S::setStride)
                     .range(1.0f, 64.0f, 1.0f)
                     .describe("A glyph at every this-many-th sample along each axis.")

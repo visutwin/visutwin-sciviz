@@ -110,7 +110,7 @@ namespace vis
             }
             return;
         }
-        const Mode mode = tensors ? Mode::Mesh : _mode;
+        const Mode mode = _mode;
         const Key key{tensors ? static_cast<const void*>(_tensors.get()) : static_cast<const void*>(_field.get()),
             tensors ? _tensors->version : _field->version, tensors, _stride, _scale, _scaleByMagnitude, _transferFunction,
             mode, mode == Mode::Instanced ? _opacity : 1.0f};
@@ -160,9 +160,24 @@ namespace vis
             params.scaleByEigen = _scaleByMagnitude;
             params.minRadius = 0.05f * size;
             params.eigenvalueMax = largest > 0.0f ? largest : 1.0f;
-            glyphs = generateTensorGlyphs(*_tensors, params, placement, colors);
             _valueMin = 0.0f;
             _valueMax = params.eigenvalueMax;
+            if (_activeMode == Mode::Instanced) {
+                std::vector<GlyphInstance> instances = generateTensorInstances(*_tensors, params, placement, colors);
+                for (GlyphInstance& instance : instances) {
+                    instance.color[3] *= _opacity;
+                }
+                const GlyphTemplate shape = _sphere ? GlyphTemplate{} : sphereGlyphTemplate(params.subdivisions);
+                if (!_sphere) {
+                    _sphereTriangles = static_cast<int>(shape.indices.size() / 3);
+                }
+                _glyphCount = static_cast<int>(instances.size());
+                _triangleCount = _glyphCount * _sphereTriangles;
+                clearDrawn(_instancedMaterial.get());
+                detail_components::showInstanced(entity(), shape, _sphere, instances, _instancedMaterial, _ownsRenderComponent, "glyphs");
+                return;
+            }
+            glyphs = generateTensorGlyphs(*_tensors, params, placement, colors);
         } else {
             float slowest = std::numeric_limits<float>::max(), fastest = 0.0f;
             for (const Vec3f& v : _field->values) {
