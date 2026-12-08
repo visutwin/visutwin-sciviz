@@ -610,6 +610,12 @@ int main(void)
                 vt_get_string(engine, frame, property("volumeAxes.tickLabelsX"), text, sizeof(text), &length) == VT_OK &&
                 strcmp(text, "-1 0 1") == 0, "and back at zero they are the box's again");
         }
+        check(vt_set_bool(engine, frame, property("volumeAxes.showY"), 0) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_int(engine, frame, property("volumeAxes.edgeY"), &edge) == VT_OK && edge == -1 &&
+            vt_get_int(engine, frame, property("volumeAxes.edgeX"), &edge) == VT_OK && edge == 0 &&
+            vt_set_bool(engine, frame, property("volumeAxes.showY"), 1) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_int(engine, frame, property("volumeAxes.edgeY"), &edge) == VT_OK && edge == 0,
+            "an axis switched off is not drawn and the others stay");
         check(vt_get_int(engine, frame, property("volumeAxes.edgeX"), &edge) == VT_OK && edge == 0 &&
             vt_get_bool(engine, frame, property("volumeAxes.hasText"), &has) == VT_OK && has == 0,
             "with no camera the axes are at the box's low corner; with no font there is no text");

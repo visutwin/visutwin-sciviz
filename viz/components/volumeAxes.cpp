@@ -183,6 +183,7 @@ namespace vis
                 key.add(names[a]);
                 key.add(units[a]);
                 key.add(_titles[a]);
+                key.add(_showAxis[static_cast<size_t>(a)]);
             }
             key.add(_fontFile);
             key.add(_givenFont);
@@ -300,6 +301,9 @@ namespace vis
             return label;
         };
         for (int a = 0; a < 3; ++a) {
+            if (!_showAxis[static_cast<size_t>(a)]) {
+                continue;
+            }
             for (const auto& tick : _axes[a].scale.ticks) {
                 _axes[a].labels.push_back(text(tick.label, static_cast<float>(tick.value)));
             }
@@ -382,7 +386,8 @@ namespace vis
                     }
                 }
             }
-            _edges[a] = sb | (sc << 1);
+            const bool on = _showAxis[static_cast<size_t>(a)];
+            _edges[a] = on ? sb | (sc << 1) : -1;
 
             // Ticks point along the back face so they continue the visible one.
             const float signB = sb ? 1.0f : -1.0f, signC = sc ? 1.0f : -1.0f;
@@ -395,7 +400,7 @@ namespace vis
 
             for (int candidate = 0; candidate < 4; ++candidate) {
                 const int cb = candidate & 1, cc = candidate >> 1;
-                const bool axis = cb == sb && cc == sc;
+                const bool axis = on && cb == sb && cc == sc;
                 if (axis || _showBox) {
                     scene->drawLine(world.transformPoint(corner(a, _box.min[a], cb, cc)),
                         world.transformPoint(corner(a, _box.max[a], cb, cc)), axis ? _color : dim);
@@ -447,6 +452,9 @@ namespace vis
                 }
             };
 
+            if (!on) {
+                continue;
+            }
             for (const auto& mark : _axes[a].scale.ticks) {
                 const Vector3 at = corner(a, static_cast<float>(mark.value), sb, sc);
                 if (tick > 0.0f) {

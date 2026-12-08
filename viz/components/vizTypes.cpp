@@ -965,6 +965,10 @@ namespace vis
                               "view. Corner: on the three edges meeting at the box's low corner.")
                 .property("showBox", &A::showBox, &A::setShowBox)
                     .describe("Draw the box's other edges too, dimmer than the axes.")
+                .property("showX", [](const A& s) { return s.showAxis(0); }, [](A& s, const bool value) { s.setShowAxis(0, value); })
+                    .describe("Whether the x axis has its ticks, labels and title; without them its edges are the box's.")
+                .property("showY", [](const A& s) { return s.showAxis(1); }, [](A& s, const bool value) { s.setShowAxis(1, value); })
+                .property("showZ", [](const A& s) { return s.showAxis(2); }, [](A& s, const bool value) { s.setShowAxis(2, value); })
                 .property("titleX", [](const A& s) { return std::string(s.title(0)); },
                     [](A& s, const std::string& value) { s.setTitle(0, value); })
                     .describe("The x axis's name in place of the data's own; empty for the data's (or \"x\").")

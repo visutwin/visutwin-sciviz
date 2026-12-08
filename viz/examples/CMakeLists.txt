@@ -65,6 +65,8 @@ visutwin_viz_program(visutwin-hyperstreamlines INTERACTIVE com.visutwin.hyperstr
 visutwin_viz_program(visutwin-fields INTERACTIVE com.visutwin.fields SOURCES fields-example.cpp)
 # A simulation thread recorded into time series and shown as it runs.
 visutwin_viz_program(visutwin-insitu-series INTERACTIVE com.visutwin.insitu-series SOURCES insitu-series-example.cpp)
+# Two tiles in a map projection: 64-bit origins, placed by them.
+visutwin_viz_program(visutwin-origin INTERACTIVE com.visutwin.origin SOURCES origin-example.cpp)
 
 # The pipeline without a window: algorithms and nodes run and report.
 visutwin_viz_program(visutwin-visualization-demo

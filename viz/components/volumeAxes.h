@@ -83,6 +83,10 @@ namespace vis
         [[nodiscard]] bool showBox() const { return _showBox; }
         void setShowBox(bool value) { _showBox = value; }
 
+        /// Whether an axis has its ticks, labels and title; without them its edges are the box's.
+        [[nodiscard]] bool showAxis(int axis) const { return _showAxis[index(axis)]; }
+        void setShowAxis(int axis, bool value) { _showAxis[index(axis)] = value; }
+
         [[nodiscard]] visutwin::canvas::Color color() const { return _color; }
         void setColor(const visutwin::canvas::Color& value) { _color = value; }
 
@@ -140,6 +144,7 @@ namespace vis
         float _tickLength = 0.02f;
         Placement _placement = Placement::Outside;
         bool _showBox = true;
+        std::array<bool, 3> _showAxis{true, true, true};
         visutwin::canvas::Color _color{1.0f, 1.0f, 1.0f, 1.0f};
 
         visutwin::canvas::FontResource* _givenFont = nullptr;
