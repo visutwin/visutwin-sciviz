@@ -156,7 +156,7 @@ struct VolumeData
     float4 cameraForward;   // xyz, w: threshold
     float4 cameraParams;    // x: near clip, y: far clip, z: window min, w: 1 / window width
     float4 volumeDims;      // xyz: samples along each axis, w: 1 when opacity is the transfer function's alpha
-    float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space
+    float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space, w: 1 / exposure into a linear target, else 0
     float4 clipMax;         // xyz, w: how far towards the next frame (0: none)
 //@UNIFORMS
 };
@@ -279,8 +279,9 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     }
 //@POST
 
-    // premultiplied alpha, gamma encoded
-    return float4(linearToSrgb(color * brightness), 1.0 - transmittance);
+    // premultiplied alpha; gamma encoded, but for a camera frame, which encodes and exposes it itself
+    const float3 lit = color * brightness;
+    return float4(volumeData.clipMin.w > 0.0 ? lit * volumeData.clipMin.w : linearToSrgb(lit), 1.0 - transmittance);
 }
 )slang";
 

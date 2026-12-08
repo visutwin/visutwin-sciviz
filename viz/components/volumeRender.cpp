@@ -110,8 +110,16 @@ namespace vis
             slots.insert(slots.end(), _textures.begin(), _textures.end());
         }
 
+        /// What the pass drawn into is asked of, and the exposure its compose applies.
+        void setOutput(const GraphicsDevice* device, const float exposure)
+        {
+            _device = device;
+            _exposure = exposure > 0.0f ? exposure : 1.0f;
+        }
+
         const void* customUniformData(size_t& outSize) const override
         {
+            _data.clipMin[3] = _device && _device->hdrPass() ? 1.0f / _exposure : 0.0f;
             if (_components.empty()) {
                 outSize = sizeof(_data);
                 return &_data;
@@ -124,7 +132,9 @@ namespace vis
         }
 
     private:
-        Data _data;
+        mutable Data _data;     // clipMin.w is set as it is drawn
+        const GraphicsDevice* _device = nullptr;
+        float _exposure = 1.0f;
         std::vector<float> _components;
         std::vector<TextureSlot> _textures;
         mutable std::vector<float> _block;
@@ -1092,6 +1102,9 @@ namespace vis
         d.cameraParams[1] = camera->farClip();
         d.cameraParams[2] = lo;
         d.cameraParams[3] = 1.0f / std::max(hi - lo, 1e-20f);
+        if (Engine* engine = cameraEntity->findEngine()) {
+            _material->setOutput(engine->graphicsDevice().get(), engine->scene() ? engine->scene()->exposureFor(camera) : 1.0f);
+        }
     }
 
     const Material* VolumeRender::drawnMaterial() const { return _material.get(); }

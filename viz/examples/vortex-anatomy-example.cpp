@@ -301,9 +301,38 @@ namespace
         return seeds;
     }
 
+    /// One 1-2-1 pass along each axis: takes the voxel steps off the ridges.
+    void soften(vis::Volume3D& vol)
+    {
+        const int n[3] = {vol.dims[0], vol.dims[1], vol.dims[2]};
+        std::vector<float> line;
+        for (int axis = 0; axis < 3; ++axis) {
+            const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+            line.resize(static_cast<size_t>(n[axis]));
+            for (int q = 0; q < n[b]; ++q) {
+                for (int p = 0; p < n[a]; ++p) {
+                    int at[3];
+                    at[a] = p;
+                    at[b] = q;
+                    for (int i = 0; i < n[axis]; ++i) {
+                        at[axis] = i;
+                        line[static_cast<size_t>(i)] = vol.at(at[0], at[1], at[2]);
+                    }
+                    for (int i = 0; i < n[axis]; ++i) {
+                        at[axis] = i;
+                        const float before = line[static_cast<size_t>(std::max(i - 1, 0))];
+                        const float after = line[static_cast<size_t>(std::min(i + 1, n[axis] - 1))];
+                        vol.at(at[0], at[1], at[2]) = 0.25f * before + 0.5f * line[static_cast<size_t>(i)] + 0.25f * after;
+                    }
+                }
+            }
+        }
+    }
+
     /// FTLE grows where particles leave the box; faded out near the walls, and the low end cut to leave the ridges.
     void keepRidges(vis::Volume3D& vol)
     {
+        soften(vol);
         const float hi = std::max(vol.valueRange().second, 1.0e-6f);
         const int nx = vol.dims[0], ny = vol.dims[1], nz = vol.dims[2];
         for (int k = 0; k < nz; ++k) {
@@ -731,7 +760,7 @@ int main(const int argc, char** argv)
         showMarkers = mode == 1 || mode == 5;
         updateMarkers(coresClock->frameIndex(), true);
 
-        constexpr float kCoreOpacity[5] = {0.85f, 0.22f, 0.40f, 0.30f, 0.42f};
+        constexpr float kCoreOpacity[5] = {0.85f, 0.22f, 0.40f, 0.18f, 0.42f};
         cores->setOpacity(kCoreOpacity[mode - 1]);
         setLcsDensity(mode == 5 ? 3.0f : 7.0f);
         sliceY = mode == 4 ? 0.52f : 0.16f;

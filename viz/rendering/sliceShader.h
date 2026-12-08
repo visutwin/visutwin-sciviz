@@ -24,7 +24,7 @@ namespace vis
         float boxMax[4] = {1, 1, 1, 1};         // w: 1 / window width
         float dims[4] = {2, 2, 2, 0};           // xyz: samples along each axis, w: contour levels
         float contour[4] = {0, 0, 0, 0};        // rgb, a: half-width in the volume's units
-        float look[4] = {1, 0, 0, 0};           // x: opacity, y: how far towards the next frame (0: none)
+        float look[4] = {1, 0, 0, 0};           // x: opacity, y: how far towards the next frame (0: none), z: set as it is drawn
     };
 
     struct SliceShaderParams
@@ -112,9 +112,11 @@ namespace vis
 
     /// Base colour lane: the volume (one float per voxel, missing far below any data); emissive
     /// lane: the transfer function; gloss lane: the next frame's volume, read when look.y > 0. Colours are written as the table has them (display space),
-    /// unlit, so they match the legend.
+    /// unlit, so they match the legend. A camera frame takes linear colour and applies exposure and gamma
+    /// itself: look.z undoes both there.
     inline constexpr const char* kSliceShaderSource = R"slang(
 import vtdraw;
+import vtsrgb;
 #include "bindings.slang"
 
 struct SliceData
@@ -126,7 +128,7 @@ struct SliceData
     float4 boxMax;      // w: 1 / window width
     float4 dims;        // w: contour levels
     float4 contour;     // rgb, a: half-width in the volume's units
-    float4 look;        // x: opacity, y: towards the next frame
+    float4 look;        // x: opacity, y: towards the next frame, z: 1 / exposure into a linear target, else 0
 };
 VT_DECLARE_MATERIAL_UNIFORMS(SliceData, sliceData)
 VT_DECLARE_BINDLESS_TABLE
@@ -191,6 +193,9 @@ float4 sliceFragment(Varyings input) : SV_Target0
             const float halfWidth = max(sliceData.contour.a, 0.5 * perPixel);
             color = lerp(color, sliceData.contour.rgb, saturate((halfWidth - distance) / max(perPixel, 1.0e-20) + 0.5));
         }
+    }
+    if (sliceData.look.z > 0.0) {
+        color = srgbToLinear(color) * sliceData.look.z;
     }
     return float4(color, sliceData.look.x);
 }

@@ -360,6 +360,14 @@ namespace vis::example
                 taa.jitter = 0.7f;
                 camera->setTaa(taa);
             }
+            // One pixel per point: drawn at twice the size and scaled down, for what MSAA leaves rough
+            // (shader-drawn lines, a raymarch, highlights). A retina screen has the pixels already.
+            if (camera && SDL_GetWindowPixelDensity(_window) < 1.5f) {
+                auto rendering = camera->rendering();
+                rendering.renderTargetScale = 2.0f;
+                rendering.samples = 4;
+                camera->setRendering(rendering);
+            }
             _camera = {entity, camera, controls, frame.center(), std::max(radius * 2.0f, minDistance * 0.5f), radius};
             return _camera;
         }

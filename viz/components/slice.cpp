@@ -87,15 +87,27 @@ namespace vis
             }
         }
 
+        /// What the pass drawn into is asked of, and the exposure its compose applies.
+        void setOutput(const GraphicsDevice* device, const float exposure)
+        {
+            _device = device;
+            _exposure = exposure > 0.0f ? exposure : 1.0f;
+        }
+
         const void* customUniformData(size_t& outSize) const override
         {
-            outSize = sizeof(_data);
-            return &_data;
+            _drawn = _data;
+            _drawn.look[2] = _device && _device->hdrPass() ? 1.0f / _exposure : 0.0f;
+            outSize = sizeof(_drawn);
+            return &_drawn;
         }
 
     private:
         static constexpr int kNextSlot = 31;    // the gloss map's
         SliceShaderData _data;
+        mutable SliceShaderData _drawn;
+        const GraphicsDevice* _device = nullptr;
+        float _exposure = 1.0f;
         Texture* _next = nullptr;
     };
 
@@ -384,6 +396,7 @@ namespace vis
         params.opacity = opacity;
         params.blend = mixing && _nextTexture ? _alpha : 0.0f;
         _gpuMaterial->setData(sliceShaderData(params));
+        _gpuMaterial->setOutput(device, engine->scene() ? engine->scene()->exposure() : 1.0f);
 
         auto* render = e->findComponent<RenderComponent>();
         if (!_gpuDrawn) {
