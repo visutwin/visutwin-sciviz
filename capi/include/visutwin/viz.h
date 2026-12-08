@@ -463,16 +463,20 @@ typedef struct vtv_unstructured_grid_desc
 {
     uint32_t size;              /* sizeof(vtv_unstructured_grid_desc) */
     size_t point_count;
-    const float* positions;     /* 3 * point_count floats, xyz interleaved */
+    const float* positions;     /* 3 * point_count floats, xyz interleaved; NULL with positions_f64 */
     const float* values;        /* point_count floats */
     size_t cell_count;
     const uint8_t* cell_types;  /* VTK types: 10 tet, 12 hex, 13 wedge, 14 pyramid */
     const uint32_t* connectivity;   /* 0-based point indices, cell after cell */
     size_t connectivity_count;  /* sum of the cells' point counts */
+    /* The points in doubles instead, for coordinates floats cannot hold (a map projection): kept
+     * about an origin taken from them, which vtv_data_get_origin reads back. NULL for floats. */
+    const double* positions_f64;    /* 3 * point_count doubles, xyz interleaved */
 } vtv_unstructured_grid_desc;
 
-/** An unstructured grid from arrays (copied). VT_ERROR_INVALID_ARGUMENT for non-finite data, an
- *  unknown cell type, or inconsistent connectivity. */
+/** An unstructured grid from arrays (copied), its points given as floats or as doubles, not both.
+ *  A desc that ends before positions_f64 is taken as it was. VT_ERROR_INVALID_ARGUMENT for
+ *  non-finite data, an unknown cell type, or inconsistent connectivity. */
 VTV_API vt_status vtv_unstructured_grid_create(vt_engine* engine, const vtv_unstructured_grid_desc* desc,
     vtv_unstructured_grid* out);
 

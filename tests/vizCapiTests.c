@@ -1344,6 +1344,38 @@ int main(void)
             remove("viz-capi-grid.vtk");
             check(vtv_unstructured_grid_load(engine, "viz-capi-none.vtu", &loaded) == VT_ERROR_NOT_FOUND,
                 "a file that is not there is VT_ERROR_NOT_FOUND");
+            {
+                /* The same hexahedra in a map projection: only doubles hold the points. */
+                double far[36];
+                double origin[3] = {0.0, 0.0, 0.0};
+                vtv_unstructured_grid placedGrid = 0, older = 0;
+                size_t p;
+                for (p = 0; p < 12; ++p) {
+                    far[3 * p] = 536800.25 + 0.001 * points[3 * p];
+                    far[3 * p + 1] = 6295800.5 + 0.001 * points[3 * p + 1];
+                    far[3 * p + 2] = 0.001 * points[3 * p + 2];
+                }
+                gdesc.positions = NULL;
+                gdesc.positions_f64 = far;
+                memset(&info, 0, sizeof(info));
+                info.size = sizeof(info);
+                check(vtv_unstructured_grid_create(engine, &gdesc, &placedGrid) == VT_OK &&
+                    vtv_data_get_origin(engine, placedGrid, origin) == VT_OK && origin[0] == 536800.25 && origin[1] == 6295800.5 &&
+                    vtv_unstructured_grid_get_info(engine, placedGrid, &info) == VT_OK && info.domain_min.x == 0.0f &&
+                    fabsf(info.domain_max.x - 0.002f) < 1e-7f && fabsf(info.domain_max.y - 0.001f) < 1e-7f,
+                    "points in doubles: kept about an origin taken from them, a millimetre apart at millions of metres");
+                gdesc.positions = points;
+                check(vtv_unstructured_grid_create(engine, &gdesc, &older) == VT_ERROR_INVALID_ARGUMENT,
+                    "points as floats and as doubles at once are refused");
+                gdesc.size = (uint32_t)offsetof(vtv_unstructured_grid_desc, positions_f64);
+                check(vtv_unstructured_grid_create(engine, &gdesc, &older) == VT_OK &&
+                    vtv_data_get_origin(engine, older, origin) == VT_OK && origin[0] == 0.0,
+                    "a desc from before the doubles is taken as it was");
+                gdesc.size = sizeof(gdesc);
+                gdesc.positions_f64 = NULL;
+                vtv_unstructured_grid_release(engine, placedGrid);
+                vtv_unstructured_grid_release(engine, older);
+            }
             gdesc.cell_types = badTypes;
             check(vtv_unstructured_grid_create(engine, &gdesc, &loaded) == VT_ERROR_INVALID_ARGUMENT, "a cell type that is none of the four is refused");
             gdesc.cell_types = types;

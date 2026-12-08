@@ -1748,13 +1748,19 @@ vt_status vtv_unstructured_grid_create(vt_engine* engine, const vtv_unstructured
         if (!desc) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "no unstructured grid desc");
         }
-        if (desc->size < sizeof(vtv_unstructured_grid_desc)) {
+        // A desc from before positions_f64 ends there.
+        const size_t before = offsetof(vtv_unstructured_grid_desc, positions_f64);
+        if (desc->size < before) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_unstructured_grid_desc.size is " + std::to_string(desc->size) +
                 ", less than this library's " + std::to_string(sizeof(vtv_unstructured_grid_desc)));
         }
-        if (desc->point_count == 0 || desc->cell_count == 0 || !desc->positions || !desc->values || !desc->cell_types ||
+        const double* doubles = desc->size >= sizeof(vtv_unstructured_grid_desc) ? desc->positions_f64 : nullptr;
+        if (desc->point_count == 0 || desc->cell_count == 0 || (!desc->positions && !doubles) || !desc->values || !desc->cell_types ||
             !desc->connectivity) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "an unstructured grid needs points, values, cells and their connectivity");
+        }
+        if (desc->positions && doubles) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "an unstructured grid's points are given as floats or as doubles, not both");
         }
         if (desc->point_count > std::numeric_limits<uint32_t>::max() || desc->connectivity_count > std::numeric_limits<uint32_t>::max()) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "an unstructured grid holds at most 2^32 points and indices");
@@ -1763,12 +1769,21 @@ vt_status vtv_unstructured_grid_create(vt_engine* engine, const vtv_unstructured
         field->positions.resize(desc->point_count);
         field->values.resize(desc->point_count);
         for (size_t i = 0; i < desc->point_count; ++i) {
-            const float x = desc->positions[3 * i], y = desc->positions[3 * i + 1], z = desc->positions[3 * i + 2];
-            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(desc->values[i])) {
+            const bool placed = doubles
+                ? std::isfinite(doubles[3 * i]) && std::isfinite(doubles[3 * i + 1]) && std::isfinite(doubles[3 * i + 2])
+                : std::isfinite(desc->positions[3 * i]) && std::isfinite(desc->positions[3 * i + 1]) &&
+                      std::isfinite(desc->positions[3 * i + 2]);
+            if (!placed || !std::isfinite(desc->values[i])) {
                 return fail(VT_ERROR_INVALID_ARGUMENT, "point " + std::to_string(i) + " is not all finite numbers");
             }
-            field->positions[i] = {x, y, z};
+            if (!doubles) {
+                field->positions[i] = {desc->positions[3 * i], desc->positions[3 * i + 1], desc->positions[3 * i + 2]};
+            }
             field->values[i] = desc->values[i];
+        }
+        if (doubles) {
+            // As the file readers do: floats about an origin where floats alone would lose them.
+            field->domain.origin = vis::localPoints(std::span<const double>(doubles, 3 * desc->point_count), field->positions);
         }
         size_t at = 0;
         field->cells.reserve(desc->cell_count);
