@@ -24,7 +24,7 @@ namespace vis
         float boxMax[4] = {1, 1, 1, 1};         // w: 1 / window width
         float dims[4] = {2, 2, 2, 0};           // xyz: samples along each axis, w: contour levels
         float contour[4] = {0, 0, 0, 0};        // rgb, a: half-width in the volume's units
-        float look[4] = {1, 0, 0, 0};           // x: opacity
+        float look[4] = {1, 0, 0, 0};           // x: opacity, y: how far towards the next frame (0: none)
     };
 
     struct SliceShaderParams
@@ -38,6 +38,7 @@ namespace vis
         Vec3f contourColor{0.0f, 0.0f, 0.0f};
         float contourWidth = 0.002f;            ///< Half-width, as a fraction of the box's longest side.
         float opacity = 1.0f;
+        float blend = 0.0f;                     ///< 0-1 towards the next frame's volume.
     };
 
     [[nodiscard]] inline SliceShaderData sliceShaderData(const SliceShaderParams& p)
@@ -69,6 +70,7 @@ namespace vis
         d.dims[3] = window ? static_cast<float>(std::max(p.contours, 0)) : 0.0f;
         d.contour[3] = p.contourWidth * std::max({size[0], size[1], size[2]});
         d.look[0] = std::clamp(p.opacity, 0.0f, 1.0f);
+        d.look[1] = std::clamp(p.blend, 0.0f, 1.0f);
         return d;
     }
 
@@ -109,7 +111,7 @@ namespace vis
     }
 
     /// Base colour lane: the volume (one float per voxel, missing far below any data); emissive
-    /// lane: the transfer function. Colours are written as the table has them (display space),
+    /// lane: the transfer function; gloss lane: the next frame's volume, read when look.y > 0. Colours are written as the table has them (display space),
     /// unlit, so they match the legend.
     inline constexpr const char* kSliceShaderSource = R"slang(
 import vtdraw;
@@ -124,7 +126,7 @@ struct SliceData
     float4 boxMax;      // w: 1 / window width
     float4 dims;        // w: contour levels
     float4 contour;     // rgb, a: half-width in the volume's units
-    float4 look;        // x: opacity
+    float4 look;        // x: opacity, y: towards the next frame
 };
 VT_DECLARE_MATERIAL_UNIFORMS(SliceData, sliceData)
 VT_DECLARE_BINDLESS_TABLE
@@ -164,7 +166,12 @@ float4 sliceFragment(Varyings input) : SV_Target0
     }
     // Texture coordinates 0 and 1 are the outer faces of the first and last voxels.
     const float3 uvw = (saturate(f) * (sliceData.dims.xyz - 1.0) + 0.5) / sliceData.dims.xyz;
-    const float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
+    float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
+    if (sliceData.look.y > 0.0) {
+        // Between two frames: missing where either is.
+        const float next = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, uvw, 0.0).r;
+        value = min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, sliceData.look.y);
+    }
     if (value < -1.0e30) {
         discard;    // missing, or touching a missing sample
     }

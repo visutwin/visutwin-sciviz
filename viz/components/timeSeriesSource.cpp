@@ -44,11 +44,11 @@ namespace vis
     }
 
     template <class T>
-    std::shared_ptr<const T> TimeSeriesSource::shown(const TimeSeries<T>& series, Mixed<T>& mixed)
+    TimeSeriesSource::Between<T> TimeSeriesSource::between(const TimeSeries<T>& series)
     {
         const auto frames = series.frames();
         if (frames.empty()) {
-            return nullptr;
+            return {};
         }
         const auto b = TimeSeries<T>::bracket(frames, _time);
         _frameIndex = static_cast<int>(b.lower);
@@ -56,14 +56,23 @@ namespace vis
         const std::shared_ptr<const T>& from = frames[b.lower].data;
         const std::shared_ptr<const T>& to = frames[b.upper].data;
         if (!_interpolate || b.lower == b.upper || !(b.alpha > 0.0f) || !from || !to) {
-            mixed = {};
-            return from;
+            return {from, nullptr, 0.0f};
         }
-        if (mixed.a != from.get() || mixed.b != to.get() || mixed.alpha != b.alpha || !mixed.data) {
-            mixed = {from.get(), to.get(), b.alpha, blendFrames(*from, *to, b.alpha)};
+        return {from, to, b.alpha};
+    }
+
+    template <class T>
+    std::shared_ptr<const T> TimeSeriesSource::mixedOf(const Between<T>& pair, Mixed<T>& mixed)
+    {
+        if (!pair.to) {
+            mixed = {};
+            return pair.from;
+        }
+        if (mixed.a != pair.from.get() || mixed.b != pair.to.get() || mixed.alpha != pair.alpha || !mixed.data) {
+            mixed = {pair.from.get(), pair.to.get(), pair.alpha, blendFrames(*pair.from, *pair.to, pair.alpha)};
         }
         // Frames not sampled alike cannot be mixed: the one in force.
-        return mixed.data ? mixed.data : from;
+        return mixed.data ? mixed.data : pair.from;
     }
 
     void TimeSeriesSource::initialize() { refresh(); }
@@ -111,11 +120,15 @@ namespace vis
             return;
         }
         if (hasSets) {
-            const auto data = shown(*_dataSets, _mixedSet);
-            if (auto* s = sibling<DataSetSource>(*e)) s->setDataSet(data);
+            // The dataSet mixes the arrays it hands out.
+            const auto pair = between(*_dataSets);
+            if (auto* s = sibling<DataSetSource>(*e)) {
+                s->setDataSet(pair.from);
+                s->setBlend(pair.to, pair.alpha);
+            }
         }
         if (hasFields) {
-            const auto data = shown(*_fields, _mixedField);
+            const auto data = mixedOf(between(*_fields), _mixedField);
             if (auto* s = sibling<Streamlines>(*e)) s->setField(data);
             if (auto* s = sibling<StreamSurfaceComponent>(*e)) s->setField(data);
             if (auto* s = sibling<Glyphs>(*e)) s->setField(data);
@@ -124,11 +137,25 @@ namespace vis
             if (auto* lines = sibling<Pathlines>(*e)) lines->setSeries(_fields);
         }
         if (hasVolumes) {
-            const auto data = shown(*_volumes, _mixedVolume);
-            if (auto* s = sibling<Isosurface>(*e)) s->setVolume(data);
-            if (auto* s = sibling<VolumeRender>(*e)) s->setVolume(data);
-            if (auto* s = sibling<Slice>(*e)) s->setVolume(data);
-            if (auto* s = sibling<Probe>(*e)) s->setVolume(data);   // a probe reads the volume when there are both
+            const auto pair = between(*_volumes);
+            // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
+            if (auto* s = sibling<VolumeRender>(*e)) {
+                s->setVolume(pair.from);
+                s->setBlend(pair.to, pair.alpha);
+            }
+            if (auto* s = sibling<Slice>(*e)) {
+                s->setVolume(pair.from);
+                s->setBlend(pair.to, pair.alpha);
+            }
+            auto* surface = sibling<Isosurface>(*e);
+            auto* probe = sibling<Probe>(*e);
+            if (surface || probe) {
+                const auto data = mixedOf(pair, _mixedVolume);
+                if (surface) surface->setVolume(data);
+                if (probe) probe->setVolume(data);   // a probe reads the volume when there are both
+            } else {
+                _mixedVolume = {};
+            }
         }
     }
 }

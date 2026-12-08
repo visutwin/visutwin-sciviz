@@ -157,17 +157,28 @@ struct VolumeData
     float4 cameraParams;    // x: near clip, y: far clip, z: window min, w: 1 / window width
     float4 volumeDims;      // xyz: samples along each axis, w: 1 when opacity is the transfer function's alpha
     float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space
-    float4 clipMax;
+    float4 clipMax;         // xyz, w: how far towards the next frame (0: none)
 //@UNIFORMS
 };
 VT_DECLARE_MATERIAL_UNIFORMS(VolumeData, volumeData)
-// base colour lane: the volume (one float per voxel); emissive lane: the transfer function
+// base colour lane: the volume (one float per voxel); emissive lane: the transfer function;
+// gloss lane: the next frame's volume, read when clipMax.w > 0
 VT_DECLARE_BINDLESS_TABLE
 VT_DECLARE_MAP_LANES
 VT_DECLARE_sceneDepthGrab
 [[vk::binding(13, 3)]] SamplerState nearestClampSampler : register(s8);
 
-#define VIZ_VOLUME(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r
+float vizVolume(float3 uvw)
+{
+    const float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
+    if (volumeData.clipMax.w <= 0.0) {
+        return value;
+    }
+    // Between two frames: missing where either is.
+    const float next = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, uvw, 0.0).r;
+    return min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, volumeData.clipMax.w);
+}
+#define VIZ_VOLUME(uvw) vizVolume(uvw)
 #define VIZ_TRANSFER(s) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_emissiveMap, float2(s, 0.5), 0.0)
 //@TEXTURES
 

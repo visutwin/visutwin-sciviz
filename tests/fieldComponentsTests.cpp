@@ -791,6 +791,17 @@ int main()
             engine->update(frame);
             engine->update(frame);
             check(source->dataSet() == earlier && slice->volume() == pressure, "and the one in force at a time set");
+            write(*e, "timeSeries.interpolate", true);
+            write(*e, "timeSeries.time", 0.5f);
+            engine->update(frame);
+            engine->update(frame);
+            check(source->dataSet() == earlier && source->blendDataSet() == later && slice->volume() == pressure &&
+                      slice->blendVolume() == temperature && near(slice->blendAlpha(), 0.5f, 1e-6f),
+                "interpolating, the slice gets the array of both sets to mix as it draws");
+            write(*e, "timeSeries.interpolate", false);
+            engine->update(frame);
+            engine->update(frame);
+            check(!source->blendDataSet() && !slice->blendVolume(), "and the one set again when switched off");
         }
 
         const TypeDesc* type = PropertyRegistry::instance().type("dataSet");
@@ -868,14 +879,53 @@ int main()
         check(write(*e, "timeSeries.interpolate", true), "interpolating is switched on by name");
         engine->update(frame);
         engine->update(frame);
-        const auto mixed = slice->volume();
+        const auto mixed = probe->volume();
         check(mixed && mixed != a && mixed != b && near(probe->value(), 1.25f, 1e-5f) && read<int>(*e, "timeSeries.frameIndex") == 0,
-            "interpolating, a frame mixed for that time: a quarter of the way");
+            "interpolating, the probe reads a frame mixed for that time: a quarter of the way");
+        check(slice->volume() == a && slice->blendVolume() == b && near(slice->blendAlpha(), 0.25f, 1e-6f),
+            "the slice keeps the two frames, to mix as it draws");
+        check(near(slice->colorScale().min, -1.25f, 1e-5f) && near(slice->colorScale().max, 1.25f, 1e-5f) &&
+                  slice->valueMax() > 1.0f && slice->valueMax() < 1.25f + 1e-4f,
+            "its colour scale and the values it crosses are the mix's");
         engine->update(frame);
-        check(slice->volume() == mixed, "kept while the time stays");
+        check(probe->volume() == mixed, "kept while the time stays");
         write(*e, "timeSeries.time", 1.0f);
         engine->update(frame);
-        check(slice->volume() == b, "on a frame's own time, that frame itself");
+        check(slice->volume() == b && !slice->blendVolume() && probe->volume() == b, "on a frame's own time, that frame itself");
+        {
+            // A frame sampled otherwise cannot be mixed in.
+            auto coarse = std::make_shared<Volume3D>(*a);
+            coarse->dims = {2, 2, 2};
+            coarse->data.assign(8, 5.0f);
+            coarse->touch();
+            slice->setBlend(coarse, 0.5f);
+            check(near(slice->colorScale().max, 2.0f, 1e-5f), "a next frame sampled otherwise leaves the volume alone");
+            slice->setBlend(nullptr, 0.0f);
+        }
+
+        // A volume renderer mixes the same way.
+        Entity* cloud = addEntity(*engine, "SeriesCloud");
+        auto* render = added<VolumeRender>(*cloud, "volumeRender");
+        auto* cloudSource = added<TimeSeriesSource>(*cloud, "timeSeries");
+        if (check(render && cloudSource, "a timeSeries beside a volumeRender")) {
+            cloudSource->setVolumes(volumes);
+            cloudSource->setInterpolate(true);
+            cloudSource->setTime(0.25);
+            engine->update(frame);
+            engine->update(frame);
+            check(render->volume() == a && render->blendVolume() == b && near(render->blendAlpha(), 0.25f, 1e-6f) &&
+                      near(render->valueMin(), -1.25f, 1e-5f) && near(render->valueMax(), 1.25f, 1e-5f),
+                "between two frames it keeps both, and its window is the mix's");
+            cloudSource->setTime(1.5);
+            engine->update(frame);
+            engine->update(frame);
+            check(render->volume() == b && render->blendVolume() == c && near(render->valueMax(), 2.5f, 1e-5f),
+                "the next frame becomes its own as the time passes it");
+            cloudSource->setTime(2.0);
+            engine->update(frame);
+            check(render->volume() == c && !render->blendVolume() && near(render->valueMax(), 3.0f, 1e-5f),
+                "on a frame's own time, that frame alone");
+        }
         write(*e, "timeSeries.interpolate", false);
 
         // Vector fields: glyphs take the frame in force, pathlines the whole series.

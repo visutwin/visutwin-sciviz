@@ -108,10 +108,19 @@ namespace vis
             float alpha = 0.0f;
             std::shared_ptr<const T> data;
         };
+        /// The frames around the time; `to` is null on a frame or when not interpolating.
         template <class T>
-        std::shared_ptr<const T> shown(const TimeSeries<T>& series, Mixed<T>& mixed);
+        struct Between
+        {
+            std::shared_ptr<const T> from, to;
+            float alpha = 0.0f;
+        };
+        template <class T>
+        Between<T> between(const TimeSeries<T>& series);
+        /// The two mixed on the CPU, for what cannot mix them itself.
+        template <class T>
+        std::shared_ptr<const T> mixedOf(const Between<T>& pair, Mixed<T>& mixed);
         Mixed<Volume3D> _mixedVolume;
         Mixed<VectorField3D> _mixedField;
-        Mixed<DataSet> _mixedSet;
     };
 }

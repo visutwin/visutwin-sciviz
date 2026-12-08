@@ -85,6 +85,13 @@ namespace vis
         void setVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
 
+        /// Draws `alpha` (0-1) of the way from the volume to `next`, as between two frames of a
+        /// time series: mixed in the shader from the two textures, so moving alpha uploads
+        /// nothing. Null, 0 or a volume sampled otherwise draws the volume alone.
+        void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
+        [[nodiscard]] float blendAlpha() const { return _alpha; }
+
         /// Index into presets::names().
         [[nodiscard]] int transferFunction() const { return _transferFunction; }
         void setTransferFunction(int index);
@@ -261,6 +268,8 @@ namespace vis
 
     private:
         void syncTextures();
+        [[nodiscard]] bool blending() const;
+        void syncRange();
         void syncOccupancy();
         void ensureDrawn();
         [[nodiscard]] std::string wantedVariant() const;
@@ -292,6 +301,16 @@ namespace vis
         visutwin::canvas::Entity* findCamera() const;
 
         std::shared_ptr<const Volume3D> _volume;
+        std::shared_ptr<const Volume3D> _next;
+        float _alpha = 0.0f;
+        // The value range of each of the two, kept while they stay.
+        struct Range
+        {
+            const Volume3D* volume = nullptr;
+            uint64_t version = 0;
+            float min = 0.0f, max = 0.0f;
+        };
+        Range _ownRange, _nextRange;
         int _transferFunction = 0;
         std::vector<TFStop> _stops;             // sorted by position; empty: the preset
         StopSpace _stopSpace = StopSpace::Window;
@@ -356,6 +375,7 @@ namespace vis
         float _emptySpace = 0.0f;
         std::shared_ptr<VolumeSkipComponent> _skipComponent;
         std::array<Ranges, kMaxChannels + 1> _ranges;      // [0]: the volume's own
+        Ranges _nextRanges;
         std::vector<float> _occupancyKey;                   // what the marks were made for
         std::vector<uint8_t> _occupancy;
         Vec3i _occupancyCells{0, 0, 0};
@@ -374,6 +394,9 @@ namespace vis
         std::shared_ptr<VolumeTexture3D> _volumeTexture;
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
+        std::shared_ptr<VolumeTexture3D> _nextTexture;
+        const Volume3D* _uploadedNext = nullptr;
+        uint64_t _uploadedNextVersion = 0;
         uint64_t _uploadedVersion = 0;
         uint64_t _uploadedTransfer = 0;
         visutwin::canvas::EntityId _depthCamera{};   // the camera holding our depth-map request

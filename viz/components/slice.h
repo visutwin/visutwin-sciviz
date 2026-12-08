@@ -60,6 +60,13 @@ namespace vis
         void setVolume(std::shared_ptr<const Volume3D> volume) { _volume = std::move(volume); }
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
 
+        /// Draws `alpha` (0-1) of the way from the volume to `next`, as between two frames of a
+        /// time series: mixed in the shader from the two textures, so moving alpha uploads
+        /// nothing. Null, 0 or a volume sampled otherwise draws the volume alone.
+        void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
+        [[nodiscard]] float blendAlpha() const { return _alpha; }
+
         /// A point on the plane, as fractions (0 to 1) of the volume's box.
         [[nodiscard]] visutwin::canvas::Vector3 position() const { return {_position[0], _position[1], _position[2]}; }
         void setPosition(const visutwin::canvas::Vector3& value);
@@ -123,12 +130,27 @@ namespace vis
         class GpuMaterial;
 
         void compute();
+        [[nodiscard]] bool blending() const;
+        /// What is drawn as one volume, for the CPU's reading of it: the mix when blending.
+        [[nodiscard]] std::shared_ptr<const Volume3D> shownVolume() const;
         [[nodiscard]] std::pair<float, float> window() const;
         [[nodiscard]] bool drawGpu();
         void releaseGpu();
         void sampleRange() const;
 
         std::shared_ptr<const Volume3D> _volume;
+        std::shared_ptr<const Volume3D> _next;
+        float _alpha = 0.0f;
+        // The two mixed on the CPU, made when a CPU path asks.
+        struct Mixed
+        {
+            const Volume3D* a = nullptr;
+            const Volume3D* b = nullptr;
+            uint64_t versionA = 0, versionB = 0;
+            float alpha = 0.0f;
+            std::shared_ptr<const Volume3D> data;
+        };
+        mutable Mixed _mixed;
         Vec3f _position{0.5f, 0.5f, 0.5f};
         Vec3f _normal{0.0f, 0.0f, 1.0f};
         Mode _mode = Mode::Gpu;
@@ -146,6 +168,9 @@ namespace vis
         std::shared_ptr<GpuMaterial> _gpuMaterial;
         std::shared_ptr<visutwin::canvas::Mesh> _quad;
         std::shared_ptr<VolumeTexture3D> _volumeTexture;   // shared with other components drawing the volume
+        std::shared_ptr<VolumeTexture3D> _nextTexture;
+        const Volume3D* _uploadedNext = nullptr;
+        uint64_t _uploadedNextVersion = 0;
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
         uint64_t _uploadedVersion = 0;
@@ -176,6 +201,9 @@ namespace vis
         mutable const Volume3D* _rangeOf = nullptr;
         mutable uint64_t _rangeVersion = 0;
         mutable float _rangeMin = 0.0f, _rangeMax = 0.0f;
+        mutable const Volume3D* _nextRangeOf = nullptr;
+        mutable uint64_t _nextRangeVersion = 0;
+        mutable float _nextRangeMin = 0.0f, _nextRangeMax = 0.0f;
 
         // Gpu mode: the range on the slice, sampled for _sampledFor when asked.
         struct RangeKey

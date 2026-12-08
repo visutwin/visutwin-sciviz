@@ -34,6 +34,13 @@ namespace vis
         void setDataSet(std::shared_ptr<const DataSet> set) { _set = std::move(set); }
         [[nodiscard]] const std::shared_ptr<const DataSet>& dataSet() const { return _set; }
 
+        /// Hands the arrays out `alpha` (0-1) of the way to `next`'s of the same names, as between
+        /// two frames of a time series: the slice and the volume renderer mix as they draw, the
+        /// rest get a mixed copy. Tensors and grids stay the set's own. Null or 0: the set alone.
+        void setBlend(std::shared_ptr<const DataSet> next, float alpha);
+        [[nodiscard]] const std::shared_ptr<const DataSet>& blendDataSet() const { return _next; }
+        [[nodiscard]] float blendAlpha() const { return _alpha; }
+
         /// The array shown as a scalar: empty for the set's first; a vector array's name gives
         /// its magnitude. A name the set does not hold hands nothing out.
         [[nodiscard]] const std::string& scalar() const { return _scalar; }
@@ -71,9 +78,32 @@ namespace vis
         std::string _scalar, _vector, _tensor, _grid;
         std::string _activeScalar, _activeVector, _activeTensor, _activeGrid;
 
-        // The magnitude last derived, and of which field at which version.
-        std::shared_ptr<const Volume3D> _magnitude;
-        const VectorField3D* _magnitudeOf = nullptr;
-        uint64_t _magnitudeVersion = 0;
+        std::shared_ptr<const DataSet> _next;
+        float _alpha = 0.0f;
+
+        [[nodiscard]] DataSet::Scalar scalarOf(const DataSet& set, const std::string& name, const VectorField3D* keep);
+        // The magnitudes last derived (one for each of two frames), and of which field at which version.
+        struct Magnitude
+        {
+            std::shared_ptr<const Volume3D> volume;
+            const VectorField3D* of = nullptr;
+            uint64_t version = 0;
+        };
+        Magnitude _magnitudes[2];
+
+        // The last arrays mixed for the components that cannot, kept while the time stays.
+        template <class T>
+        struct Mixed
+        {
+            const T* a = nullptr;
+            const T* b = nullptr;
+            uint64_t versionA = 0, versionB = 0;
+            float alpha = 0.0f;
+            std::shared_ptr<const T> data;
+        };
+        template <class T>
+        std::shared_ptr<const T> mixedOf(const std::shared_ptr<const T>& from, const std::shared_ptr<const T>& to, Mixed<T>& mixed) const;
+        mutable Mixed<Volume3D> _mixedScalar;
+        mutable Mixed<VectorField3D> _mixedVector;
     };
 }

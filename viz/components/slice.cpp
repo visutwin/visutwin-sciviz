@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 16.11.2026
 //
 #include "slice.h"
+
+#include "../temporal/frameBlend.h"
 #include "finite.h"
 
 #include <cmath>
@@ -68,6 +70,23 @@ namespace vis
             }
         }
 
+        /// The next frame's volume, on the gloss lane; null unbinds.
+        void setNextTexture(Texture* texture)
+        {
+            if (_next != texture) {
+                _next = texture;
+                markUniformsDirty();
+            }
+        }
+
+        void getTextureSlots(std::vector<TextureSlot>& slots) const override
+        {
+            ShaderMaterial::getTextureSlots(slots);
+            if (_next) {
+                slots.push_back({kNextSlot, _next});
+            }
+        }
+
         const void* customUniformData(size_t& outSize) const override
         {
             outSize = sizeof(_data);
@@ -75,7 +94,9 @@ namespace vis
         }
 
     private:
+        static constexpr int kNextSlot = 31;    // the gloss map's
         SliceShaderData _data;
+        Texture* _next = nullptr;
     };
 
     Slice::Slice()
@@ -93,7 +114,35 @@ namespace vis
         if (_gpuMaterial) {
             _gpuMaterial->setBaseColorTexture(nullptr);
             _gpuMaterial->setEmissiveTexture(nullptr);
+            _gpuMaterial->setNextTexture(nullptr);
         }
+    }
+
+    void Slice::setBlend(std::shared_ptr<const Volume3D> next, const float alpha)
+    {
+        if (next != _next) {
+            _uploadedNext = nullptr;
+            _nextRangeOf = nullptr;
+        }
+        _next = std::move(next);
+        _alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 0.0f;
+    }
+
+    bool Slice::blending() const
+    {
+        return _volume && _next && _alpha > 0.0f && _next != _volume && _next->valid() && _next->dims == _volume->dims;
+    }
+
+    std::shared_ptr<const Volume3D> Slice::shownVolume() const
+    {
+        if (!blending()) {
+            return _volume;
+        }
+        if (_mixed.a != _volume.get() || _mixed.b != _next.get() || _mixed.versionA != _volume->version ||
+            _mixed.versionB != _next->version || _mixed.alpha != _alpha || !_mixed.data) {
+            _mixed = {_volume.get(), _next.get(), _volume->version, _next->version, _alpha, blendFrames(*_volume, *_next, _alpha)};
+        }
+        return _mixed.data ? _mixed.data : _volume;
     }
 
     void Slice::setPosition(const Vector3& value)
@@ -131,6 +180,15 @@ namespace vis
             std::tie(_rangeMin, _rangeMax) = _volume->valueRange();
             _rangeOf = _volume.get();
             _rangeVersion = _volume->version;
+        }
+        if (blending()) {
+            // The range moves with the mix, so the colours do not jump from frame to frame.
+            if (_nextRangeOf != _next.get() || _nextRangeVersion != _next->version) {
+                std::tie(_nextRangeMin, _nextRangeMax) = _next->valueRange();
+                _nextRangeOf = _next.get();
+                _nextRangeVersion = _next->version;
+            }
+            return {_rangeMin + (_nextRangeMin - _rangeMin) * _alpha, _rangeMax + (_nextRangeMax - _rangeMax) * _alpha};
         }
         return {_rangeMin, _rangeMax};
     }
@@ -185,13 +243,14 @@ namespace vis
         if (!_gpuDrawn || !_volume || !_volume->valid()) {
             return;     // Cpu mode measured it while building the mesh
         }
-        const RangeKey key{_volume.get(), _volume->version, _position, _normal};
+        const std::shared_ptr<const Volume3D> shown = shownVolume();
+        const RangeKey key{shown.get(), shown->version, _position, _normal};
         if (_hasSampled && key == _sampledFor) {
             return;
         }
         _sampledFor = key;
         _hasSampled = true;
-        const Domain3D& d = _volume->domain;
+        const Domain3D& d = shown->domain;
         Plane3D plane;
         for (size_t a = 0; a < 3; ++a) {
             plane.point[a] = d.min[a] + _position[a] * (d.max[a] - d.min[a]);
@@ -199,11 +258,11 @@ namespace vis
         plane.normal = vecmath::normalize(_normal);
         CuttingPlaneParams sampling;
         sampling.resolution = kRangeResolution;
-        const SliceImage2D image = CuttingPlane3D::extractSlice(*_volume, plane, sampling);
+        const SliceImage2D image = CuttingPlane3D::extractSlice(*shown, plane, sampling);
         float least = std::numeric_limits<float>::max(), largest = std::numeric_limits<float>::lowest();
         for (const Vec3f& p : image.positions) {
             if (d.contains(p)) {
-                const float value = _volume->sampleTrilinear(p);
+                const float value = shown->sampleTrilinear(p);
                 least = std::min(least, value);
                 largest = std::max(largest, value);
             }
@@ -226,9 +285,12 @@ namespace vis
         }
         _gpuMaterial->setBaseColorTexture(nullptr);
         _gpuMaterial->setEmissiveTexture(nullptr);
+        _gpuMaterial->setNextTexture(nullptr);
         _volumeTexture.reset();
+        _nextTexture.reset();
         _transferTexture.reset();
         _uploadedVolume = nullptr;
+        _uploadedNext = nullptr;
         _uploadedTransfer = -1;
     }
 
@@ -264,6 +326,19 @@ namespace vis
             _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
+        }
+        // The next frame's texture: the one a later pair draws as its own, so each frame uploads once.
+        const bool mixing = blending();
+        if (mixing && (_uploadedNext != _next.get() || _uploadedNextVersion != _next->version)) {
+            auto uploaded = sharedVolumeTexture(_next, device);
+            _gpuMaterial->setNextTexture(uploaded ? uploaded->texture.get() : nullptr);
+            _nextTexture = std::move(uploaded);
+            _uploadedNext = _next.get();
+            _uploadedNextVersion = _next->version;
+        } else if (!mixing && _nextTexture) {
+            _gpuMaterial->setNextTexture(nullptr);
+            _nextTexture.reset();
+            _uploadedNext = nullptr;
         }
         if (_uploadedTransfer != _transferFunction) {
             const TransferFunction1D colors = presets::byName(presets::names()[static_cast<size_t>(_transferFunction)]);
@@ -307,6 +382,7 @@ namespace vis
         params.contourColor = {_contourColor.r, _contourColor.g, _contourColor.b};
         params.contourWidth = _contourWidth;
         params.opacity = opacity;
+        params.blend = mixing && _nextTexture ? _alpha : 0.0f;
         _gpuMaterial->setData(sliceShaderData(params));
 
         auto* render = e->findComponent<RenderComponent>();
@@ -374,7 +450,8 @@ namespace vis
             return;
         }
         releaseGpu();
-        const Key key{_volume.get(), _volume->version, _position, _normal, _resolution, _transferFunction, _autoWindow,
+        const std::shared_ptr<const Volume3D> shown = shownVolume();
+        const Key key{shown.get(), shown->version, _position, _normal, _resolution, _transferFunction, _autoWindow,
             _windowMin, _windowMax, _contours, _contourColor.r, _contourColor.g, _contourColor.b, _contourWidth};
         if (_hasComputed && key == _computed) {
             return;
@@ -388,7 +465,8 @@ namespace vis
     {
         using namespace vecmath;
         ++_computeCount;
-        const Domain3D& d = _volume->domain;
+        const std::shared_ptr<const Volume3D> shown = shownVolume();
+        const Domain3D& d = shown->domain;
         Plane3D plane;
         for (size_t a = 0; a < 3; ++a) {
             plane.point[a] = d.min[a] + _position[a] * (d.max[a] - d.min[a]);
@@ -396,7 +474,7 @@ namespace vis
         plane.normal = vecmath::normalize(_normal);
         CuttingPlaneParams sampling;
         sampling.resolution = _resolution;
-        const SliceImage2D image = CuttingPlane3D::extractSlice(*_volume, plane, sampling);
+        const SliceImage2D image = CuttingPlane3D::extractSlice(*shown, plane, sampling);
 
         TubeMesh mesh;
         _triangleCount = _contourLineCount = 0;
@@ -429,7 +507,7 @@ namespace vis
             float least = std::numeric_limits<float>::max(), largest = std::numeric_limits<float>::lowest();
             mesh.vertices.resize(sheet.vertices.size());
             for (size_t i = 0; i < sheet.vertices.size(); ++i) {
-                const float value = _volume->sampleTrilinear(sheet.vertices[i].position);
+                const float value = shown->sampleTrilinear(sheet.vertices[i].position);
                 least = std::min(least, value);
                 largest = std::max(largest, value);
                 TubeVertex& v = mesh.vertices[i];

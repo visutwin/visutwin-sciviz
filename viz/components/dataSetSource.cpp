@@ -2,6 +2,9 @@
 // Copyright 2025-2026 Arnis Lektauers
 #include "dataSetSource.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "framework/components/script/scriptComponent.h"
 #include "framework/entity.h"
 
@@ -15,6 +18,7 @@
 #include "unstructuredGrid.h"
 #include "volumeRender.h"
 #include "../algorithms/lic3d.h"
+#include "../temporal/frameBlend.h"
 
 namespace vis
 {
@@ -44,6 +48,48 @@ namespace vis
         return out;
     }
 
+    void DataSetSource::setBlend(std::shared_ptr<const DataSet> next, const float alpha)
+    {
+        _next = std::move(next);
+        _alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 0.0f;
+    }
+
+    DataSet::Scalar DataSetSource::scalarOf(const DataSet& set, const std::string& name, const VectorField3D* keep)
+    {
+        if (DataSet::Scalar scalar = set.scalar(name)) {
+            return scalar;
+        }
+        const DataSet::Vector of = set.vector(name);
+        if (!of) {
+            return nullptr;
+        }
+        for (const Magnitude& m : _magnitudes) {
+            if (m.of == of.get() && m.version == of->version && m.volume) {
+                return m.volume;
+            }
+        }
+        // Not over the other frame's.
+        Magnitude& m = _magnitudes[keep && _magnitudes[0].of == keep ? 1 : 0];
+        m = {lic3d::speedVolume(*of), of.get(), of->version};
+        return m.volume;
+    }
+
+    template <class T>
+    std::shared_ptr<const T> DataSetSource::mixedOf(const std::shared_ptr<const T>& from, const std::shared_ptr<const T>& to,
+        Mixed<T>& mixed) const
+    {
+        if (!from || !to || to == from) {
+            mixed = {};
+            return from;
+        }
+        if (mixed.a != from.get() || mixed.b != to.get() || mixed.versionA != from->version || mixed.versionB != to->version ||
+            mixed.alpha != _alpha || !mixed.data) {
+            mixed = {from.get(), to.get(), from->version, to->version, _alpha, blendFrames(*from, *to, _alpha)};
+        }
+        // Arrays not sampled alike cannot be mixed: the set's own.
+        return mixed.data ? mixed.data : from;
+    }
+
     void DataSetSource::initialize() { refresh(); }
 
     void DataSetSource::update(float) { refresh(); }
@@ -65,29 +111,49 @@ namespace vis
         const DataSet::Tensor tensor = _set->tensor(tensorName);
 
         const std::string scalarName = _scalar.empty() ? _set->first(DataSet::Kind::Scalar) : _scalar;
-        DataSet::Scalar scalar = _set->scalar(scalarName);
-        if (!scalar) {
-            if (const DataSet::Vector of = _set->vector(scalarName)) {
-                if (of.get() != _magnitudeOf || of->version != _magnitudeVersion || !_magnitude) {
-                    _magnitude = lic3d::speedVolume(*of);
-                    _magnitudeOf = of.get();
-                    _magnitudeVersion = of->version;
-                }
-                scalar = _magnitude;
-            }
-        }
+        // Between two sets: the same arrays of the next one.
+        const DataSet* next = _next && _alpha > 0.0f && _next != _set ? _next.get() : nullptr;
+        const DataSet::Vector nextMagnitudeOf = next ? next->vector(scalarName) : nullptr;
+        const DataSet::Scalar scalar = scalarOf(*_set, scalarName, nextMagnitudeOf.get());
+        const DataSet::Scalar nextScalar = next && scalar ? scalarOf(*next, scalarName, _set->vector(scalarName).get()) : nullptr;
+        const DataSet::Vector nextVector = next && vector ? next->vector(vectorName) : nullptr;
+        auto* probe = sibling<Probe>(*e);
 
         if (scalar) {
             _activeScalar = scalarName;
-            if (auto* s = sibling<Isosurface>(*e)) s->setVolume(scalar);
-            if (auto* s = sibling<VolumeRender>(*e)) s->setVolume(scalar);
-            if (auto* s = sibling<Slice>(*e)) s->setVolume(scalar);
+            // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
+            if (auto* s = sibling<VolumeRender>(*e)) {
+                s->setVolume(scalar);
+                s->setBlend(nextScalar, _alpha);
+            }
+            if (auto* s = sibling<Slice>(*e)) {
+                s->setVolume(scalar);
+                s->setBlend(nextScalar, _alpha);
+            }
+            auto* surface = sibling<Isosurface>(*e);
+            if (surface || probe) {
+                const DataSet::Scalar mixed = mixedOf(scalar, nextScalar, _mixedScalar);
+                if (surface) surface->setVolume(mixed);
+                if (probe) probe->setVolume(mixed);     // a probe reads the scalar when there are both
+            } else {
+                _mixedScalar = {};
+            }
         }
         if (vector) {
             _activeVector = vectorName;
-            if (auto* s = sibling<Streamlines>(*e)) s->setField(vector);
-            if (auto* s = sibling<StreamSurfaceComponent>(*e)) s->setField(vector);
-            if (auto* s = sibling<Glyphs>(*e)) s->setField(vector);
+            auto* lines = sibling<Streamlines>(*e);
+            auto* surface = sibling<StreamSurfaceComponent>(*e);
+            auto* glyphs = sibling<Glyphs>(*e);
+            const bool probed = probe && !scalar;
+            if (lines || surface || glyphs || probed) {
+                const DataSet::Vector mixed = mixedOf(vector, nextVector, _mixedVector);
+                if (lines) lines->setField(mixed);
+                if (surface) surface->setField(mixed);
+                if (glyphs) glyphs->setField(mixed);
+                if (probed) probe->setField(mixed);
+            } else {
+                _mixedVector = {};
+            }
         }
         if (tensor) {
             _activeTensor = tensorName;
@@ -103,11 +169,6 @@ namespace vis
             if (auto* s = sibling<UnstructuredGrid>(*e)) {
                 if (s->field() != grid) s->setField(grid, gridName);
             }
-        }
-        // A probe reads the scalar when there are both.
-        if (auto* probe = sibling<Probe>(*e)) {
-            if (scalar) probe->setVolume(scalar);
-            else if (vector) probe->setField(vector);
         }
     }
 }

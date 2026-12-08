@@ -369,6 +369,11 @@ namespace vis
         }
     }
 
+    namespace
+    {
+        constexpr int kNextSlot = 31;   // the gloss map's: the next frame's volume
+    }
+
     VolumeRender::~VolumeRender()
     {
         releaseDepthRequest();
@@ -376,13 +381,51 @@ namespace vis
 
     void VolumeRender::setVolume(std::shared_ptr<const Volume3D> volume)
     {
-        _volume = std::move(volume);
-        _uploadedVolume = nullptr;
-        if (_volume) {
-            std::tie(_valueMin, _valueMax) = _volume->valueRange();
-        } else {
-            _valueMin = _valueMax = 0.0f;
+        if (volume != _volume) {
+            _uploadedVolume = nullptr;
+            // A frame moving from next to own keeps its range.
+            if (volume && volume == _next) {
+                std::swap(_ownRange, _nextRange);
+            } else {
+                _ownRange = {};
+            }
         }
+        _volume = std::move(volume);
+        syncRange();
+    }
+
+    void VolumeRender::setBlend(std::shared_ptr<const Volume3D> next, const float alpha)
+    {
+        if (next != _next) {
+            _uploadedNext = nullptr;
+            _nextRange = {};
+        }
+        _next = std::move(next);
+        _alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 0.0f;
+        syncRange();
+    }
+
+    bool VolumeRender::blending() const
+    {
+        return _volume && _volume->valid() && _next && _alpha > 0.0f && _next != _volume && _next->valid() &&
+               _next->dims == _volume->dims;
+    }
+
+    void VolumeRender::syncRange()
+    {
+        const auto measure = [](Range& range, const Volume3D* volume) {
+            if (range.volume != volume || range.version != (volume ? volume->version : 0)) {
+                range = {volume, volume ? volume->version : 0, 0.0f, 0.0f};
+                if (volume) std::tie(range.min, range.max) = volume->valueRange();
+            }
+        };
+        measure(_ownRange, _volume.get());
+        const bool mixing = blending();
+        measure(_nextRange, mixing ? _next.get() : nullptr);
+        // The range moves with the mix, so the colours do not jump from frame to frame.
+        const float t = mixing ? _alpha : 0.0f;
+        _valueMin = _ownRange.min + (_nextRange.min - _ownRange.min) * t;
+        _valueMax = _ownRange.max + (_nextRange.max - _ownRange.max) * t;
     }
 
     void VolumeRender::setTransferFunction(const int index)
@@ -625,16 +668,34 @@ namespace vis
         if (_volumeTexture && !(_volume && _volume->valid())) {
             // Unbind before freeing: the material keeps a raw pointer.
             _material->setBaseColorTexture(nullptr);
+            _material->setComponentTexture(kNextSlot, nullptr);
             _volumeTexture.reset();
+            _nextTexture.reset();
             _uploadedVolume = nullptr;
+            _uploadedNext = nullptr;
         }
         if (_volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
             _volumeTexture = sharedVolumeTexture(_volume, device);
             _material->setBaseColorTexture(_volumeTexture ? _volumeTexture->texture.get() : nullptr);
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
-            std::tie(_valueMin, _valueMax) = _volume->valueRange();
         }
+        // The next frame's texture: the one a later pair draws as its own, so each frame uploads once.
+        const bool mixing = blending();
+        if (mixing && (_uploadedNext != _next.get() || _uploadedNextVersion != _next->version)) {
+            auto uploaded = sharedVolumeTexture(_next, device);
+            _material->setComponentTexture(kNextSlot, uploaded ? uploaded->texture.get() : nullptr);
+            _nextTexture = std::move(uploaded);     // after the rebind: frees the old one
+            _uploadedNext = _next.get();
+            _uploadedNextVersion = _next->version;
+        } else if (!mixing && _nextTexture) {
+            _material->setComponentTexture(kNextSlot, nullptr);
+            _nextTexture.reset();
+            _uploadedNext = nullptr;
+        } else if (mixing && _nextTexture) {
+            _material->setComponentTexture(kNextSlot, _nextTexture->texture.get());   // recomposing drops it
+        }
+        syncRange();    // a volume changed in place
         // Value-space opacity stops are laid across the window, so rebuild when it moves.
         const float window[2] = {effectiveWindowMin(), effectiveWindowMax()};
         const bool windowMoved = _opacityFrom == OpacityFrom::Function && !_opacity.empty() && _opacitySpace == StopSpace::Values &&
@@ -748,6 +809,7 @@ namespace vis
         const bool haveVolume = _volume && _volume->valid();
         const Vec3i cells = haveVolume ? occupancyCells(_volume->dims) : Vec3i{1, 1, 1};
         const std::vector<int> drawn = drawnChannels();
+        const Volume3D* next = blending() ? _next.get() : nullptr;
 
         // Everything the occupancy marks depend on, per drawn volume.
         struct Marked
@@ -782,6 +844,10 @@ namespace vis
             }
         }
         std::vector<float> key{static_cast<float>(cells[0]), static_cast<float>(cells[1]), static_cast<float>(cells[2])};
+        for (const uint64_t n : {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(next)), next ? next->version : uint64_t{0}}) {
+            key.push_back(static_cast<float>(n & 0xffffff));
+            key.push_back(static_cast<float>((n >> 24) & 0xffffff));
+        }
         for (const Marked& m : marked) {
             const VolumeVisibility& look = m.look;
             // Each 64-bit version as two 24-bit floats (exact in float).
@@ -796,6 +862,14 @@ namespace vis
         if (key != _occupancyKey || !_occupancyTexture) {
             std::vector<uint8_t> occupied(static_cast<size_t>(cells[0]) * static_cast<size_t>(cells[1]) * static_cast<size_t>(cells[2]),
                 haveVolume ? uint8_t{0} : uint8_t{1});
+            // A frame moving from next to own keeps its grid.
+            if (haveVolume && _nextRanges.volume == _volume.get() && _nextRanges.version == _volume->version &&
+                _nextRanges.grid.cells == cells) {
+                std::swap(_ranges[0], _nextRanges);
+            }
+            if (next && (_nextRanges.volume != next || _nextRanges.version != next->version || _nextRanges.grid.cells != cells)) {
+                _nextRanges = {next, next->version, volumeRangeGrid(*next, cells)};
+            }
             for (Marked& m : marked) {
                 Ranges& ranges = _ranges[m.ranges];
                 if (ranges.volume != m.volume || ranges.version != m.volume->version || ranges.grid.cells != cells) {
@@ -808,6 +882,16 @@ namespace vis
                         ? transferTable()
                         : transferOf(_channels[m.ranges - 1].look.transferFunction, _channels[m.ranges - 1].stops,
                               _channels[m.ranges - 1].stopSpace).generateLUTFlat(kTransferTexels));
+                }
+                if (m.ranges == 0 && next) {
+                    // Between two frames a cell holds anything between the two: mark by both ranges.
+                    VolumeRangeGrid both = ranges.grid;
+                    for (size_t i = 0; i < both.size(); ++i) {
+                        both.lo[i] = std::min(both.lo[i], _nextRanges.grid.lo[i]);
+                        both.hi[i] = std::max(both.hi[i], _nextRanges.grid.hi[i]);
+                    }
+                    markVisible(occupied, both, m.look);
+                    continue;
                 }
                 markVisible(occupied, ranges.grid, m.look);
             }
@@ -939,6 +1023,7 @@ namespace vis
             d.clipMin[a] = clipped.min[a];
             d.clipMax[a] = clipped.max[a];
         }
+        d.clipMax[3] = blending() && _nextTexture ? _alpha : 0.0f;
         // The quad covers the screen, so report the volume's box instead (for framing and C API bounds).
         if (auto* render = entity()->findComponent<RenderComponent>()) {
             BoundingBox local;
