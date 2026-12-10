@@ -12,11 +12,15 @@
 #                 on the engine's null device, warnings as errors. The install is then consumed
 #                 by a small project through find_package(VisuTwinViz).
 #   linux-vulkan  The `standalone-vulkan` preset on Linux with GCC 14: the same over the
-#                 engine's Vulkan backend. Not yet a gate (continue-on-error): this job was
-#                 written without a Linux machine to try it on, and the tree has not been
-#                 brought to zero warnings under GCC over the engine. Make it one once it is green.
+#                 engine's Vulkan backend, warnings as errors. Without OpenXR, as the engine's
+#                 own Vulkan job: the openxr-loader port does not build on this runner.
 #
 # The tests that need a GPU and a window (label `gpu`) are left out everywhere.
+#
+# Every job compiles through ccache, as the engine's CI does: one cache per job, keyed by commit
+# and restored from the newest one before it, saved after the build even when it fails. The vcpkg
+# binary cache is saved right after configure, when vcpkg has built the dependencies, so a job
+# that fails later still stores them.
 
 name: CI
 
@@ -41,19 +45,41 @@ jobs:
     env:
       CC: gcc-14
       CXX: g++-14
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1500M
     steps:
       - uses: actions/checkout@v7
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       # libeigen3-dev is the oracle of the eigensolver cross-check; the test is left out without it.
       - name: Install build tools and nlohmann-json
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev
+          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev ccache
       - name: Configure
         run: >
           cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Debug
           -DVISUTWIN_VIZ_ENGINE=OFF -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build-core
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Unit tests
         run: ctest --test-dir build-core --output-on-failure --no-tests=error
       - name: Install and consume through find_package
@@ -68,10 +94,15 @@ jobs:
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-binary-cache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1500M
     steps:
       - uses: actions/checkout@v7
       - name: Install build tools
-        run: brew install ninja
+        run: brew install ninja ccache
       # The engine's CMake enables the Metal language, which runs `xcrun --find metal`. Xcode 26
       # moved the compiler into a separate download; fetch it only when missing.
       - name: Ensure the Metal shader compiler is present
@@ -86,16 +117,43 @@ jobs:
           git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      # The last fallback takes a cache from an older baseline: vcpkg keys each package by its own
+      # ABI hash, so the ports a baseline bump left alone are still reused.
       - name: Restore vcpkg binary cache
-        uses: actions/cache@v6
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: ${{ github.workspace }}/vcpkg-binary-cache
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Configure
-        run: cmake --preset standalone -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON
+        run: cmake --preset standalone -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Save vcpkg binary cache
+        if: ${{ !cancelled() && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/vcpkg-binary-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build --preset standalone
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Unit tests
         run: ctest --preset standalone
       - name: Install and consume through find_package
@@ -109,7 +167,6 @@ jobs:
   linux-vulkan:
     name: Linux (Vulkan)
     runs-on: ubuntu-24.04
-    continue-on-error: true
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-binary-cache
@@ -117,6 +174,11 @@ jobs:
       # gained in 14, and vcpkg builds every dependency against libstdc++.
       CC: gcc-14
       CXX: g++-14
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1500M
     steps:
       - uses: actions/checkout@v7
       # The engine's list: SDL3's system dependencies, and libvulkan-dev for the loader the
@@ -130,22 +192,49 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxtst-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev \
-            libvulkan-dev libltdl-dev
+            libvulkan-dev libltdl-dev ccache
       - name: Check out vcpkg at the manifest baseline
         run: |
           git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      # The last fallback takes a cache from an older baseline: vcpkg keys each package by its own
+      # ABI hash, so the ports a baseline bump left alone are still reused.
       - name: Restore vcpkg binary cache
-        uses: actions/cache@v6
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: ${{ github.workspace }}/vcpkg-binary-cache
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.VCPKG_COMMIT }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Configure
-        run: cmake --preset standalone-vulkan
+        run: cmake --preset standalone-vulkan -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Save vcpkg binary cache
+        if: ${{ !cancelled() && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/vcpkg-binary-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build --preset standalone-vulkan
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Unit tests
         run: ctest --preset standalone-vulkan

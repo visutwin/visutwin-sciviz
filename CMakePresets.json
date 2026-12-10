@@ -39,7 +39,7 @@
       "cacheVariables": {
         "VISUTWIN_VIZ_ENGINE": "FETCH",
         "VISUTWIN_VIZ_BUILD_EXAMPLES": "ON",
-        "VCPKG_MANIFEST_FEATURES": "engine"
+        "VCPKG_MANIFEST_FEATURES": "engine;engine-openxr"
       }
     },
     {

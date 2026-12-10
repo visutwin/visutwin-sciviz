@@ -13,7 +13,7 @@
   ],
   "features": {
     "engine": {
-      "description": "The dependencies of visutwin-engine, for building the engine inside this build (-DVISUTWIN_VIZ_ENGINE=FETCH). Not needed with an installed engine, whose dependencies come from the vcpkg tree it was built with. Mirrors visutwin-engine's vcpkg.json with its jolt and openxr features",
+      "description": "The dependencies of visutwin-engine, for building the engine inside this build (-DVISUTWIN_VIZ_ENGINE=FETCH). Not needed with an installed engine, whose dependencies come from the vcpkg tree it was built with. Mirrors visutwin-engine's vcpkg.json with its jolt feature",
       "dependencies": [
         {
           "name": "spdlog",
@@ -69,7 +69,12 @@
         },
         {
           "name": "joltphysics"
-        },
+        }
+      ]
+    },
+    "engine-openxr": {
+      "description": "Beside 'engine': the OpenXR loader for the engine's XR backend, which the engine leaves out when it is missing. Left out of the Vulkan preset, as the engine's own Vulkan preset leaves it out: the port fails to build on the Ubuntu CI runner",
+      "dependencies": [
         {
           "name": "openxr-loader"
         }

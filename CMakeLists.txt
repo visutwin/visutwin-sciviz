@@ -11,6 +11,8 @@ endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# No C++ modules: otherwise CMake scans each GCC compile for them, a step ccache cannot cache.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 # ── Options ─────────────────────────────────────────────────────────────
