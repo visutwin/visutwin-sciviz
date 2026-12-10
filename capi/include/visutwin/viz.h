@@ -70,8 +70,10 @@ VTV_API vt_status vtv_volume_create(vt_engine* engine, const vtv_volume_desc* de
  *  extracting from it shows the new data from its next update. */
 VTV_API vt_status vtv_volume_update(vt_engine* engine, vtv_volume volume, const vtv_volume_desc* desc);
 
-/** A volume read from a file by extension: .nrrd/.nhdr, .vtk, .vti, .pvm, or Inviwo .dat.
- *  Non-finite samples are marked missing. VT_ERROR_NOT_FOUND for an unreadable file,
+/** A volume read from a file by extension: .nrrd/.nhdr, .vtk, .vti, .vtr, .vts, .pvm, or Inviwo
+ *  .dat. A rectilinear or curvilinear grid is resampled onto a uniform one over its box, as fine
+ *  as its finest spacing (rectilinear) or with as many points (curvilinear), up to 256^3 points;
+ *  samples outside a curvilinear grid's cells are missing. Non-finite samples are marked missing. VT_ERROR_NOT_FOUND for an unreadable file,
  *  VT_ERROR_INVALID_ARGUMENT for one it cannot parse. */
 VTV_API vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out);
 

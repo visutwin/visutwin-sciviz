@@ -47,6 +47,7 @@
 #include "viz/components/streamlines.h"
 #include "viz/components/volumeRender.h"
 #include "viz/algorithms/lic3d.h"
+#include "viz/algorithms/resampleGrid3d.h"
 #include "viz/components/vizTypes.h"
 #include "viz/data/transferFunctionPresets.h"
 #include "viz/io/volumeFiles.h"
@@ -507,6 +508,20 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
     });
 }
 
+namespace
+{
+    /// A file's scalars as a uniform volume: its own, or its rectilinear or curvilinear grid's
+    /// resampled over the grid's box.
+    std::shared_ptr<vis::Volume3D> uniformScalars(const vis::io::VtkData& d)
+    {
+        std::shared_ptr<vis::Volume3D> v = d.volume;
+        if (!v && d.rectilinearScalars) v = vis::resampleToVolume(*d.rectilinearScalars);
+        if (!v && d.curvilinearScalars) v = vis::resampleToVolume(*d.curvilinearScalars);
+        if (v && v != d.volume) v->quantity = vis::io::detail_vtk::quantityOf(d.scalarName);
+        return v;
+    }
+}
+
 vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
 {
     return guarded([&]() -> vt_status {
@@ -536,24 +551,25 @@ vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
         } else if (extension == ".vtk") {
             auto r = vis::io::readVtk(file);
             if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
-            if (!r.value->volume) {
-                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no structured-points scalars (it is " + r.value->dataset + ")");
+            volume = uniformScalars(*r.value);
+            if (!volume) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no scalars on a structured grid (it is " + r.value->dataset + ")");
             }
-            volume = r.value->volume;
-        } else if (extension == ".vti") {
+        } else if (extension == ".vti" || extension == ".vtr" || extension == ".vts") {
             auto r = vis::io::readVtkXml(file);
             if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
-            if (!r.value->volume) {
+            volume = uniformScalars(*r.value);
+            if (!volume) {
                 return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no point or cell scalars");
             }
-            volume = r.value->volume;
+            volume->unit = r.value->scalarUnit;
         } else if (extension == ".pvm") {
             auto r = vis::loadPvm(file);
             if (!r.success || !r.volume) return fail(VT_ERROR_INVALID_ARGUMENT, r.error.empty() ? file + " is not a PVM volume" : r.error);
             volume = r.volume;
             volume->touch();
         } else {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .dat, .vtk, .vti, .pvm)");
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .dat, .vtk, .vti, .vtr, .vts, .pvm)");
         }
         const vtv_volume id = nextVolume.fetch_add(1);
         const std::lock_guard lock(enginesMutex);

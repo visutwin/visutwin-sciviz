@@ -43,6 +43,7 @@ add_library(visutwin-viz-core STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/marchingCubes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/meshFilters.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/particleSystem3d.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/resampleGrid3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/surfaceLIC.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/generators/tubeMeshGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/volumeFiles.cpp

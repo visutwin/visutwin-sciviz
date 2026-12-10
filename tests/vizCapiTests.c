@@ -408,6 +408,45 @@ int main(void)
             vtv_data_get_unit(engine, loaded, text, sizeof(text), &length) == VT_OK && strcmp(text, "Pa") == 0,
             "its quantity is the array's name and its unit the array's UNITS_LABEL");
         vtv_volume_release(engine, loaded);
+        f = fopen("viz-capi-test.vtr", "wb");
+        if (f) {
+            /* x steps 1 then 2: resampled at the finer one, 4 points along x. */
+            fputs("<VTKFile type=\"RectilinearGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                  "<RectilinearGrid WholeExtent=\"0 2 0 1 0 1\"><Piece Extent=\"0 2 0 1 0 1\">\n"
+                  "<PointData><DataArray type=\"Float32\" Name=\"temp\" format=\"ascii\">0 1 3 0 1 3 0 1 3 0 1 3</DataArray></PointData>\n"
+                  "<Coordinates><DataArray type=\"Float32\" format=\"ascii\">0 1 3</DataArray>\n"
+                  "<DataArray type=\"Float32\" format=\"ascii\">0 1</DataArray>\n"
+                  "<DataArray type=\"Float32\" format=\"ascii\">0 1</DataArray></Coordinates>\n"
+                  "</Piece></RectilinearGrid></VTKFile>\n", f);
+            fclose(f);
+        }
+        loaded = 0;
+        memset(&vinfo, 0, sizeof(vinfo));
+        vinfo.size = sizeof(vinfo);
+        check(vtv_volume_load(engine, "viz-capi-test.vtr", &loaded) == VT_OK && vtv_volume_get_info(engine, loaded, &vinfo) == VT_OK &&
+            vinfo.dims[0] == 4 && vinfo.dims[1] == 2 && vinfo.value_max == 3.0f && fabsf(vinfo.domain_max.x - 3.0f) < 1e-6f &&
+            vtv_data_get_quantity(engine, loaded, text, sizeof(text), &length) == VT_OK && strcmp(text, "temp") == 0,
+            "a rectilinear grid (.vtr) is resampled onto a uniform volume");
+        vtv_volume_release(engine, loaded);
+        f = fopen("viz-capi-test.vts", "wb");
+        if (f) {
+            fputs("<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                  "<StructuredGrid WholeExtent=\"0 1 0 1 0 1\"><Piece Extent=\"0 1 0 1 0 1\">\n"
+                  "<PointData><DataArray type=\"Float32\" Name=\"s\" format=\"ascii\">0 1 0 1 0 1 0 1</DataArray></PointData>\n"
+                  "<Points><DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"ascii\">\n"
+                  "0 0 0 1 0 0 0 1 0 1 1 0 0 0 1 1 0 1 0 1 1 1 1 1</DataArray></Points>\n"
+                  "</Piece></StructuredGrid></VTKFile>\n", f);
+            fclose(f);
+        }
+        loaded = 0;
+        memset(&vinfo, 0, sizeof(vinfo));
+        vinfo.size = sizeof(vinfo);
+        check(vtv_volume_load(engine, "viz-capi-test.vts", &loaded) == VT_OK && vtv_volume_get_info(engine, loaded, &vinfo) == VT_OK &&
+            vinfo.dims[0] == 3 && vinfo.missing_count == 0 && vinfo.value_max == 1.0f,
+            "and so is a curvilinear one (.vts)");
+        vtv_volume_release(engine, loaded);
+        remove("viz-capi-test.vtr");
+        remove("viz-capi-test.vts");
         check(vtv_volume_get_info(engine, 999999, &vinfo) == VT_ERROR_NOT_FOUND, "no info for an unknown volume");
         remove(path);
         remove("viz-capi-test.vti");

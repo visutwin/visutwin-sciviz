@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "support/check.h"
+#include "viz/algorithms/resampleGrid3d.h"
 #include "viz/types/curvilinearGrid3d.h"
 #include "viz/types/rectilinearGrid3d.h"
 
@@ -124,6 +125,82 @@ int main()
         const std::string where = offset[0] == 0.0f ? " at the origin" : " around (1235, -556, 778)";
         check(exact, "a linear field on a curved grid is reproduced at 1000 points" + where);
         check(scalar.sampleAt({offset[0] - 5.0f, offset[1], offset[2]}) == 0.0f, "and is zero outside it" + where);
+    }
+
+    std::cout << "resampled onto a uniform grid\n";
+    {
+        // Each axis as fine as its finest step: x 1, y 2, z 0.5.
+        RectilinearScalarField3D scalar;
+        RectilinearVectorField3D vector;
+        scalar.xCoords = vector.xCoords = {0.0f, 1.0f, 3.0f};
+        scalar.yCoords = vector.yCoords = {0.0f, 2.0f};
+        scalar.zCoords = vector.zCoords = {0.0f, 0.5f, 2.0f};
+        for (const float z : scalar.zCoords) {
+            for (const float y : scalar.yCoords) {
+                for (const float x : scalar.xCoords) {
+                    scalar.values.push_back(scalarAt({x, y, z}));
+                    vector.values.push_back(vectorAt({x, y, z}));
+                }
+            }
+        }
+        scalar.updateDomain();
+        vector.updateDomain();
+        check(resampleDims(scalar) == Vec3i{4, 2, 5}, "rectilinear: each axis as fine as its finest step");
+        const auto v = resampleToVolume(scalar);
+        bool exact = v && v->valid() && v->missing.empty() && v->domain.max == Vec3f{3, 2, 2} && near(v->spacing[2], 0.5f, 1e-6f);
+        for (int k = 0; exact && k < 5; ++k) {
+            for (int j = 0; j < 2; ++j) {
+                for (int i = 0; i < 4; ++i) {
+                    exact = exact && near(v->data[size_t((k * 2 + j) * 4 + i)], scalarAt({float(i), 2.0f * float(j), 0.5f * float(k)}), 1e-5f);
+                }
+            }
+        }
+        check(exact, "and a linear field comes through exactly");
+        const auto f = resampleToVectorField(vector, {3, 3, 3});
+        check(f && f->valid() && nearVec(f->values[13], vectorAt({1.5f, 1.0f, 1.0f}), 1e-5f), "its vectors at dims asked for");
+
+        RectilinearScalarField3D layer;
+        layer.xCoords = {0.0f, 1.0e-4f, 1.0f};
+        layer.yCoords = {0.0f, 1.0f};
+        layer.zCoords = {0.0f, 1.0f};
+        layer.values.assign(12, 1.0f);
+        layer.updateDomain();
+        const Vec3i capped = resampleDims(layer, 1000);
+        check(capped[0] == 250 && capped[1] == 2 && capped[2] == 2, "a boundary layer: the fine axis is capped, the others kept");
+        check(!resampleToVolume(scalar, {1, 4, 4}), "dims below 2 are refused");
+    }
+    {
+        auto scalar = curvilinear<CurvilinearScalarField3D>({0.0f, 0.0f, 0.0f});
+        auto vector = curvilinear<CurvilinearVectorField3D>({0.0f, 0.0f, 0.0f});
+        for (const auto& p : scalar.positions) {
+            scalar.values.push_back(scalarAt(p));
+            vector.values.push_back(vectorAt(p));
+        }
+        const Vec3i d = resampleDims(scalar);
+        const size_t points = size_t(d[0]) * size_t(d[1]) * size_t(d[2]);
+        check(points >= 60 && points <= 240, "curvilinear: about as many points as the grid's " + std::to_string(points));
+        const auto v = resampleToVolume(scalar, {9, 7, 8});
+        size_t inside = 0, outside = 0;
+        bool exact = v && v->valid() && v->domain.min == scalar.domain.min && v->domain.max == scalar.domain.max;
+        for (size_t n = 0; exact && n < v->data.size(); ++n) {
+            if (!v->missing.empty() && v->missing[n]) {
+                ++outside;
+                continue;
+            }
+            ++inside;
+            const int i = int(n % 9), j = int(n / 9 % 7), k = int(n / 63);
+            const Vec3f p{v->domain.min[0] + float(i) * v->spacing[0], v->domain.min[1] + float(j) * v->spacing[1],
+                v->domain.min[2] + float(k) * v->spacing[2]};
+            // Newton's point location stops within a fraction of a cell: ~0.1% here.
+            exact = near(v->data[n], scalarAt(p), 1e-2f);
+        }
+        check(exact && inside > 0 && outside > 0, "a sheared grid: samples in its cells exact (" + std::to_string(inside) +
+                                                      "), those of its box outside them missing (" + std::to_string(outside) + ")");
+        const auto f = resampleToVectorField(vector, {9, 7, 8});
+        size_t firstOutside = 0;
+        while (v && firstOutside < v->missing.size() && !v->missing[firstOutside]) ++firstOutside;
+        check(f && f->valid() && v && firstOutside < f->values.size() && f->values[firstOutside] == Vec3f{0, 0, 0},
+            "its vectors, zero outside the cells");
     }
 
     return finish("structured-grid");
