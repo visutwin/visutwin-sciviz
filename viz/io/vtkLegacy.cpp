@@ -193,8 +193,10 @@ namespace vis::io
         std::vector<double> coords[3], points;
         std::vector<CellDescriptor> cells;
         std::vector<uint32_t> connectivity;
-        std::vector<double> scalars, vectors;
-        size_t pointCount = 0;
+        std::vector<double> scalars, vectors, cellScalars, cellVectors;
+        std::string cellScalarName, cellVectorName;
+        size_t pointCount = 0, cellDataCount = 0;
+        bool inCells = false;   // between CELL_DATA and POINT_DATA
 
         auto block = [&](const size_t width) -> std::vector<double> {
             long long n = 0;
@@ -246,6 +248,12 @@ namespace vis::io
                 long long n = 0;
                 if (!in.integer(n) || n < 0 || size_t(n) > kMaxItems) return fail("bad POINT_DATA");
                 pointCount = size_t(n);
+                inCells = false;
+            } else if (key == "CELL_DATA") {
+                long long n = 0;
+                if (!in.integer(n) || n < 0 || size_t(n) > kMaxItems) return fail("bad CELL_DATA");
+                cellDataCount = size_t(n);
+                inCells = true;
             } else if (key == "SCALARS") {
                 const std::string name = in.token(), type = in.token();
                 // An optional component count, then LOOKUP_TABLE name.
@@ -259,33 +267,48 @@ namespace vis::io
                 }
                 if (next != "LOOKUP_TABLE") { in.pos = save; return fail("expected LOOKUP_TABLE after SCALARS"); }
                 in.token();   // the table's name
-                const auto values = in.numbers(pointCount * size_t(std::max<long long>(comps, 1)), type);
-                if (scalars.empty() && comps == 1) {
-                    scalars = values;
-                    out->scalarName = name;
+                const auto values = in.numbers((inCells ? cellDataCount : pointCount) * size_t(std::max<long long>(comps, 1)), type);
+                auto& into = inCells ? cellScalars : scalars;
+                if (into.empty() && comps == 1) {
+                    into = values;
+                    (inCells ? cellScalarName : out->scalarName) = name;
                 }
             } else if (key == "VECTORS") {
                 const std::string name = in.token(), type = in.token();
-                const auto values = in.numbers(pointCount * 3, type);
-                if (vectors.empty()) {
-                    vectors = values;
-                    out->vectorName = name;
+                const auto values = in.numbers((inCells ? cellDataCount : pointCount) * 3, type);
+                auto& into = inCells ? cellVectors : vectors;
+                if (into.empty()) {
+                    into = values;
+                    (inCells ? cellVectorName : out->vectorName) = name;
                 }
-            } else if (key == "CELL_DATA" || key == "FIELD" || key == "METADATA") {
-                break;   // cell data and field arrays are not read
+            } else if (key == "FIELD" || key == "METADATA") {
+                break;   // field arrays are not read
             } else if (key == "LOOKUP_TABLE" || key == "NORMALS" || key == "TEXTURE_COORDINATES" || key == "TENSORS" ||
                        key == "COLOR_SCALARS") {
+                if (inCells) break;   // the rest of the cell data is not needed
                 return fail(key + " arrays are not read; only SCALARS and VECTORS");
             } else {
                 return fail("unexpected keyword " + key);
             }
             if (!in.error.empty()) return fail(in.error);
         }
-        if (scalars.empty() && vectors.empty()) return fail("no point SCALARS or VECTORS");
+        // Cell arrays stand in for point arrays the file lacks, averaged to the points below.
+        const bool scalarsFromCells = scalars.empty() && !cellScalars.empty();
+        const bool vectorsFromCells = vectors.empty() && !cellVectors.empty();
+        if (scalarsFromCells) out->scalarName = cellScalarName;
+        if (vectorsFromCells) out->vectorName = cellVectorName;
+        out->scalarsFromCells = scalarsFromCells;
+        out->vectorsFromCells = vectorsFromCells;
+        if (scalars.empty() && vectors.empty() && !scalarsFromCells && !vectorsFromCells) return fail("no SCALARS or VECTORS");
 
         const auto structuredCount = product(dims[0], dims[1], dims[2], kMaxItems);
         auto expect = [&](const std::vector<double>& v, const size_t width, const size_t n) { return v.empty() || v.size() == n * width; };
         const Vec3i d{int(dims[0]), int(dims[1]), int(dims[2])};
+        if ((scalarsFromCells || vectorsFromCells) && out->dataset != "UNSTRUCTURED_GRID") {
+            if (!structuredCount || cellDataCount != structuredCellCount(d)) return fail("the cell data does not match DIMENSIONS");
+            if (scalarsFromCells) scalars = structuredCellsToPoints(cellScalars, d, 1);
+            if (vectorsFromCells) vectors = structuredCellsToPoints(cellVectors, d, 3);
+        }
 
         if (out->dataset == "STRUCTURED_POINTS") {
             if (!structuredCount || !expect(scalars, 1, *structuredCount) || !expect(vectors, 3, *structuredCount))
@@ -377,6 +400,7 @@ namespace vis::io
                 }
             }
             if (spans.size() != cellTypes.size()) return fail("CELLS and CELL_TYPES disagree on the cell count");
+            if ((scalarsFromCells || vectorsFromCells) && cellDataCount != spans.size()) return fail("CELL_DATA does not match the cell count");
             auto setCells = [&](auto& g) -> std::string {
                 g.domain.origin = localPoints(points, g.positions);
                 for (size_t c = 0; c < spans.size(); ++c) {
@@ -408,15 +432,17 @@ namespace vis::io
                 g.updateDomain();
                 return {};
             };
-            if (!scalars.empty()) {
+            if (!scalars.empty() || scalarsFromCells) {
                 auto g = std::make_shared<UnstructuredScalarField3D>();
                 if (auto why = setCells(*g); !why.empty()) return fail(why);
+                if (scalarsFromCells) scalars = unstructuredCellsToPoints(cellScalars, g->cells, g->connectivity, np, 1);
                 fillValues(*g, scalars, 1);
                 out->unstructuredScalars = g;
             }
-            if (!vectors.empty()) {
+            if (!vectors.empty() || vectorsFromCells) {
                 auto g = std::make_shared<UnstructuredVectorField3D>();
                 if (auto why = setCells(*g); !why.empty()) return fail(why);
+                if (vectorsFromCells) vectors = unstructuredCellsToPoints(cellVectors, g->cells, g->connectivity, np, 3);
                 fillValues(*g, vectors, 3);
                 out->unstructuredVectors = g;
             }

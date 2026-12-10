@@ -823,52 +823,76 @@ namespace vis::io
         const Vec3i d{int(dims[0]), int(dims[1]), int(dims[2])};
 
         const Node* pointData = piece->child("PointData");
-        for (const Node* data : {pointData, piece->child("CellData")}) {
+        const Node* cellData = piece->child("CellData");
+        for (const Node* data : {pointData, cellData}) {
             if (!data) continue;
             for (const auto& a : data->children) {
                 if (a.name == "DataArray") out->arrays.push_back({a.attributeOr("Name"), componentsOf(a), data == pointData, unitOf(a)});
             }
         }
+        // A point array, else a cell array: by name, else the active one, else the first.
+        struct Pick
+        {
+            const Node* array = nullptr;
+            bool cells = false;
+        };
         std::string pickError;
-        auto pick = [&](const std::string& wanted, const char* activeKey, const int components) -> const Node* {
-            if (!pointData) return nullptr;
+        auto pickIn = [&](const Node* data, const std::string& wanted, const char* activeKey, const int components) -> const Node* {
+            if (!data) return nullptr;
             const Node* first = nullptr;
             const Node* active = nullptr;
-            const std::string activeName = pointData->attributeOr(activeKey);
-            for (const auto& a : pointData->children) {
+            const std::string activeName = data->attributeOr(activeKey);
+            for (const auto& a : data->children) {
                 if (a.name != "DataArray" || componentsOf(a) != components) continue;
                 const std::string name = a.attributeOr("Name");
-                if (!wanted.empty() && name == wanted) return &a;
+                if (!wanted.empty()) {
+                    if (name == wanted) return &a;
+                    continue;
+                }
                 if (!first) first = &a;
                 if (!active && !activeName.empty() && name == activeName) active = &a;
             }
-            if (!wanted.empty()) {
-                pickError = "no point array '" + wanted + "' with " + std::to_string(components) + (components == 1 ? " component" : " components");
-                std::string names;
-                for (const auto& a : out->arrays) if (a.pointData) names += (names.empty() ? "" : ", ") + a.name;
-                pickError += names.empty() ? " (the file has no point arrays)" : " (the file has: " + names + ")";
-                return nullptr;
-            }
             return active ? active : first;
         };
-        const Node* scalarArray = pick(select.scalars, "Scalars", 1);
+        auto pick = [&](const std::string& wanted, const char* activeKey, const int components) -> Pick {
+            if (const Node* a = pickIn(pointData, wanted, activeKey, components)) return {a, false};
+            if (const Node* a = pickIn(cellData, wanted, activeKey, components)) return {a, true};
+            if (!wanted.empty()) {
+                pickError = "no array '" + wanted + "' with " + std::to_string(components) + (components == 1 ? " component" : " components");
+                std::string names;
+                for (const auto& a : out->arrays) names += (names.empty() ? "" : ", ") + a.name;
+                pickError += names.empty() ? " (the file has no arrays)" : " (the file has: " + names + ")";
+            }
+            return {};
+        };
+        const Pick scalarPick = pick(select.scalars, "Scalars", 1);
         if (!pickError.empty()) return fail(pickError);
-        const Node* vectorArray = pick(select.vectors, "Vectors", 3);
+        const Pick vectorPick = pick(select.vectors, "Vectors", 3);
         if (!pickError.empty()) return fail(pickError);
-        if (!scalarArray && !vectorArray) return fail("no point array with one or three components");
+        const Node* scalarArray = scalarPick.array;
+        const Node* vectorArray = vectorPick.array;
+        if (!scalarArray && !vectorArray) return fail("no point or cell array with one or three components");
+        out->scalarsFromCells = scalarPick.cells;
+        out->vectorsFromCells = vectorPick.cells;
+        if (type != "UnstructuredGrid") cellCount = detail_vtk::structuredCellCount(d);
 
         std::vector<float> scalars, vectors;
         if (scalarArray) {
-            scalars = in.numbers<float>(*scalarArray, pointCount);
+            scalars = in.numbers<float>(*scalarArray, scalarPick.cells ? cellCount : pointCount);
             out->scalarName = scalarArray->attributeOr("Name");
             out->scalarUnit = unitOf(*scalarArray);
         }
         if (vectorArray && in.error.empty()) {
-            vectors = in.numbers<float>(*vectorArray, pointCount * 3);
+            vectors = in.numbers<float>(*vectorArray, (vectorPick.cells ? cellCount : pointCount) * 3);
             out->vectorName = vectorArray->attributeOr("Name");
             out->vectorUnit = unitOf(*vectorArray);
         }
         if (!in.error.empty()) return fail(in.error);
+        // Structured cells to points now; an unstructured grid's once its cells are read.
+        if (type != "UnstructuredGrid") {
+            if (scalarPick.cells) scalars = detail_vtk::structuredCellsToPoints(scalars, d, 1);
+            if (vectorPick.cells) vectors = detail_vtk::structuredCellsToPoints(vectors, d, 3);
+        }
 
         // The time, where the field data carries one; a broken one is no reason to refuse the grid.
         const Node* fieldData = grid->child("FieldData");
@@ -1037,6 +1061,8 @@ namespace vis::io
                     }
                     begin = end;
                 }
+                if (scalarPick.cells) scalars = detail_vtk::unstructuredCellsToPoints(scalars, cells, connectivity, pointCount, 1);
+                if (vectorPick.cells) vectors = detail_vtk::unstructuredCellsToPoints(vectors, cells, connectivity, pointCount, 3);
                 auto setCells = [&](auto& g) {
                     g.positions = positions;
                     g.cells = cells;

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <string>
 
@@ -517,6 +518,81 @@ int main()
         write("legacy.vti", "# vtk DataFile Version 3.0\n");
         check(!readVtkXml(file("open.vti")) && !readVtkXml(file("junk.vti")) && !readVtkXml(file("legacy.vti")) && !readVtkXml(file("none.vti")),
             "unclosed elements, junk, a legacy file and no file at all are refused");
+    }
+
+    std::cout << "\nCell data\n";
+    {
+        // 3 x 2 x 1 points, 2 x 1 x 1 cells: the middle column is shared by both.
+        write("cells.vti", "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+                           "<ImageData WholeExtent=\"0 2 0 1 0 0\" Origin=\"0 0 0\" Spacing=\"1 1 1\"><Piece Extent=\"0 2 0 1 0 0\">\n"
+                           "<CellData><DataArray type=\"Float32\" Name=\"c\" format=\"ascii\">1 3</DataArray></CellData>\n"
+                           "</Piece></ImageData></VTKFile>\n");
+        const auto r = readVtkXml(file("cells.vti"));
+        check(r && r.value->volume && r.value->scalarsFromCells && r.value->scalarName == "c" &&
+                  r.value->volume->data == std::vector<float>{1, 2, 3, 1, 2, 3},
+            "image data with only a cell array: each point the mean of the cells around it");
+
+        const auto rc = readVtkXml(file("app.vti"), {.scalars = "c"});
+        check(rc && rc.value->volume && rc.value->scalarsFromCells && rc.value->volume->data == std::vector<float>(8, 7.0f),
+            "a cell array asked for by name, beside point arrays");
+        const auto rp = readVtkXml(file("app.vti"));
+        check(rp && !rp.value->scalarsFromCells && rp.value->scalarName == "b", "point arrays come before cell arrays");
+
+        // Two tetrahedra sharing points 1, 2, 3; point scalars, and cell scalars and vectors.
+        write("cells.vtu", "<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" byte_order=\"LittleEndian\">\n"
+                           "<UnstructuredGrid><Piece NumberOfPoints=\"5\" NumberOfCells=\"2\">\n"
+                           "<PointData><DataArray type=\"Float32\" Name=\"t\" format=\"ascii\">0 1 2 3 4</DataArray></PointData>\n"
+                           "<CellData><DataArray type=\"Float64\" Name=\"k\" format=\"ascii\">2 4</DataArray>\n"
+                           "<DataArray type=\"Float32\" Name=\"v\" NumberOfComponents=\"3\" format=\"ascii\">1 0 0 3 0 0</DataArray></CellData>\n"
+                           "<Points><DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"ascii\">\n"
+                           "0 0 0 1 0 0 0 1 0 0 0 1 1 1 1</DataArray></Points>\n"
+                           "<Cells><DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">0 1 2 3 1 2 3 4</DataArray>\n"
+                           "<DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">4 8</DataArray>\n"
+                           "<DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">10 10</DataArray></Cells>\n"
+                           "</Piece></UnstructuredGrid></VTKFile>\n");
+        const auto ru = readVtkXml(file("cells.vtu"), {.scalars = "k"});
+        const auto& us = ru.value ? ru.value->unstructuredScalars : nullptr;
+        check(us && us->values == std::vector<float>{2, 3, 3, 3, 4}, "an unstructured grid's cell scalars, by name");
+        const auto& uv = ru.value ? ru.value->unstructuredVectors : nullptr;
+        check(uv && ru.value->vectorsFromCells && uv->values[0] == Vec3f{1, 0, 0} && uv->values[2] == Vec3f{2, 0, 0} &&
+                  uv->values[4] == Vec3f{3, 0, 0},
+            "and its cell vectors, taken with no point vectors there");
+        const auto rw = readVtkXml(file("cells.vtu"), {.vectors = "k"});
+        check(!rw && rw.error.find("t, k, v") != std::string::npos, "a cell array of the wrong width is refused, listing every array");
+    }
+    {
+        write("cells.vtk", "# vtk DataFile Version 3.0\ncells\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 3 2 1\n"
+                           "ORIGIN 0 0 0\nSPACING 1 1 1\nCELL_DATA 2\nSCALARS c float 1\nLOOKUP_TABLE default\n1 3\n");
+        const auto r = readVtk(file("cells.vtk"));
+        check(r && r.value->volume && r.value->scalarsFromCells && r.value->volume->data == std::vector<float>{1, 2, 3, 1, 2, 3},
+            "legacy: structured points with only CELL_DATA");
+        write("both.vtk", "# vtk DataFile Version 3.0\nboth\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 3 2 1\n"
+                          "ORIGIN 0 0 0\nSPACING 1 1 1\nCELL_DATA 2\nSCALARS c float 1\nLOOKUP_TABLE default\n1 3\n"
+                          "NORMALS n float\n0 0 1 0 0 1\nPOINT_DATA 6\nSCALARS p float 1\nLOOKUP_TABLE default\n0 1 2 3 4 5\n");
+        const auto rb = readVtk(file("both.vtk"));
+        check(rb && rb.value->volume && rb.value->scalarName == "c", "cell data ends where an array it does not read starts");
+        write("both2.vtk", "# vtk DataFile Version 3.0\nboth\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 3 2 1\n"
+                           "ORIGIN 0 0 0\nSPACING 1 1 1\nCELL_DATA 2\nSCALARS c float 1\nLOOKUP_TABLE default\n1 3\n"
+                           "POINT_DATA 6\nSCALARS p float 1\nLOOKUP_TABLE default\n0 1 2 3 4 5\n");
+        const auto r2 = readVtk(file("both2.vtk"));
+        check(r2 && r2.value->volume && !r2.value->scalarsFromCells && r2.value->volume->data[5] == 5.0f,
+            "point data after cell data is read, and comes first");
+        write("ucells.vtk", "# vtk DataFile Version 5.1\nucells\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 5 float\n"
+                            "0 0 0 1 0 0 0 1 0 0 0 1 1 1 1\nCELLS 3 8\nOFFSETS vtktypeint64\n0 4 8\nCONNECTIVITY vtktypeint64\n"
+                            "0 1 2 3 1 2 3 4\nCELL_TYPES 2\n10\n10\nCELL_DATA 2\nVECTORS v float\n1 0 0 3 0 0\n");
+        const auto ru = readVtk(file("ucells.vtk"));
+        const auto& uv = ru.value ? ru.value->unstructuredVectors : nullptr;
+        check(uv && ru.value->vectorsFromCells && uv->values[0] == Vec3f{1, 0, 0} && uv->values[1] == Vec3f{2, 0, 0},
+            "legacy: an unstructured grid's cell vectors");
+        write("bad-cells.vtk", "# vtk DataFile Version 3.0\nbad\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 3 2 1\n"
+                               "ORIGIN 0 0 0\nSPACING 1 1 1\nCELL_DATA 3\nSCALARS c float 1\nLOOKUP_TABLE default\n1 2 3\n");
+        const auto rx = readVtk(file("bad-cells.vtk"));
+        check(!rx && rx.error.find("cell data") != std::string::npos, "CELL_DATA of the wrong count is refused");
+    }
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const auto p = detail_vtk::structuredCellsToPoints(std::vector<float>{1, nan}, Vec3i{3, 1, 1}, 1);
+        check(p.size() == 3 && p[0] == 1.0f && p[1] == 1.0f && std::isnan(p[2]), "a NaN cell is skipped; a point with no other is NaN");
     }
 
     std::filesystem::remove_all(dir);

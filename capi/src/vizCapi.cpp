@@ -544,7 +544,7 @@ vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
             auto r = vis::io::readVtkXml(file);
             if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
             if (!r.value->volume) {
-                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no point scalars");
+                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no point or cell scalars");
             }
             volume = r.value->volume;
         } else if (extension == ".pvm") {

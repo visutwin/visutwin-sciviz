@@ -5,7 +5,8 @@
 //
 // Reader/writer for VTK serial XML files: .vti, .vtr, .vts, .vtu (tets, hexes, wedges, pyramids,
 // voxels) and .pvd series. Handles ascii, binary and appended arrays, either byte order, and zlib
-// (built-in inflater); LZ4/LZMA, multi-piece, parallel, PolyData and cell data are not read.
+// (built-in inflater); LZ4/LZMA, multi-piece, parallel and PolyData are not read. Cell arrays are
+// averaged to the points.
 // Input is untrusted (see ioCommon.h): every declared size is checked before allocation.
 //
 #pragma once
@@ -22,7 +23,7 @@ namespace vis::io
     {
         std::string name;
         int components = 1;
-        bool pointData = true;   ///< false: cell data, listed but not read
+        bool pointData = true;   ///< false: cell data, averaged to the points when read
         std::string unit;        ///< UNITS_LABEL
     };
 
@@ -34,7 +35,8 @@ namespace vis::io
         std::optional<double> time;         ///< field data's TimeValue
     };
 
-    /// Point arrays to read by name; empty picks the file's active array, else its first.
+    /// Arrays to read by name, point arrays before cell arrays; empty picks the active point array,
+    /// else the first, else the same among the cell arrays.
     struct VtkXmlSelection
     {
         std::string scalars;   ///< one-component
@@ -53,7 +55,7 @@ namespace vis::io
         std::vector<PvdStep> steps;
     };
 
-    /// Reads one scalar and one vector point array (see VtkXmlSelection) plus the list of all arrays.
+    /// Reads one scalar and one vector array (see VtkXmlSelection) plus the list of all arrays.
     [[nodiscard]] Result<VtkXmlData> readVtkXml(const std::string& path, const VtkXmlSelection& select = {});
 
     /// Lists the files and times of a series; the files themselves are not opened.
