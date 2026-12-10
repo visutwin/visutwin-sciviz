@@ -143,6 +143,8 @@ namespace vis
             }
             if (auto* s = sibling<Particles>(*e)) s->setField(data);
             if (auto* s = sibling<Slice>(*e)) s->setLicField(data);
+            // The frame, not the mix: every mix would make a new LIC volume.
+            if (auto* s = sibling<Isosurface>(*e)) s->setLicField(between(*_fields).from);
         }
         if (hasVolumes) {
             const auto pair = between(*_volumes);

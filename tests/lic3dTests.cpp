@@ -133,5 +133,37 @@ int main()
         check(speed && speed->hasMissing() && speed->isMissing(speed->index(2, 2, 2)) && !speed->isMissing(0),
             "a vector that is no number is a missing sample");
     }
+
+    std::cout << "\nalong the level sets of a scalar\n";
+    {
+        // Level sets z = const; the flow (1, 0, 1) rises through them, so only its x part is followed.
+        Volume3D height;
+        height.domain = {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+        height.resize({8, 8, 8});
+        for (int z = 0; z < 8; ++z)
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x) height.at(x, y, z) = z / 7.0f;
+        height.touch();
+        const VectorField3D rising = uniform({1.0f, 0.0f, 1.0f});
+        const auto lic = lic3d::alongLevelSets(height, rising, N);
+        if (check(lic && lic->dims == Vec3i{N, N, N} && lic->domain.max == height.domain.max, "over the scalar's box, at the size asked")) {
+            const double x = roughness(*lic, 0), y = roughness(*lic, 1), z = roughness(*lic, 2);
+            std::cout << "  roughness along x " << x << ", y " << y << ", z " << z << "\n";
+            check(x * 3.0 < y && x * 3.0 < z, "streaks along x only: the part through the level sets is dropped");
+        }
+        Volume3D flat = height;
+        for (float& v : flat.data) v = 1.0f;
+        flat.touch();
+        const VectorField3D up = uniform({0.0f, 0.0f, 1.0f});
+        const auto plain = lic3d::alongLevelSets(flat, up, N);
+        check(plain && roughness(*plain, 2) * 3.0 < roughness(*plain, 1), "a scalar with no gradient keeps the whole flow");
+        const auto across = lic3d::alongLevelSets(height, up, N);
+        check(across && roughness(*across, 2) > 0.5 * roughness(*across, 1), "a flow straight through the level sets leaves no streaks");
+        Volume3D wide = height;
+        wide.domain.max = {2.0f, 1.0f, 0.5f};
+        const auto sized = lic3d::alongLevelSets(wide, rising, 40);
+        check(sized && sized->dims == Vec3i{40, 20, 10}, "the longest side gets the samples asked, the others in proportion");
+        check(!lic3d::alongLevelSets(height, rising, 1) && !lic3d::alongLevelSets(Volume3D{}, rising, N), "nothing for invalid inputs");
+    }
     return finish("lic3d");
 }

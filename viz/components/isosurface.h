@@ -5,12 +5,17 @@
 //
 // Isosurface of a Volume3D as an entity script ("isosurface" in the property table). Extracted on
 // the CPU in the volume's coordinates and re-extracted in update() only when an input that shapes
-// it changes; material properties change only the material.
+// it changes; material properties change only the material. Optional surface LIC of a vector field
+// (licStrength): a 3D texture sampled per pixel by a forward-fragment-user chunk.
 //
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <future>
 #include <memory>
+#include <string>
 
 #include "core/math/color.h"
 #include "core/math/vector3.h"
@@ -25,10 +30,13 @@ namespace visutwin::canvas
     class Material;
     class Mesh;
     class StandardMaterial;
+    class Texture;
 }
 
 namespace vis
 {
+    struct VectorField3D;
+
     class Isosurface : public visutwin::canvas::Script, public detail_components::Parkable
     {
     public:
@@ -94,6 +102,28 @@ namespace vis
         [[nodiscard]] bool twoSided() const;
         void setTwoSided(bool value);
 
+        /// Surface LIC: streaks along this field where it runs in the surface, over its colour. In
+        /// the volume's coordinates; null for none. The streaks are a 3D LIC of the field less its
+        /// part along the volume's gradient, made on a worker thread and kept across isovalues.
+        void setLicField(std::shared_ptr<const VectorField3D> field) { _licField = std::move(field); }
+        [[nodiscard]] const std::shared_ptr<const VectorField3D>& licField() const { return _licField; }
+        /// 0 shows no streaks, 1 the strongest; drawn only with a LIC field.
+        [[nodiscard]] float licStrength() const { return _licStrength; }
+        void setLicStrength(float value) { if (std::isfinite(value)) _licStrength = std::clamp(value, 0.0f, 1.0f); }
+        /// Samples of the LIC volume along the box's longest side; the streaks' fineness.
+        [[nodiscard]] int licResolution() const { return _licResolution; }
+        void setLicResolution(int value) { _licResolution = std::clamp(value, 16, 512); }
+        /// Streak length: samples followed each way.
+        [[nodiscard]] int licLength() const { return _licLength; }
+        void setLicLength(int value) { _licLength = std::clamp(value, 1, 200); }
+        /// A LIC volume is being made.
+        [[nodiscard]] bool licComputing() const { return _licPending.valid(); }
+        /// LIC volumes made so far, and whether one is drawn now.
+        [[nodiscard]] uint64_t licCount() const { return _licCount; }
+        [[nodiscard]] bool licDrawn() const { return _licDrawn; }
+        /// Makes the LIC volume now if it is due, waiting for it: for tests and scripts.
+        void computeLicNow();
+
         [[nodiscard]] int vertexCount() const { return _vertexCount; }
         [[nodiscard]] int triangleCount() const { return _triangleCount; }
         /// The volume's value range (0, 0 without one).
@@ -117,6 +147,9 @@ namespace vis
         void show(std::shared_ptr<visutwin::canvas::Mesh> mesh);
         void clear();
         void updateValueRange();
+        void updateLic(bool wait);
+        void drawLic();
+        class LicMaterial;
 
         std::shared_ptr<const Volume3D> _volume;
         float _isovalue = 0.5f;
@@ -128,7 +161,31 @@ namespace vis
         int _smoothing = 0;
         float _reduction = 0.0f;
 
-        std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
+        std::shared_ptr<LicMaterial> _material;
+
+        std::shared_ptr<const VectorField3D> _licField;
+        float _licStrength = 0.0f;
+        int _licResolution = 128;
+        int _licLength = 20;
+        struct LicKey
+        {
+            const Volume3D* volume = nullptr;
+            uint64_t volumeVersion = 0;
+            const VectorField3D* field = nullptr;
+            uint64_t fieldVersion = 0;
+            int resolution = 0, length = 0;
+            bool operator==(const LicKey&) const = default;
+        };
+        LicKey _licKey;             // of the volume made, or being made
+        bool _hasLicKey = false;
+        std::future<std::shared_ptr<Volume3D>> _licPending;
+        std::shared_ptr<Volume3D> _licVolume;
+        std::shared_ptr<visutwin::canvas::Texture> _licTexture;
+        const Volume3D* _uploadedLic = nullptr;
+        std::string _licChunk;
+        float _uploadedStrength = -1.0f;
+        uint64_t _licCount = 0;
+        bool _licDrawn = false;
 
         // Inputs of the surface on show; any change re-extracts.
         struct Key

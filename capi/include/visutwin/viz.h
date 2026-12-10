@@ -143,7 +143,7 @@ VTV_API vt_status vtv_streamlines_set_seeds(vt_engine* engine, vt_entity entity,
 /* Pathlines, stream surfaces and seeds */
 
 /** The field used by all of the entity's streamlines, streamSurface, glyphs, probe, derivedField,
- *  particles and slice (for its surface LIC, slice.licStrength); 0 for none. Particles move through
+ *  particles, slice and isosurface (for their surface LIC, licStrength); 0 for none. Particles move through
  *  whatever field is set at each frame, so setting the next snapshot each step carries them
  *  through an unsteady flow. VT_ERROR_NO_TARGET when it has none of them. */
 VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entity, vtv_vector_field field);

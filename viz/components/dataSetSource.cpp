@@ -151,6 +151,7 @@ namespace vis
             const bool probed = probe && !scalar && !derived;
             if (derived) derived->setField(vector);   // the set's own frame: derived again only when it changes
             if (auto* slice = sibling<Slice>(*e)) slice->setLicField(vector);   // likewise, for its LIC
+            if (auto* iso = sibling<Isosurface>(*e)) iso->setLicField(vector);
             auto* particles = sibling<Particles>(*e);
             if (lines || surface || glyphs || probed || particles) {
                 const DataSet::Vector mixed = mixedOf(vector, nextVector, _mixedVector);

@@ -188,6 +188,64 @@ namespace vis
             return out;
         }
 
+        /// LIC streaks that lie in the level sets of a scalar volume: the field less its part along
+        /// the scalar's gradient, convolved over the volume's box. Sampled on an isosurface of that
+        /// scalar (any isovalue), it is a surface LIC of the field. `longest` samples along the
+        /// box's longest side, the others in proportion; dims in `options` are ignored. Where the
+        /// field has no number, or no box, the noise is left unconvolved. Null for invalid inputs.
+        [[nodiscard]] inline std::shared_ptr<Volume3D> alongLevelSets(const Volume3D& scalar, const VectorField3D& field,
+            const int longest, Lic3DOptions options = {})
+        {
+            if (!scalar.valid() || !field.valid() || longest < 2) {
+                return nullptr;
+            }
+            const Domain3D& d = scalar.domain;
+            const float side = std::max({d.extentX(), d.extentY(), d.extentZ()});
+            if (!(side > 0.0f)) {
+                return nullptr;
+            }
+            VectorField3D along;
+            along.domain = d;
+            Vec3i dims;
+            for (int a = 0; a < 3; ++a) {
+                dims[a] = std::max(2, static_cast<int>(std::lround(static_cast<float>(longest) * (d.max[a] - d.min[a]) / side)));
+            }
+            along.resize(dims);
+            Vec3f h;
+            for (int a = 0; a < 3; ++a) h[a] = (d.max[a] - d.min[a]) / static_cast<float>(dims[a] - 1);
+            const size_t plane = static_cast<size_t>(dims[0]) * static_cast<size_t>(dims[1]);
+            parallelFor(along.values.size(), [&](const size_t i) {
+                const int x = static_cast<int>(i % static_cast<size_t>(dims[0]));
+                const int y = static_cast<int>((i / static_cast<size_t>(dims[0])) % static_cast<size_t>(dims[1]));
+                const int z = static_cast<int>(i / plane);
+                const Vec3f p{d.min[0] + x * h[0], d.min[1] + y * h[1], d.min[2] + z * h[2]};
+                Vec3f v{0.0f, 0.0f, 0.0f};
+                if (field.domain.contains(p)) {
+                    v = field.sampleTrilinear(p);
+                    if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) v = {0.0f, 0.0f, 0.0f};
+                }
+                // The level set's normal, by central differences (one-sided at the box).
+                Vec3f g{0.0f, 0.0f, 0.0f};
+                for (int a = 0; a < 3; ++a) {
+                    Vec3f lo = p, hi = p;
+                    lo[a] = std::max(p[a] - h[a], d.min[a]);
+                    hi[a] = std::min(p[a] + h[a], d.max[a]);
+                    const float span = hi[a] - lo[a];
+                    const float dv = scalar.sampleTrilinear(hi) - scalar.sampleTrilinear(lo);
+                    g[a] = span > 0.0f && std::isfinite(dv) ? dv / span : 0.0f;
+                }
+                const float gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+                if (gg > 0.0f && std::isfinite(gg)) {
+                    const float k = (v[0] * g[0] + v[1] * g[1] + v[2] * g[2]) / gg;
+                    v = {v[0] - k * g[0], v[1] - k * g[1], v[2] - k * g[2]};
+                }
+                along.values[i] = v;
+            });
+            along.touch();
+            options.dims = dims;
+            return compute(along, options);
+        }
+
         /// Field speed as a volume (quantity "speed", the field's unit), to colour a LIC by.
         /// Null for an invalid field.
         [[nodiscard]] inline std::shared_ptr<Volume3D> speedVolume(const VectorField3D& field)

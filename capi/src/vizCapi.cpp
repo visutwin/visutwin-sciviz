@@ -769,8 +769,9 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         auto* derived = viz<vis::DerivedField>(*e);
         auto* particles = viz<vis::Particles>(*e);
         auto* slice = viz<vis::Slice>(*e);
-        if (!lines && !surface && !glyphs && !probe && !derived && !particles && !slice) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface, glyphs, probe, derivedField, particles or slice" +
+        auto* iso = viz<vis::Isosurface>(*e);
+        if (!lines && !surface && !glyphs && !probe && !derived && !particles && !slice && !iso) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface, glyphs, probe, derivedField, particles, slice or isosurface" +
                 (pathsOf(*e) ? " (pathlines and streaklines take a series: vtv_pathlines_set_fields)" : ""));
         }
         std::shared_ptr<vis::VectorField3D> source;
@@ -784,6 +785,7 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         if (derived) derived->setField(source);
         if (particles) particles->setField(source);
         if (slice) slice->setLicField(source);
+        if (iso) iso->setLicField(source);
         return VT_OK;
     });
 }

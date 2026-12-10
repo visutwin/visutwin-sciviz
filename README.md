@@ -38,7 +38,7 @@ brings the ones above it.
 |---|---|---|---|
 | `visutwin::viz-insitu` | header-only | standard library, POSIX, nlohmann-json | The in-situ coupling API: publish volumes, fields, sensors and meshes per timestep; shared-memory and TCP transports; a JSON-RPC control channel |
 | `visutwin::viz-core` | static | standard library | CPU algorithms and file formats: marching cubes, flying edges, contours, cutting planes, integral lines, FTLE, LIC, hyperstreamlines, mesh and cell filters, rectilinear and curvilinear grids resampled to uniform ones, VTK legacy and XML readers and writers |
-| `visutwin::viz` | static | visutwin-engine | The components (`VolumeRender`, `Isosurface`, `Streamlines`, `Pathlines`, `Streaklines`, `Particles`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Slice` with optional surface LIC, `Probe`, `DerivedField` for Q, $\lambda_2$ and FTLE, `TimeSeriesSource`, `DataSetSource`, `OriginPlacement`, `UnstructuredGrid`, `ColorLegend`, `VolumeAxes`) and the bridges from data to engine meshes and textures |
+| `visutwin::viz` | static | visutwin-engine | The components (`VolumeRender`, `Isosurface` and `Slice` with optional surface LIC, `Streamlines`, `Pathlines`, `Streaklines`, `Particles`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Probe`, `DerivedField` for Q, $\lambda_2$ and FTLE, `TimeSeriesSource`, `DataSetSource`, `OriginPlacement`, `UnstructuredGrid`, `ColorLegend`, `VolumeAxes`) and the bridges from data to engine meshes and textures |
 | `visutwin::viz-c` | shared | a shared visutwin-engine | The C API (`<visutwin/viz.h>`, `vtv_*`): the same components and data from C, Julia or Python |
 
 The first two need no engine and no GPU stack: a simulation on a cluster can
@@ -158,8 +158,9 @@ shadows, and the engine's picking, clipping and post-processing apply to it.
 Components on one entity work together. A `DerivedField` given a vector field
 computes Q, $\lambda_2$ or FTLE on a worker thread and hands the scalar to the
 entity's `VolumeRender`, `Slice`, `Isosurface` and `Probe`, setting the
-isosurface to a useful level. A `Slice` with `licStrength` above 0 overlays
-surface LIC streaks of the entity's vector field. `Particles` move through
+isosurface to a useful level. A `Slice` or `Isosurface` with `licStrength`
+above 0 overlays surface LIC streaks of the entity's vector field; an
+isosurface keeps its streaks across isovalues. `Particles` move through
 whatever field is set each frame, and `Streaklines` follow the same series as
 `Pathlines`; a `TimeSeriesSource` or `DataSetSource` beside them feeds them all.
 

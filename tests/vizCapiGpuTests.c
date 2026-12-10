@@ -1310,6 +1310,127 @@ static void slice(void)
     free(image);
 }
 
+/* Neighbour differences of the red channel in the middle of the frame, along x and along y. */
+static void roughness(const uint8_t* image, long* alongX, long* alongY)
+{
+    int x, y;
+    *alongX = *alongY = 0;
+    for (y = (int)(0.4 * HEIGHT); y < (int)(0.6 * HEIGHT); ++y) {
+        for (x = (int)(0.4 * WIDTH); x < (int)(0.6 * WIDTH); ++x) {
+            const uint8_t* p = image + ((size_t)y * WIDTH + (size_t)x) * 4;
+            *alongX += abs((int)p[0] - (int)p[4]);
+            *alongY += abs((int)p[0] - (int)p[WIDTH * 4]);
+        }
+    }
+}
+
+/* Surface LIC on an isosurface: the plane z = 0 facing the camera, in a flow rising through it at
+   45 degrees; only the part along x runs in the surface, so the streaks run along x. */
+static void isosurfaceLic(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity plane = 0, camera = 0, sun = 0;
+    vtv_volume field = 0;
+    vtv_vector_field wind = 0;
+    vtv_volume_desc vdesc;
+    vtv_vector_field_desc fdesc;
+    float* data = (float*)malloc(sizeof(float) * DIM * DIM * DIM);
+    float* vectors = (float*)malloc(sizeof(float) * 3 * DIM * DIM * DIM);
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, computing = 1;
+    int i, x, y, z;
+    long plainX = 0, plainY = 0, licX = 0, licY = 0;
+    const uint8_t* centre;
+
+    printf("\nsurface LIC on an isosurface\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(data);
+        free(vectors);
+        free(image);
+        return;
+    }
+    for (z = 0; z < DIM; ++z) {
+        for (y = 0; y < DIM; ++y) {
+            for (x = 0; x < DIM; ++x) {
+                const size_t k = ((size_t)z * DIM + y) * DIM + x;
+                data[k] = -1.0f + 2.0f * (float)z / (DIM - 1);
+                vectors[3 * k] = 1.0f;
+                vectors[3 * k + 1] = 0.0f;
+                vectors[3 * k + 2] = 1.0f;
+            }
+        }
+    }
+    memset(&vdesc, 0, sizeof(vdesc));
+    vdesc.size = sizeof(vdesc);
+    vdesc.dims[0] = vdesc.dims[1] = vdesc.dims[2] = DIM;
+    vdesc.data = data;
+    vdesc.count = DIM * DIM * DIM;
+    vdesc.domain_min = (vt_vec3){-1, -1, -1};
+    vdesc.domain_max = (vt_vec3){1, 1, 1};
+    memset(&fdesc, 0, sizeof(fdesc));
+    fdesc.size = sizeof(fdesc);
+    fdesc.dims[0] = fdesc.dims[1] = fdesc.dims[2] = DIM;
+    fdesc.data = vectors;
+    fdesc.count = 3 * DIM * DIM * DIM;
+    fdesc.domain_min = vdesc.domain_min;
+    fdesc.domain_max = vdesc.domain_max;
+    check(vtv_volume_create(engine, &vdesc, &field) == VT_OK && vtv_vector_field_create(engine, &fdesc, &wind) == VT_OK &&
+        vt_entity_create(engine, 0, "Plane", &plane) == VT_OK && vt_component_add(engine, plane, "isosurface") == VT_OK &&
+        vtv_entity_set_volume(engine, plane, field) == VT_OK && vtv_entity_set_vector_field(engine, plane, wind) == VT_OK &&
+        vt_set_float(engine, plane, property("isosurface.isovalue"), 0.0f) == VT_OK &&
+        vt_set_bool(engine, plane, property("isosurface.flipNormals"), 1) == VT_OK &&
+        vt_set_color(engine, plane, property("isosurface.color"), (vt_color){0.25f, 0.25f, 0.25f, 1}) == VT_OK,
+        "the level set z = 0 of a ramp along z, facing +z, in a flow rising through it");
+    vt_entity_create(engine, 0, "Sun", &sun);
+    vt_component_add(engine, sun, "light");
+    vt_set_vec3(engine, sun, property("node.rotation"), (vt_vec3){50, 0, 0});
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0, 0.5f, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera looking down -z, offscreen");
+    for (i = 0; i < 4; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+    }
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    centre = pixel(image, 0.5, 0.5);
+    roughness(image, &plainX, &plainY);
+    printf("  plain: centre (%d %d %d), differences along x %ld, along y %ld\n", centre[0], centre[1], centre[2], plainX, plainY);
+    check(centre[0] > 30 && centre[0] < 200 && centre[0] == centre[1], "a grey plane fills the middle, short of white");
+
+    check(vt_set_float(engine, plane, property("isosurface.licStrength"), 1.0f) == VT_OK &&
+        vt_set_int(engine, plane, property("isosurface.licResolution"), 96) == VT_OK, "LIC asked for");
+    for (i = 0; i < 600 && computing; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+        vt_get_bool(engine, plane, property("isosurface.licComputing"), &computing);
+    }
+    /* A new shader variant may come in a few frames late on a cold device: wait for it, within reason. */
+    for (i = 0; i < 300; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+        vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+        roughness(image, &licX, &licY);
+        if (i >= 2 && licY > plainY + 1000) {
+            break;
+        }
+    }
+    printf("  LIC: differences along x %ld, along y %ld (frame %d)\n", licX, licY, i);
+    check(!computing && licY > plainY + 1000, "streaks appear on the surface");
+    check(licY > 3 * licX, "running along x, the flow's part in the surface");
+
+    vt_engine_destroy(engine);
+    free(data);
+    free(vectors);
+    free(image);
+}
+
 /* Two arrows along +y, the left slow (blue) and the right fast (red): as instances, then as one mesh. */
 static void glyphs(void)
 {
@@ -1408,6 +1529,7 @@ int main(void)
     vtv_register_types();
     glyphs();
     slice();
+    isosurfaceLic();
     opacityFunctions();
     skipping();
     channels();

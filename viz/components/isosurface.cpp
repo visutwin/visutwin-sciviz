@@ -8,8 +8,10 @@
 #include "finite.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <tuple>
 #include <utility>
@@ -18,12 +20,14 @@
 #include "framework/components/render/renderComponent.h"
 #include "framework/engine.h"
 #include "framework/entity.h"
+#include "platform/graphics/texture.h"
 #include "scene/materials/standardMaterial.h"
 #include "scene/mesh.h"
 #include "scene/meshInstance.h"
 #include "spdlog/spdlog.h"
 
 #include "../algorithms/flyingEdges3d.h"
+#include "../algorithms/lic3d.h"
 #include "../algorithms/marchingCubes.h"
 #include "../algorithms/meshFilters.h"
 #include "../bridge/isosurfaceMeshBridge.h"
@@ -32,8 +36,74 @@ namespace vis
 {
     using namespace visutwin::canvas;
 
+    /// A standard material that also binds the LIC volume, on the thickness map's lane: the
+    /// surface's own shading never reads it (no thickness map is set), only the LIC chunk.
+    class Isosurface::LicMaterial final : public StandardMaterial
+    {
+    public:
+        void setLicTexture(Texture* texture)
+        {
+            if (_lic != texture) {
+                _lic = texture;
+                markUniformsDirty();
+            }
+        }
+
+        void getTextureSlots(std::vector<TextureSlot>& slots) const override
+        {
+            StandardMaterial::getTextureSlots(slots);
+            if (_lic) {
+                slots.push_back({kLicSlot, _lic});
+            }
+        }
+
+    private:
+        static constexpr int kLicSlot = 32;    // the thickness map's
+        Texture* _lic = nullptr;
+    };
+
+    namespace
+    {
+        /// The lit colour times the LIC, read where the fragment lies in the volume's box. The box
+        /// is written in: it changes with the volume's, which recompiles the variant, while the
+        /// strength is in the texture's values.
+        std::string licChunk(const Volume3D& lic)
+        {
+            const Domain3D& d = lic.domain;
+            return std::format(R"slang(
+float3 forwardUserLitColor(float3 color, float3 albedo, float3 worldNormal, float3 worldPos)
+{{
+    // World back to the entity's own space: the model matrix's rows are its axes and origin.
+    const float4x4 m = drawModel();
+    const float3 a = m[0].xyz, b = m[1].xyz, c = m[2].xyz;
+    const float3 w = worldPos - m[3].xyz;
+    const float det = dot(a, cross(b, c));
+    const float3 local = float3(dot(w, cross(b, c)), dot(w, cross(c, a)), dot(w, cross(a, b))) / det;
+    const float3 boxMin = float3({:.9g}, {:.9g}, {:.9g});
+    const float3 boxSize = float3({:.9g}, {:.9g}, {:.9g});
+    const float3 dims = float3({}, {}, {});
+    const float3 uvw = (saturate((local - boxMin) / boxSize) * (dims - 1.0) + 0.5) / dims;
+    const float lic = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_thicknessMap, uvw, 0.0).r;
+    return color * (2.0 * lic);
+}}
+
+float forwardUserFogFactor(float fogFactor, float3 worldPos)
+{{
+    return fogFactor;
+}}
+
+float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
+{{
+    return color;
+}}
+)slang",
+                d.min[0], d.min[1], d.min[2], std::max(d.max[0] - d.min[0], 1e-20f), std::max(d.max[1] - d.min[1], 1e-20f),
+                std::max(d.max[2] - d.min[2], 1e-20f), lic.dims[0], lic.dims[1], lic.dims[2]);
+        }
+    }
+
     Isosurface::Isosurface()
-        : _material(std::make_shared<StandardMaterial>())
+        : _material(std::make_shared<LicMaterial>())
     {
         // The look createIsosurfaceMesh gives a surface by default.
         const IsosurfaceMaterialParams defaults;
@@ -45,7 +115,13 @@ namespace vis
         setTwoSided(defaults.twoSidedLighting);
     }
 
-    Isosurface::~Isosurface() = default;
+    Isosurface::~Isosurface()
+    {
+        if (_licPending.valid()) {
+            _licPending.wait();
+        }
+        _material->setLicTexture(nullptr);   // it keeps a raw pointer
+    }
 
     void Isosurface::setVolume(std::shared_ptr<const Volume3D> volume)
     {
@@ -167,6 +243,96 @@ namespace vis
     void Isosurface::update(float /*dt*/)
     {
         refresh();
+        updateLic(false);
+    }
+
+    void Isosurface::computeLicNow() { updateLic(true); }
+
+    void Isosurface::updateLic(const bool wait)
+    {
+        if (_licPending.valid() && (wait || _licPending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+            _licVolume = _licPending.get();
+            ++_licCount;
+        }
+        const bool wanted = _licStrength > 0.0f && _licField && _licField->valid() && _volume && _volume->valid();
+        if (wanted) {
+            const LicKey key{_volume.get(), _volume->version, _licField.get(), _licField->version, _licResolution, _licLength};
+            if ((!_hasLicKey || !(key == _licKey)) && !_licPending.valid()) {
+                _licKey = key;
+                _hasLicKey = true;
+                Lic3DOptions options;
+                options.steps = _licLength;
+                _licPending = std::async(std::launch::async,
+                    [volume = _volume, field = _licField, resolution = _licResolution, options] {
+                        return lic3d::alongLevelSets(*volume, *field, resolution, options);
+                    });
+                if (wait) {
+                    _licVolume = _licPending.get();
+                    ++_licCount;
+                }
+            }
+        }
+        if (!wanted) {
+            _hasLicKey = false;     // asked for again, it is made again
+        }
+        drawLic();
+    }
+
+    void Isosurface::drawLic()
+    {
+        // _uploadedLic is only compared: the volume it named may be gone.
+        const bool show = _licStrength > 0.0f && _licField && _licVolume && _licVolume->valid();
+        if (!show) {
+            if (_licDrawn) {
+                _material->removeShaderChunk("forward-fragment-user");
+                _material->setLicTexture(nullptr);
+                _licTexture.reset();
+                _uploadedLic = nullptr;
+                _licDrawn = false;
+            }
+            return;
+        }
+        if (_uploadedLic == _licVolume.get() && _uploadedStrength == _licStrength) {
+            return;
+        }
+        Engine* engine = entity() ? entity()->findEngine() : nullptr;
+        GraphicsDevice* device = engine ? engine->graphicsDevice().get() : nullptr;
+        if (!device) {
+            return;
+        }
+        // Around mid-grey, scaled by the strength: the shader doubles it, so the mean colour holds.
+        const Volume3D& lic = *_licVolume;
+        std::vector<uint8_t> bytes(lic.data.size());
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            const float v = std::isfinite(lic.data[i]) ? 0.5f + (std::clamp(lic.data[i], 0.0f, 1.0f) - 0.5f) * _licStrength : 0.5f;
+            bytes[i] = static_cast<uint8_t>(std::lround(v * 255.0f));
+        }
+        TextureOptions options;
+        options.width = static_cast<uint32_t>(lic.dims[0]);
+        options.height = static_cast<uint32_t>(lic.dims[1]);
+        options.depth = static_cast<uint32_t>(lic.dims[2]);
+        options.format = PixelFormat::PIXELFORMAT_R8;
+        options.volume = true;
+        options.mipmaps = false;
+        options.numLevels = 1;
+        options.minFilter = FilterMode::FILTER_LINEAR;
+        options.magFilter = FilterMode::FILTER_LINEAR;
+        options.name = "IsosurfaceLIC";
+        auto texture = std::make_shared<Texture>(device, options);
+        texture->setLevelData(0, bytes.data(), bytes.size());
+        texture->upload();
+        texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        _material->setLicTexture(texture.get());
+        _licTexture = std::move(texture);   // after the rebind: frees the old one
+        if (std::string chunk = licChunk(lic); chunk != _licChunk || !_licDrawn) {
+            _material->setShaderChunk("forward-fragment-user", chunk);
+            _licChunk = std::move(chunk);
+        }
+        _uploadedLic = _licVolume.get();
+        _uploadedStrength = _licStrength;
+        _licDrawn = true;
     }
 
     void Isosurface::refresh()

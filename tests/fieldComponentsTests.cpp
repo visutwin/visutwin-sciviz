@@ -1303,6 +1303,54 @@ int main()
         check(slice->licCount() == 3 && slice->activeMode() == Slice::Mode::Gpu, "without a field the slice is drawn plain");
     }
 
+    std::cout << "\nsurface LIC on an isosurface\n";
+    {
+        Entity* e = addEntity(*engine, "LicIsosurface");
+        auto* surface = added<Isosurface>(*e, "isosurface");
+        auto wind = std::make_shared<VectorField3D>();
+        wind->domain = {{-1.0f, -2.0f, -1.0f}, {1.0f, 2.0f, 1.0f}};
+        wind->resize({5, 5, 5});
+        for (Vec3f& v : wind->values) v = {1.0f, 1.0f, 0.0f};
+        wind->touch();
+        surface->setVolume(ramp());
+        surface->setIsovalue(0.0f);
+        surface->setLicField(wind);
+        engine->update(frame);
+        const auto chunked = [&] { return surface->drawnMaterial()->shaderChunkOverrides().contains("forward-fragment-user"); };
+        check(surface->triangleCount() > 0 && !surface->licDrawn() && !surface->licComputing() && !chunked(),
+            "with a field but no strength, the surface is plain");
+        check(write(*e, "isosurface.licStrength", 0.7f) && write(*e, "isosurface.licResolution", 32), "a strength and a resolution");
+        surface->computeLicNow();
+        check(surface->licCount() == 1 && surface->licDrawn() && chunked(), "a LIC volume, drawn through the material's chunk");
+        const uint64_t extracted = surface->extractionCount();
+        surface->setIsovalue(0.5f);
+        engine->update(frame);
+        check(surface->extractionCount() == extracted + 1 && surface->licCount() == 1 && surface->licDrawn(),
+            "a new isovalue keeps the LIC volume");
+        write(*e, "isosurface.licStrength", 0.3f);
+        engine->update(frame);
+        check(surface->licCount() == 1 && surface->licDrawn(), "nor does a new strength make one");
+
+        wind->touch();
+        bool started = false;
+        for (int i = 0; i < 2000 && surface->licCount() == 1; ++i) {
+            engine->update(frame);
+            started = started || read<bool>(*e, "isosurface.licComputing");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        check(started && surface->licCount() == 2 && surface->licDrawn(), "a changed field is made again on a worker, drawn when done");
+
+        write(*e, "isosurface.licStrength", 0.0f);
+        engine->update(frame);
+        check(!surface->licDrawn() && !chunked(), "strength 0 takes the chunk away");
+        write(*e, "isosurface.licStrength", 0.5f);
+        surface->computeLicNow();
+        check(surface->licCount() == 3 && surface->licDrawn() && chunked(), "and back");
+        surface->setLicField(nullptr);
+        engine->update(frame);
+        check(!surface->licDrawn() && !chunked(), "without a field, plain again");
+    }
+
     std::cout << "\nparticles and streaklines\n";
     {
         // Steady, along x at 1 over [-1, 1]^3.
