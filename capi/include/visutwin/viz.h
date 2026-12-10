@@ -142,9 +142,27 @@ VTV_API vt_status vtv_streamlines_set_seeds(vt_engine* engine, vt_entity entity,
 
 /* Pathlines, stream surfaces and seeds */
 
-/** The field used by all of the entity's streamlines, streamSurface, glyphs and probe; 0 for none.
- *  VT_ERROR_NO_TARGET when it has none of them. */
+/** The field used by all of the entity's streamlines, streamSurface, glyphs, probe, derivedField,
+ *  particles and slice (for its surface LIC, slice.licStrength); 0 for none. Particles move through
+ *  whatever field is set at each frame, so setting the next snapshot each step carries them
+ *  through an unsteady flow. VT_ERROR_NO_TARGET when it has none of them. */
 VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entity, vtv_vector_field field);
+
+/* Derived scalars: Q criterion, lambda2, FTLE
+ *
+ * Add a "derivedField" component beside a volumeRender, slice, isosurface or probe, give it a
+ * field with vtv_entity_set_vector_field and pick derivedField.quantity ("q", "lambda2",
+ * "ftleForward", "ftleBackward"). It computes on a worker thread and hands its result to those
+ * components; derivedField.computing, valueMin, valueMax and suggestedIsovalue say where it is. */
+
+/** Computes the entity's derived scalar now if its field or settings changed, waiting for it, and
+ *  hands it out. VT_ERROR_NO_TARGET without a derivedField. */
+VTV_API vt_status vtv_derived_field_compute(vt_engine* engine, vt_entity entity);
+
+/** A copy of the entity's derived scalar as a new volume (release it with vtv_volume_release), for
+ *  other entities or vtv_volume_get_info. VT_ERROR_NO_TARGET without a derivedField,
+ *  VT_ERROR_NOT_FOUND before its first result. */
+VTV_API vt_status vtv_derived_field_get_volume(vt_engine* engine, vt_entity entity, vtv_volume* out);
 
 /** What an entity's probe read at its last update, sample by sample along its line (one sample
  *  for a point): the distance from the start and the value (a vector field's is its vectors'
@@ -155,7 +173,8 @@ VTV_API vt_status vtv_probe_profile(vt_engine* engine, vt_entity entity, float* 
     size_t* count);
 
 /** The time series of fields (same box, strictly increasing times, linear in time) an entity's
- *  pathlines trace through; a count of 0 clears it. VT_ERROR_NO_TARGET without pathlines. */
+ *  pathlines or streaklines trace through; a count of 0 clears it. VT_ERROR_NO_TARGET without
+ *  either. */
 VTV_API vt_status vtv_pathlines_set_fields(vt_engine* engine, vt_entity entity, const vtv_vector_field* fields,
     const float* times, size_t count);
 

@@ -1263,6 +1263,46 @@ static void slice(void)
     printf("  window 0 to 1: left (%d %d %d), on the contour (%d %d %d)\n", left[0], left[1], left[2], middle[0], middle[1], middle[2]);
     check(left[0] < 12 && left[1] < 12 && left[2] < 12, "below the window, the first colour");
     check(middle[0] > 180 && middle[1] < 80 && middle[2] < 80, "the contour line at the window's middle, in its colour");
+
+    /* Surface LIC of a flow along x: streaks along x, so neighbours differ far more across rows than along them. */
+    {
+        float* vectors = (float*)malloc(sizeof(float) * 3 * DIM * DIM * DIM);
+        vtv_vector_field wind = 0;
+        vtv_vector_field_desc fdesc;
+        long along = 0, across = 0;
+        for (i = 0; i < DIM * DIM * DIM; ++i) {
+            vectors[3 * i] = 1.0f;
+            vectors[3 * i + 1] = vectors[3 * i + 2] = 0.0f;
+        }
+        memset(&fdesc, 0, sizeof(fdesc));
+        fdesc.size = sizeof(fdesc);
+        fdesc.dims[0] = fdesc.dims[1] = fdesc.dims[2] = DIM;
+        fdesc.data = vectors;
+        fdesc.count = 3 * DIM * DIM * DIM;
+        fdesc.domain_min = (vt_vec3){-1, -1, -1};
+        fdesc.domain_max = (vt_vec3){1, 1, 1};
+        vt_set_int(engine, plane, property("slice.contours"), 0);
+        vt_set_float(engine, plane, property("slice.windowMin"), -3.0f);
+        vt_set_float(engine, plane, property("slice.windowMax"), 3.0f);
+        check(vtv_vector_field_create(engine, &fdesc, &wind) == VT_OK && vtv_entity_set_vector_field(engine, plane, wind) == VT_OK &&
+            vt_set_float(engine, plane, property("slice.licStrength"), 1.0f) == VT_OK &&
+            vt_set_int(engine, plane, property("slice.licResolution"), 96) == VT_OK, "a flow along x for the slice's LIC");
+        for (i = 0; i < 3; ++i) {
+            vt_frame(engine, 1.0f / 60.0f, &quit);
+        }
+        vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+        for (y = (int)(0.46 * HEIGHT); y < (int)(0.54 * HEIGHT); ++y) {
+            for (x = (int)(0.42 * WIDTH); x < (int)(0.58 * WIDTH); ++x) {
+                const uint8_t* p = image + ((size_t)y * WIDTH + (size_t)x) * 4;
+                along += abs((int)p[0] - (int)p[4]);
+                across += abs((int)p[0] - (int)p[WIDTH * 4]);
+            }
+        }
+        printf("  LIC: differences along the flow %ld, across it %ld\n", along, across);
+        check(across > 3 * along && across > 0, "streaks along the flow");
+        vtv_vector_field_release(engine, wind);
+        free(vectors);
+    }
 #undef IS_CLEAR
 
     vt_engine_destroy(engine);

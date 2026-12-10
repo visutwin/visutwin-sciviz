@@ -67,8 +67,10 @@ namespace vis
             return _fields.empty() || !_fields.front() ? std::string{} : _fields.front()->unit;
         }
 
-    private:
+        /// The velocity at p and t, linear in time between snapshots; zero where there is no number.
         [[nodiscard]] Vec3f sample(const Vec3f& p, float t) const;
+
+    private:
 
         /// Takes the series' frames when it has changed.
         void followSeries();

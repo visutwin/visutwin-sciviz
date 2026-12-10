@@ -32,6 +32,7 @@
 #include "../algorithms/contourExtractor3d.h"
 #include "../algorithms/cuttingPlane3d.h"
 #include "../algorithms/meshFilters.h"
+#include "../algorithms/surfaceLIC.h"
 #include "../bridge/sharedVolumeTexture.h"
 #include "../data/transferFunctionPresets.h"
 #include "../data/transferFunctionTexture.h"
@@ -79,11 +80,23 @@ namespace vis
             }
         }
 
+        /// The LIC image, on the opacity lane; null unbinds.
+        void setLicTexture(Texture* texture)
+        {
+            if (_lic != texture) {
+                _lic = texture;
+                markUniformsDirty();
+            }
+        }
+
         void getTextureSlots(std::vector<TextureSlot>& slots) const override
         {
             ShaderMaterial::getTextureSlots(slots);
             if (_next) {
                 slots.push_back({kNextSlot, _next});
+            }
+            if (_lic) {
+                slots.push_back({kLicSlot, _lic});
             }
         }
 
@@ -104,11 +117,13 @@ namespace vis
 
     private:
         static constexpr int kNextSlot = 31;    // the gloss map's
+        static constexpr int kLicSlot = 34;     // the opacity map's
         SliceShaderData _data;
         mutable SliceShaderData _drawn;
         const GraphicsDevice* _device = nullptr;
         float _exposure = 1.0f;
         Texture* _next = nullptr;
+        Texture* _lic = nullptr;
     };
 
     Slice::Slice()
@@ -127,6 +142,7 @@ namespace vis
             _gpuMaterial->setBaseColorTexture(nullptr);
             _gpuMaterial->setEmissiveTexture(nullptr);
             _gpuMaterial->setNextTexture(nullptr);
+            _gpuMaterial->setLicTexture(nullptr);
         }
     }
 
@@ -298,12 +314,92 @@ namespace vis
         _gpuMaterial->setBaseColorTexture(nullptr);
         _gpuMaterial->setEmissiveTexture(nullptr);
         _gpuMaterial->setNextTexture(nullptr);
+        _gpuMaterial->setLicTexture(nullptr);
+        _licTexture.reset();
+        _hasLic = false;
         _volumeTexture.reset();
         _nextTexture.reset();
         _transferTexture.reset();
         _uploadedVolume = nullptr;
         _uploadedNext = nullptr;
         _uploadedTransfer = -1;
+    }
+
+    bool Slice::updateLic(GraphicsDevice* device)
+    {
+        if (_licStrength <= 0.0f || !_licField || !_licField->valid()) {
+            return false;
+        }
+        const Domain3D& box = _volume->domain;
+        const LicKey key{_licField.get(), _licField->version, _position, _normal, box.min, box.max, _licResolution, _licLength};
+        if (_hasLic && key == _licKey) {
+            return _licTexture != nullptr;
+        }
+        _licKey = key;
+        _hasLic = true;
+
+        SliceShaderParams where;
+        where.domain = box;
+        where.position = _position;
+        where.normal = _normal;
+        const SliceLicFrame frame = sliceLicFrame(where);
+        if (!(frame.width > 0.0f) || !(frame.height > 0.0f)) {
+            _gpuMaterial->setLicTexture(nullptr);
+            _licTexture.reset();
+            return false;
+        }
+        // Square pixels, the longer side at the resolution.
+        const float longer = std::max(frame.width, frame.height);
+        const int w = std::max(2, static_cast<int>(std::lround(_licResolution * frame.width / longer)));
+        const int h = std::max(2, static_cast<int>(std::lround(_licResolution * frame.height / longer)));
+        // The field projected into the plane, in pixels; outside its box or without a number, none.
+        VelocityImage2D velocity;
+        velocity.resize(w, h);
+        const VectorField3D& field = *_licField;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const Vec3f p = frame.at((x + 0.5f) / static_cast<float>(w), (y + 0.5f) / static_cast<float>(h));
+                if (!field.domain.contains(p)) {
+                    continue;
+                }
+                const Vec3f f = field.sampleTrilinear(p);
+                const Vec2f in{f[0] * frame.u[0] + f[1] * frame.u[1] + f[2] * frame.u[2],
+                    f[0] * frame.v[0] + f[1] * frame.v[1] + f[2] * frame.v[2]};
+                if (std::isfinite(in[0]) && std::isfinite(in[1])) {
+                    velocity.at(x, y) = in;
+                }
+            }
+        }
+        LICParams params;
+        params.integrationSteps = _licLength;
+        params.noiseSize = 256;
+        const GrayImage2D image = SurfaceLIC::compute(velocity, {}, params);
+        ++_licCount;
+        _licWidth = w;
+        _licHeight = h;
+
+        std::vector<uint8_t> bytes(image.data.size());
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = static_cast<uint8_t>(std::lround(std::clamp(image.data[i], 0.0f, 1.0f) * 255.0f));
+        }
+        TextureOptions options;
+        options.width = static_cast<uint32_t>(w);
+        options.height = static_cast<uint32_t>(h);
+        options.depth = 1;
+        options.format = PixelFormat::PIXELFORMAT_R8;
+        options.mipmaps = false;
+        options.numLevels = 1;
+        options.minFilter = FilterMode::FILTER_LINEAR;
+        options.magFilter = FilterMode::FILTER_LINEAR;
+        options.name = "SliceLIC";
+        auto texture = std::make_shared<Texture>(device, options);
+        texture->setLevelData(0, bytes.data(), bytes.size());
+        texture->upload();
+        texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        _gpuMaterial->setLicTexture(texture.get());
+        _licTexture = std::move(texture);   // after the rebind: frees the old one
+        return true;
     }
 
     bool Slice::drawGpu()
@@ -395,6 +491,7 @@ namespace vis
         params.contourWidth = _contourWidth;
         params.opacity = opacity;
         params.blend = mixing && _nextTexture ? _alpha : 0.0f;
+        params.licStrength = updateLic(device) ? _licStrength : 0.0f;
         _gpuMaterial->setData(sliceShaderData(params));
         _gpuMaterial->setOutput(device, engine->scene() ? engine->scene()->exposure() : 1.0f);
 

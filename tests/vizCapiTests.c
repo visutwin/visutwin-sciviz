@@ -958,6 +958,72 @@ int main(void)
         free(vectors);
     }
 
+    printf("\na scalar derived from a vector field\n");
+    {
+        /* Rigid rotation at 2: Q = 4 and lambda2 = -4 everywhere. */
+        float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);
+        vt_entity cores = 0, bare = 0;
+        vtv_vector_field spin = 0;
+        vtv_volume copy = 0;
+        vtv_volume_info qinfo;
+        vtv_vector_field_desc fdesc;
+        rotation(vectors, 2.0f, 2.0f);
+        fdesc = fieldDesc(vectors);
+        check(vtv_vector_field_create(engine, &fdesc, &spin) == VT_OK && vt_entity_create(engine, 0, "Cores", &cores) == VT_OK &&
+            vt_component_add(engine, cores, "derivedField") == VT_OK && vt_component_add(engine, cores, "isosurface") == VT_OK &&
+            vtv_entity_set_vector_field(engine, cores, spin) == VT_OK, "a derivedField takes a vector field beside an isosurface");
+        check(vtv_derived_field_get_volume(engine, cores, &copy) == VT_ERROR_NOT_FOUND, "no volume before the first result");
+        check(vt_set_text(engine, cores, property("derivedField.quantity"), "q") == VT_OK &&
+            vtv_derived_field_compute(engine, cores) == VT_OK && fabsf(floatProperty(engine, cores, "derivedField.valueMax") - 4.0f) < 1e-3f &&
+            fabsf(floatProperty(engine, cores, "isosurface.isovalue") - 0.4f) < 1e-4f,
+            "Q computed on demand: 4 everywhere, and the isosurface set to its suggestion");
+        memset(&qinfo, 0, sizeof(qinfo));
+        qinfo.size = sizeof(qinfo);
+        check(vtv_derived_field_get_volume(engine, cores, &copy) == VT_OK && vtv_volume_get_info(engine, copy, &qinfo) == VT_OK &&
+            qinfo.dims[0] == N && fabsf(qinfo.value_min - 4.0f) < 1e-3f && vtv_volume_release(engine, copy) == VT_OK,
+            "a copy of it as a volume of its own");
+        check(vt_set_text(engine, cores, property("derivedField.quantity"), "lambda2") == VT_OK &&
+            vtv_derived_field_compute(engine, cores) == VT_OK && fabsf(floatProperty(engine, cores, "derivedField.valueMin") + 4.0f) < 1e-3f,
+            "lambda2 by name: -4");
+        check(vt_entity_create(engine, 0, "Bare", &bare) == VT_OK && vtv_derived_field_compute(engine, bare) == VT_ERROR_NO_TARGET,
+            "an entity without one is VT_ERROR_NO_TARGET");
+        vt_entity_destroy(engine, cores);
+        vt_entity_destroy(engine, bare);
+        vtv_vector_field_release(engine, spin);
+        free(vectors);
+    }
+
+    printf("\nparticles and streaklines\n");
+    {
+        float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);
+        vt_entity cloud = 0, streak = 0;
+        vtv_vector_field spin = 0;
+        vtv_vector_field_desc fdesc;
+        vtv_vector_field series[2];
+        const float times[2] = {0.0f, 1.0f};
+        const vt_vec3 seed = {0.5f, 0.0f, 0.0f};
+        int i;
+        rotation(vectors, 1.0f, 2.0f);
+        fdesc = fieldDesc(vectors);
+        check(vtv_vector_field_create(engine, &fdesc, &spin) == VT_OK && vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK &&
+            vt_component_add(engine, cloud, "particles") == VT_OK && vtv_entity_set_vector_field(engine, cloud, spin) == VT_OK,
+            "particles take a vector field");
+        for (i = 0; i < 30; ++i) vt_update(engine, dt);
+        check(intProperty(engine, cloud, "particles.particleCount") > 0 && floatProperty(engine, cloud, "particles.time") > 0.0f,
+            "and move through it as frames go by");
+        series[0] = series[1] = spin;
+        check(vt_entity_create(engine, 0, "Streak", &streak) == VT_OK && vt_component_add(engine, streak, "streaklines") == VT_OK &&
+            vtv_pathlines_set_fields(engine, streak, series, times, 2) == VT_OK &&
+            vtv_entity_set_seeds(engine, streak, &seed, 1, VTV_SEEDS_FIELD) == VT_OK &&
+            vt_set_float(engine, streak, property("streaklines.time"), 1.0f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            intProperty(engine, streak, "streaklines.lineCount") == 1 && intProperty(engine, streak, "streaklines.vertexCount") == 64,
+            "streaklines take a series as pathlines do: one line of 64 particles");
+        vt_entity_destroy(engine, cloud);
+        vt_entity_destroy(engine, streak);
+        vtv_vector_field_release(engine, spin);
+        free(vectors);
+    }
+
     printf("\npathlines, stream surfaces and seeds\n");
     {
         float* vectors = (float*)malloc(sizeof(float) * 3 * N * N * N);

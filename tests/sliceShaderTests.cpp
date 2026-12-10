@@ -95,6 +95,34 @@ int main()
     p.windowMax = p.windowMin;
     const SliceShaderData flat = sliceShaderData(p);
     check(flat.dims[3] == 0.0f && std::isfinite(flat.boxMax[3]), "a window of no width: no contours, nothing infinite");
+    check(flat.licOrigin[3] == 0.0f, "no LIC image unless asked for");
+
+    // The LIC image lies over the box's cut: here the box's face, its corner at the origin.
+    SliceShaderParams lic;
+    lic.domain = {{0.0f, 0.0f, 0.0f}, {2.0f, 4.0f, 1.0f}};
+    lic.normal = {0, 0, 1};
+    lic.licStrength = 0.5f;
+    const SliceLicFrame frame = sliceLicFrame(lic);
+    const SliceShaderData ld = sliceShaderData(lic);
+    check(near(frame.width, 2.0f, 1e-6f) && near(frame.height, 4.0f, 1e-6f) && near(frame.origin[2], 0.5f, 1e-6f) &&
+              near(frame.origin[0], 0.0f, 1e-6f) && near(frame.origin[1], 0.0f, 1e-6f),
+        "a plane across z: the image covers the box's x and y");
+    check(ld.licOrigin[3] == 0.5f && near(ld.licU[0], 0.5f, 1e-6f) && near(ld.licV[1], 0.25f, 1e-6f),
+        "the shader gets its strength and axes over its size");
+    const Vec3f far = frame.at(1.0f, 1.0f);
+    check(near(far[0], 2.0f, 1e-6f) && near(far[1], 4.0f, 1e-6f), "the image's far corner is the box's");
+    lic.normal = {1, 1, 0};
+    const SliceLicFrame oblique = sliceLicFrame(lic);
+    bool covered = true;
+    for (int i = 0; i < 8; ++i) {
+        // Every corner of the box projects into the image, so every point of the cut does.
+        const Vec3f c{i & 1 ? 2.0f : 0.0f, i & 2 ? 4.0f : 0.0f, i & 4 ? 1.0f : 0.0f};
+        const Vec3f d{c[0] - oblique.origin[0], c[1] - oblique.origin[1], c[2] - oblique.origin[2]};
+        const float u = (d[0] * oblique.u[0] + d[1] * oblique.u[1] + d[2] * oblique.u[2]) / oblique.width;
+        const float v = (d[0] * oblique.v[0] + d[1] * oblique.v[1] + d[2] * oblique.v[2]) / oblique.height;
+        covered = covered && u >= -1e-5f && u <= 1.0f + 1e-5f && v >= -1e-5f && v <= 1.0f + 1e-5f;
+    }
+    check(covered, "an oblique plane: the box projects inside its image");
 
     return finish("slice-shader");
 }

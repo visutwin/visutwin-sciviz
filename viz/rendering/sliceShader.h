@@ -3,7 +3,8 @@
 //
 // The GPU slice: one quad laid in the plane by uniforms, coloured per pixel from the volume
 // texture through the transfer function, cut to the box and contoured in the fragment shader.
-// Moving the plane, the window, the colours or the contours changes uniforms only.
+// Moving the plane, the window, the colours or the contours changes uniforms only. A surface LIC
+// image of a vector field over the plane (a 2D texture, sliceLicFrame) can modulate the colours.
 #pragma once
 
 #include <algorithm>
@@ -25,6 +26,9 @@ namespace vis
         float dims[4] = {2, 2, 2, 0};           // xyz: samples along each axis, w: contour levels
         float contour[4] = {0, 0, 0, 0};        // rgb, a: half-width in the volume's units
         float look[4] = {1, 0, 0, 0};           // x: opacity, y: how far towards the next frame (0: none), z: set as it is drawn
+        float licOrigin[4] = {0, 0, 0, 0};      // xyz: the LIC image's corner, w: its strength (0: none)
+        float licU[4] = {1, 0, 0, 0};           // xyz: its x axis over its width
+        float licV[4] = {0, 1, 0, 0};           // xyz: its y axis over its height
     };
 
     struct SliceShaderParams
@@ -39,20 +43,64 @@ namespace vis
         float contourWidth = 0.002f;            ///< Half-width, as a fraction of the box's longest side.
         float opacity = 1.0f;
         float blend = 0.0f;                     ///< 0-1 towards the next frame's volume.
+        float licStrength = 0.0f;               ///< 0 draws no LIC image.
     };
+
+    /// The plane's in-plane axes, the same for a normal wherever the plane is.
+    inline void slicePlaneAxes(const Vec3f& normal, Vec3f& u, Vec3f& v)
+    {
+        using namespace vecmath;
+        const Vec3f n = normalize(normal);
+        // The helper is the axis the normal leans on least, so the cross product is well away from zero.
+        Vec3f helper{1.0f, 0.0f, 0.0f};
+        if (std::abs(n[1]) <= std::abs(n[0]) && std::abs(n[1]) <= std::abs(n[2])) helper = {0.0f, 1.0f, 0.0f};
+        else if (std::abs(n[2]) <= std::abs(n[0]) && std::abs(n[2]) <= std::abs(n[1])) helper = {0.0f, 0.0f, 1.0f};
+        u = normalize(cross(helper, n));
+        v = cross(n, u);
+    }
+
+    /// Where a LIC image lies on the plane: the rectangle along its axes that holds the box's cut.
+    struct SliceLicFrame
+    {
+        Vec3f origin{0.0f, 0.0f, 0.0f};
+        Vec3f u{1.0f, 0.0f, 0.0f}, v{0.0f, 1.0f, 0.0f};   // unit
+        float width = 0.0f, height = 0.0f;
+        /// The point at fractions (s, t) of the rectangle.
+        [[nodiscard]] Vec3f at(const float s, const float t) const
+        {
+            return {origin[0] + u[0] * s * width + v[0] * t * height, origin[1] + u[1] * s * width + v[1] * t * height,
+                origin[2] + u[2] * s * width + v[2] * t * height};
+        }
+    };
+
+    [[nodiscard]] inline SliceLicFrame sliceLicFrame(const SliceShaderParams& p)
+    {
+        SliceLicFrame f;
+        slicePlaneAxes(p.normal, f.u, f.v);
+        Vec3f centre;
+        for (size_t a = 0; a < 3; ++a) centre[a] = p.domain.min[a] + p.position[a] * (p.domain.max[a] - p.domain.min[a]);
+        // The box's corners, projected: a little more than the cut, never less.
+        float u0 = 0.0f, u1 = 0.0f, v0 = 0.0f, v1 = 0.0f;
+        for (int i = 0; i < 8; ++i) {
+            const Vec3f c{(i & 1 ? p.domain.max[0] : p.domain.min[0]) - centre[0], (i & 2 ? p.domain.max[1] : p.domain.min[1]) - centre[1],
+                (i & 4 ? p.domain.max[2] : p.domain.min[2]) - centre[2]};
+            const float cu = c[0] * f.u[0] + c[1] * f.u[1] + c[2] * f.u[2];
+            const float cv = c[0] * f.v[0] + c[1] * f.v[1] + c[2] * f.v[2];
+            u0 = std::min(u0, cu), u1 = std::max(u1, cu), v0 = std::min(v0, cv), v1 = std::max(v1, cv);
+        }
+        for (size_t a = 0; a < 3; ++a) f.origin[a] = centre[a] + f.u[a] * u0 + f.v[a] * v0;
+        f.width = u1 - u0;
+        f.height = v1 - v0;
+        return f;
+    }
 
     [[nodiscard]] inline SliceShaderData sliceShaderData(const SliceShaderParams& p)
     {
         using namespace vecmath;
         SliceShaderData d;
         const Vec3f size{p.domain.extentX(), p.domain.extentY(), p.domain.extentZ()};
-        const Vec3f n = normalize(p.normal);
-        // The helper is the axis the normal leans on least, so the cross product is well away from zero.
-        Vec3f helper{1.0f, 0.0f, 0.0f};
-        if (std::abs(n[1]) <= std::abs(n[0]) && std::abs(n[1]) <= std::abs(n[2])) helper = {0.0f, 1.0f, 0.0f};
-        else if (std::abs(n[2]) <= std::abs(n[0]) && std::abs(n[2]) <= std::abs(n[1])) helper = {0.0f, 0.0f, 1.0f};
-        const Vec3f u = normalize(cross(helper, n));
-        const Vec3f v = cross(n, u);
+        Vec3f u, v;
+        slicePlaneAxes(p.normal, u, v);
         // Corners sit at +-0.5 of each axis: a half-extent of one diagonal reaches the box from any point in it.
         const float reach = 2.0f * length(size);
         for (size_t a = 0; a < 3; ++a) {
@@ -71,6 +119,15 @@ namespace vis
         d.contour[3] = p.contourWidth * std::max({size[0], size[1], size[2]});
         d.look[0] = std::clamp(p.opacity, 0.0f, 1.0f);
         d.look[1] = std::clamp(p.blend, 0.0f, 1.0f);
+        if (p.licStrength > 0.0f) {
+            const SliceLicFrame f = sliceLicFrame(p);
+            for (size_t a = 0; a < 3; ++a) {
+                d.licOrigin[a] = f.origin[a];
+                d.licU[a] = f.width > 0.0f ? f.u[a] / f.width : 0.0f;
+                d.licV[a] = f.height > 0.0f ? f.v[a] / f.height : 0.0f;
+            }
+            d.licOrigin[3] = std::clamp(p.licStrength, 0.0f, 1.0f);
+        }
         return d;
     }
 
@@ -111,7 +168,8 @@ namespace vis
     }
 
     /// Base colour lane: the volume (one float per voxel, missing far below any data); emissive
-    /// lane: the transfer function; gloss lane: the next frame's volume, read when look.y > 0. Colours are written as the table has them (display space),
+    /// lane: the transfer function; gloss lane: the next frame's volume, read when look.y > 0;
+    /// opacity lane: the LIC image, read when licOrigin.w > 0. Colours are written as the table has them (display space),
     /// unlit, so they match the legend. A camera frame takes linear colour and applies exposure and gamma
     /// itself: look.z undoes both there.
     inline constexpr const char* kSliceShaderSource = R"slang(
@@ -129,6 +187,9 @@ struct SliceData
     float4 dims;        // w: contour levels
     float4 contour;     // rgb, a: half-width in the volume's units
     float4 look;        // x: opacity, y: towards the next frame, z: 1 / exposure into a linear target, else 0
+    float4 licOrigin;   // w: LIC strength
+    float4 licU;
+    float4 licV;
 };
 VT_DECLARE_MATERIAL_UNIFORMS(SliceData, sliceData)
 VT_DECLARE_BINDLESS_TABLE
@@ -193,6 +254,12 @@ float4 sliceFragment(Varyings input) : SV_Target0
             const float halfWidth = max(sliceData.contour.a, 0.5 * perPixel);
             color = lerp(color, sliceData.contour.rgb, saturate((halfWidth - distance) / max(perPixel, 1.0e-20) + 0.5));
         }
+    }
+    if (sliceData.licOrigin.w > 0.0) {
+        // Streaks around mid-grey: brightness is kept on average.
+        const float3 d = input.local - sliceData.licOrigin.xyz;
+        const float lic = VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_opacityMap, float2(dot(d, sliceData.licU.xyz), dot(d, sliceData.licV.xyz)), 0.0).r;
+        color = saturate(color * lerp(1.0, 2.0 * lic, sliceData.licOrigin.w));
     }
     if (sliceData.look.z > 0.0) {
         color = srgbToLinear(color) * sliceData.look.z;

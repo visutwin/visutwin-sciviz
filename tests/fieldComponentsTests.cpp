@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <variant>
 
 #include "framework/appOptions.h"
@@ -42,6 +43,9 @@
 #include "viz/components/pathlines.h"
 #include "viz/components/timeSeriesSource.h"
 #include "viz/components/dataSetSource.h"
+#include "viz/components/derivedField.h"
+#include "viz/components/particles.h"
+#include "viz/components/streaklines.h"
 #include "viz/components/originPlacement.h"
 #include "viz/components/probe.h"
 #include "viz/components/slice.h"
@@ -1191,6 +1195,198 @@ int main()
         check(isoType->removeFrom(*f) && !f->script() && f->findComponent<RenderComponent>() == own &&
                   own->meshInstances().size() == 1,
             "the only script goes with its script component, taking just its own mesh");
+    }
+
+    std::cout << "\na scalar derived from a vector field\n";
+    {
+        // u = 2 (-y, x, 0): rigid rotation, so Q = 4 and lambda2 = -4 everywhere (central
+        // differences are exact on a linear field). u = (x, -y, 0): a saddle stretching x at rate
+        // 1, so the FTLE at its fixed point is 1 for any T.
+        const auto linear = [](const float a, const float b, const float c, const float d) {
+            auto f = std::make_shared<VectorField3D>();
+            f->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+            f->resize({9, 9, 9});
+            for (int z = 0; z < 9; ++z)
+                for (int y = 0; y < 9; ++y)
+                    for (int x = 0; x < 9; ++x) {
+                        const float px = -1.0f + x / 4.0f, py = -1.0f + y / 4.0f;
+                        f->at(x, y, z) = {a * px + b * py, c * px + d * py, 0.0f};
+                    }
+            f->touch();
+            return f;
+        };
+        Entity* e = addEntity(*engine, "Derived");
+        auto* derived = added<DerivedField>(*e, "derivedField");
+        auto* slice = added<Slice>(*e, "slice");
+        auto* surface = added<Isosurface>(*e, "isosurface");
+        if (!check(derived && slice && surface, "the property table gives an entity a derivedField beside a slice and an isosurface")) {
+            engine->destroy();
+            return finish("field-components");
+        }
+        derived->setField(linear(0.0f, -2.0f, 2.0f, 0.0f));
+        derived->computeNow();
+        const auto q = derived->volume();
+        check(q && slice->volume() == q && surface->volume() == q && q->dims == Vec3i{9, 9, 9} && q->quantity == "Q criterion",
+            "Q goes to the slice and the isosurface");
+        check(near(read<float>(*e, "derivedField.valueMin"), 4.0f, 1e-3f) && near(read<float>(*e, "derivedField.valueMax"), 4.0f, 1e-3f),
+            "rigid rotation at 2: Q = 4 everywhere");
+        check(near(surface->isovalue(), 0.4f, 1e-4f), "the isosurface is set a tenth of the way to the strongest vortex");
+
+        check(write(*e, "derivedField.quantity", static_cast<int>(DerivedField::Quantity::Lambda2)), "lambda2 is picked through the property table");
+        derived->computeNow();
+        check(derived->volume() != q && near(derived->valueMin(), -4.0f, 1e-3f) && near(surface->isovalue(), -0.4f, 1e-4f),
+            "lambda2 = -4, the isosurface at -0.4");
+
+        // Through the frame loop: computed on a worker, handed out when done.
+        write(*e, "derivedField.quantity", static_cast<int>(DerivedField::Quantity::FtleForward));
+        write(*e, "derivedField.ftleTime", 0.5f);
+        derived->setField(linear(1.0f, 0.0f, 0.0f, -1.0f));
+        const auto before = derived->volume();
+        bool started = false;
+        for (int i = 0; i < 2000 && (derived->volume() == before); ++i) {
+            engine->update(frame);
+            started = started || read<bool>(*e, "derivedField.computing");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto ftle = derived->volume();
+        check(started && ftle != before && slice->volume() == ftle && ftle->quantity == "FTLE (forward)",
+            "FTLE is computed on a worker and handed out by an update");
+        check(ftle && ftle->dims == Vec3i{9, 9, 9} && near(ftle->at(4, 4, 4), 1.0f, 0.02f),
+            "at the saddle's fixed point, the stretching rate: " + std::to_string(ftle ? ftle->at(4, 4, 4) : 0.0f));
+        engine->update(frame);
+        check(!derived->computing() && derived->volume() == ftle, "and not again while nothing changes");
+
+        // Beside a data set: its vector feeds this, and this takes its scalar's place.
+        Entity* d = addEntity(*engine, "Derived from a set");
+        auto* source = added<DataSetSource>(*d, "dataSet");
+        auto* fromSet = added<DerivedField>(*d, "derivedField");
+        auto* setSlice = added<Slice>(*d, "slice");
+        auto set = std::make_shared<DataSet>();
+        set->set("pressure", ramp());
+        set->set("velocity", std::const_pointer_cast<const VectorField3D>(linear(0.0f, -2.0f, 2.0f, 0.0f)));
+        source->setDataSet(set);
+        engine->update(frame);
+        fromSet->computeNow();
+        engine->update(frame);
+        check(fromSet->field() == set->vector("velocity") && setSlice->volume() == fromSet->volume() &&
+                  read<std::string>(*d, "dataSet.activeScalar").empty(),
+            "beside a dataSet: fed its vector, shown in its scalar's place");
+    }
+
+    std::cout << "\nsurface LIC on a slice\n";
+    {
+        Entity* e = addEntity(*engine, "LicSlice");
+        auto* slice = added<Slice>(*e, "slice");
+        auto wind = std::make_shared<VectorField3D>();
+        wind->domain = {{-1.0f, -2.0f, -1.0f}, {1.0f, 2.0f, 1.0f}};
+        wind->resize({5, 5, 5});
+        for (Vec3f& v : wind->values) v = {1.0f, 0.0f, 0.0f};
+        wind->touch();
+        slice->setVolume(ramp());
+        slice->setLicField(wind);
+        engine->update(frame);
+        check(slice->activeMode() == Slice::Mode::Gpu && slice->licCount() == 0, "with a field but no strength, no LIC is made");
+        check(write(*e, "slice.licStrength", 0.8f) && write(*e, "slice.licResolution", 128), "a strength and a resolution");
+        engine->update(frame);
+        check(slice->licCount() == 1 && slice->licWidth() == 64 && slice->licHeight() == 128,
+            "one image over the cut, square pixels: " + std::to_string(slice->licWidth()) + " x " + std::to_string(slice->licHeight()));
+        engine->update(frame);
+        check(slice->licCount() == 1, "not made again while nothing changes");
+        write(*e, "slice.position", Vector3(0.5f, 0.5f, 0.25f));
+        engine->update(frame);
+        check(slice->licCount() == 2, "moving the plane makes a new one");
+        wind->touch();
+        engine->update(frame);
+        check(slice->licCount() == 3, "and so does a changed field");
+        slice->setLicField(nullptr);
+        engine->update(frame);
+        check(slice->licCount() == 3 && slice->activeMode() == Slice::Mode::Gpu, "without a field the slice is drawn plain");
+    }
+
+    std::cout << "\nparticles and streaklines\n";
+    {
+        // Steady, along x at 1 over [-1, 1]^3.
+        const auto wind = std::make_shared<VectorField3D>();
+        wind->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
+        wind->resize({9, 9, 9});
+        for (Vec3f& v : wind->values) v = {1.0f, 0.0f, 0.0f};
+        wind->touch();
+
+        Entity* e = addEntity(*engine, "Particles");
+        auto* particles = added<Particles>(*e, "particles");
+        if (!check(particles, "the property table gives an entity particles")) {
+            engine->destroy();
+            return finish("field-components");
+        }
+        particles->setPlaying(false);
+        particles->setField(wind);
+        particles->setSeeds({{-0.9f, 0.0f, 0.0f}});
+        write(*e, "particles.emitRate", 10.0f);
+        write(*e, "particles.lifetimeMin", 100.0f);
+        write(*e, "particles.lifetimeMax", 100.0f);
+        engine->update(frame);
+        check(particles->particleCount() == 0, "paused, nothing is emitted");
+        particles->step(0.5f);
+        check(read<int>(*e, "particles.particleCount") == 5 && particles->ownsRenderComponent() &&
+                  e->findComponent<RenderComponent>()->meshInstances().size() == 1,
+            "half a time unit at 10 a unit: 5 particles, drawn as one set of instances");
+        particles->step(1.0f);
+        check(particles->particleCount() == 15 && particles->emittedCount() == 15, "15 after another unit, none lost yet");
+        particles->step(1.0f);
+        check(particles->emittedCount() == 25 && particles->particleCount() == 25, "the first ones respawn at their seed, so none die");
+        write(*e, "particles.boundary", static_cast<int>(Particles::Boundary::Kill));
+        write(*e, "particles.emitRate", 0.0f);
+        particles->step(1.0f);
+        check(particles->particleCount() > 0 && particles->particleCount() < 25,
+            "with kill and no emission, those leaving the box die: " + std::to_string(particles->particleCount()));
+        particles->setPlaying(true);
+        const float before = particles->time();
+        engine->update(frame);
+        check(near(particles->time() - before, frame, 1e-6f), "playing, a frame moves them a frame of field time");
+        particles->reset();
+        check(particles->particleCount() == 0 && particles->time() == 0.0f, "reset clears them");
+        particles->setField(nullptr);
+        engine->update(frame);
+        check(particles->particleCount() == 0 && e->findComponent<RenderComponent>()->meshInstances().empty(),
+            "without a field, nothing is drawn");
+
+        Entity* s = addEntity(*engine, "Streaklines");
+        auto* streaks = added<Streaklines>(*s, "streaklines");
+        if (!check(streaks, "the property table gives an entity streaklines")) {
+            engine->destroy();
+            return finish("field-components");
+        }
+        check(streaks->setFields({wind, wind}, {0.0f, 1.0f}), "a steady series of two snapshots");
+        streaks->setSeeds({{-0.9f, 0.0f, 0.0f}});
+        write(*s, "streaklines.releaseCount", 11);
+        write(*s, "streaklines.time", 1.0f);
+        engine->update(frame);
+        const auto& line = streaks->lines();
+        check(streaks->lineCount() == 1 && line.lines.size() == 1 && line.lines[0].vertices.size() == 11,
+            "one line of 11 particles");
+        if (streaks->lineCount() == 1 && line.lines[0].vertices.size() == 11) {
+            const auto& v = line.lines[0].vertices;
+            check(near(v.front().position[0], -0.9f, 1e-5f) && near(v.back().position[0], 0.1f, 1e-4f) &&
+                      near(v[5].position[0], -0.4f, 1e-4f) && near(v.back().time, 1.0f, 1e-5f),
+                "from the seed to where the first release has got to, aged 0 to 1");
+        }
+        write(*s, "streaklines.time", 0.25f);
+        engine->update(frame);
+        check(streaks->lineCount() == 1 && near(streaks->lines().lines[0].vertices.back().position[0], -0.65f, 1e-4f),
+            "scrubbed back: a shorter streak");
+        write(*s, "streaklines.time", 1.0f);
+        write(*s, "streaklines.duration", 2.0f);
+        engine->update(frame);
+        check(near(streaks->lines().lines[0].vertices.back().position[0], 0.1f, 1e-4f), "a duration past the series' start is cut to it");
+        streaks->setSeeds({{0.8f, 0.0f, 0.0f}});
+        engine->update(frame);
+        check(streaks->lineCount() == 1 && streaks->endCount(LineEnd::LeftDomain) == 1 &&
+                  streaks->lines().lines[0].vertices.back().position[0] <= 1.0f,
+            "particles carried out of the box end the line");
+        write(*s, "streaklines.playing", true);
+        write(*s, "streaklines.time", 0.0f);
+        engine->update(0.5f);
+        check(near(streaks->time(), 0.01f, 1e-5f), "playing: the series in 10 s by default, a long frame counted as 0.1 s");
     }
 
     engine->destroy();

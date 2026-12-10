@@ -22,11 +22,14 @@
 #include "colorLegend.h"
 #include "coloredMesh.h"
 #include "isosurface.h"
+#include "particles.h"
 #include "pathlines.h"
+#include "streaklines.h"
 #include "glyphs.h"
 #include "probe.h"
 #include "timeSeriesSource.h"
 #include "dataSetSource.h"
+#include "derivedField.h"
 #include "originPlacement.h"
 #include "hyperstreamlines.h"
 #include "slice.h"
@@ -468,6 +471,80 @@ namespace vis
                     .describe("Its last.");
         }
 
+        void registerStreaklines(PropertyRegistry& registry)
+        {
+            using S = Streaklines;
+            auto type = registry.registerType<S>("streaklines",
+                "Streaklines of a vector field that changes in time: at `time`, the particles released from each "
+                "seed at a steady rate over the last `duration`, joined into tubes, as dye injected at the seeds "
+                "would show. Recomputed from the series, so time can be scrubbed; playing advances it, and a "
+                "timeSeries beside it sets it. colorBy time colours by the particles' age. The series is set "
+                "as for pathlines. Drawn by the entity's render component; a script on its script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            addTracedLineProperties(type);
+            type.property("time", &S::time, &S::setTime)
+                    .describe("The moment shown, in the series' time (clamped into it).")
+                .property("duration", &S::duration, &S::setDuration)
+                    .describe("How long particles have been released for; 0 for since the series began.")
+                .property("releaseCount", &S::releaseCount, &S::setReleaseCount)
+                    .range(2.0f, 1024.0f, 1.0f)
+                    .describe("Particles along each line, released evenly over the duration.")
+                .property("stepSize", &S::stepSize, &S::setStepSize)
+                    .range(0.0005f, 0.05f, 0.0005f)
+                    .describe("One step, as a fraction of the series' time span.")
+                .property("playing", &S::playing, &S::setPlaying)
+                .property("timeScale", &S::timeScale, &S::setTimeScale)
+                    .describe("Series time per second while playing; 0 plays the whole series in 10 s.")
+                .property("timeMin", &S::timeMin)
+                .property("timeMax", &S::timeMax);
+        }
+
+        void registerParticles(PropertyRegistry& registry)
+        {
+            using S = Particles;
+            auto type = registry.registerType<S>("particles",
+                "Particles carried by a vector field: emitted at a steady rate in a seed box (or at given points) "
+                "and moved each frame by RK4 through the field set then, so a field replaced step by step carries "
+                "them through time. Each lives a random span, then respawns at its seed or dies. Drawn as "
+                "instanced spheres coloured by speed. The field comes from a dataSet or timeSeries beside it, "
+                "from C++ (Particles::setField) or through the C API.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("playing", &S::playing, &S::setPlaying)
+                .property("timeScale", &S::timeScale, &S::setTimeScale)
+                    .describe("Field time units per second.")
+                .property("emitRate", &S::emitRate, &S::setEmitRate)
+                    .describe("Particles emitted per field time unit.")
+                .property("lifetimeMin", &S::lifetimeMin, &S::setLifetimeMin)
+                .property("lifetimeMax", &S::lifetimeMax, &S::setLifetimeMax)
+                    .describe("A particle lives between lifetimeMin and this, in field time units.")
+                .property("maxParticles", &S::maxParticles, &S::setMaxParticles)
+                .property("boundary", &S::boundary, &S::setBoundary)
+                    .options({{static_cast<int>(S::Boundary::Respawn), "respawn"}, {static_cast<int>(S::Boundary::Kill), "kill"}})
+                    .describe("What a particle that leaves the box or outlives its span does.")
+                .property("seedMin", &S::seedMin, &S::setSeedMin)
+                    .describe("The seed box's low corner, as fractions (0 to 1) of the field's box.")
+                .property("seedMax", &S::seedMax, &S::setSeedMax)
+                .property("radius", &S::radius, &S::setRadius)
+                    .range(0.0005f, 0.05f, 0.0005f)
+                    .describe("A fraction of the field's longest side.")
+                .property("colorBy", &S::colorBy, &S::setColorBy)
+                    .options({{static_cast<int>(S::ColorBy::Speed), "speed"}, {static_cast<int>(S::ColorBy::Solid), "solid"}})
+                .property("transferFunction", [](const S& s) { return PresetIndex(s.transferFunction()); },
+                    [](S& s, const PresetIndex value) { s.setTransferFunction(static_cast<int>(value)); })
+                    .options(transferOptions())
+                .property("color", &S::color, &S::setColor)
+                .property("autoRange", &S::autoRange, &S::setAutoRange)
+                .property("speedMin", &S::speedMin, &S::setSpeedMin)
+                .property("speedMax", &S::speedMax, &S::setSpeedMax)
+                .property("particleCount", &S::particleCount)
+                .property("emittedCount", &S::emittedCount)
+                .property("time", &S::time)
+                    .describe("Field time advanced since the last reset.");
+        }
+
         void registerHyperStreamlines(PropertyRegistry& registry)
         {
             using S = HyperStreamlines;
@@ -532,7 +609,8 @@ namespace vis
             using S = Slice;
             auto type = registry.registerType<S>("slice",
                 "A slice through a scalar volume: a plane cut to the volume's box and coloured by its value "
-                "through a transfer function, with contour lines of the value when asked for. The volume is "
+                "through a transfer function, with contour lines of the value, and surface LIC streaks of a "
+                "vector field, when asked for. The volume is "
                 "set from C++ (Slice::setVolume) or through the C API. Drawn by the entity's render component; "
                 "a script on its script component.",
                 [](Entity& entity) { return scriptOf<S>(entity); });
@@ -564,6 +642,17 @@ namespace vis
                 .property("contourWidth", &S::contourWidth, &S::setContourWidth)
                     .range(0.0005f, 0.02f, 0.0005f)
                     .describe("The lines' half-width, as a fraction of the box's longest side.")
+                .property("licStrength", &S::licStrength, &S::setLicStrength)
+                    .range(0.0f, 1.0f, 0.01f)
+                    .describe("Surface LIC: streaks along a vector field's direction in the plane over the colours; "
+                              "0 for none. The field is the entity's (a dataSet's vector, a timeSeries' field, "
+                              "or vtv_entity_set_vector_field). Gpu mode only.")
+                .property("licResolution", &S::licResolution, &S::setLicResolution)
+                    .range(32.0f, 2048.0f, 1.0f)
+                    .describe("Pixels along the LIC image's longer side.")
+                .property("licLength", &S::licLength, &S::setLicLength)
+                    .range(1.0f, 200.0f, 1.0f)
+                    .describe("Streak length: pixels followed each way.")
                 .property("opacity", &S::opacity, &S::setOpacity)
                     .range(0.0f, 1.0f, 0.01f)
                 .property("gloss", &S::gloss, &S::setGloss)
@@ -691,6 +780,40 @@ namespace vis
                 .property("frameIndex", &S::frameIndex)
                     .describe("The frame handed out: its place in the series, -1 for none.")
                 .property("frameTime", &S::frameTime);
+        }
+
+        void registerDerivedField(PropertyRegistry& registry)
+        {
+            using S = DerivedField;
+            auto type = registry.registerType<S>("derivedField",
+                "A scalar derived from a vector field: Q criterion, lambda2, or forward or backward FTLE, computed on a worker "
+                "thread when the field or a setting changes and handed to the volumeRender, slice, isosurface and probe on the "
+                "entity. The field comes from a dataSet on the entity (whose scalar this then replaces), from C++ "
+                "(DerivedField::setField) or through the C API (vtv_entity_set_vector_field). Draws nothing; a script on the "
+                "script component.",
+                [](Entity& entity) { return scriptOf<S>(entity); });
+            type.component(addScript<S>, removeScript<S>);
+            type.property("enabled", [](const S& s) { return s.enabled(); }, [](S& s, const bool value) { s.setEnabled(value); })
+                .property("quantity", &S::quantity, &S::setQuantity)
+                    .options({{static_cast<int>(S::Quantity::QCriterion), "q"}, {static_cast<int>(S::Quantity::Lambda2), "lambda2"},
+                        {static_cast<int>(S::Quantity::FtleForward), "ftleForward"},
+                        {static_cast<int>(S::Quantity::FtleBackward), "ftleBackward"}})
+                    .describe("Q > 0 and lambda2 < 0 mark vortex cores; FTLE ridges are repelling (forward) or attracting "
+                              "(backward) Lagrangian coherent structures.")
+                .property("ftleTime", &S::ftleTime, &S::setFtleTime)
+                    .describe("FTLE: how long particles are advected, in the field's time units.")
+                .property("ftleResolution", &S::ftleResolution, &S::setFtleResolution)
+                    .describe("FTLE: samples along each axis; 0 for the field's own (at most 128).")
+                .property("ftleSteps", &S::ftleSteps, &S::setFtleSteps)
+                    .describe("FTLE: RK4 steps per time unit.")
+                .property("autoIsovalue", &S::autoIsovalue, &S::setAutoIsovalue)
+                    .describe("Sets the isosurface on the entity to suggestedIsovalue as each result arrives.")
+                .property("computing", &S::computing)
+                .property("valueMin", &S::valueMin)
+                .property("valueMax", &S::valueMax)
+                .property("suggestedIsovalue", &S::suggestedIsovalue)
+                    .describe("A tenth of the way to the strongest vortex for Q and lambda2, the 95th percentile for FTLE.")
+                .property("computeMs", &S::computeMs);
         }
 
         void registerDataSet(PropertyRegistry& registry)
@@ -1051,6 +1174,15 @@ namespace vis
             }
             if (!registry.type("dataSet")) {
                 registerDataSet(registry);
+            }
+            if (!registry.type("streaklines")) {
+                registerStreaklines(registry);
+            }
+            if (!registry.type("particles")) {
+                registerParticles(registry);
+            }
+            if (!registry.type("derivedField")) {
+                registerDerivedField(registry);
             }
             if (!registry.type("originPlacement")) {
                 registerOriginPlacement(registry);

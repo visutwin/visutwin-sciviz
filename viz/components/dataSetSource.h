@@ -3,7 +3,8 @@
 //
 // A data set component ("dataSet"): holds a DataSet and, at every update, hands the arrays picked
 // by name to the other viz components on its entity: the scalar to isosurface, volumeRender, slice
-// and probe; the vector to streamlines, streamSurface, glyphs and probe; the tensor to
+// and probe (unless a derivedField is there, which takes its place); the vector to streamlines,
+// streamSurface, glyphs, probe, particles, derivedField and slice (for its LIC); the tensor to
 // hyperstreamlines, and to glyphs when no vector is picked; the grid to unstructuredGrid.
 //
 #pragma once

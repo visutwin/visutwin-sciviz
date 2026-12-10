@@ -3,8 +3,8 @@
 //
 // A time series component ("timeSeries"): holds a series of volumes, of vector fields, or both,
 // and at every update hands the frame in force at its time to the other viz components on its
-// entity (isosurface, volumeRender, slice, probe; streamlines, streamSurface, glyphs), and the
-// whole series of fields to pathlines. A series of data sets goes to the entity's dataSet. Following the latest frame, they track a simulation as
+// entity (isosurface, volumeRender, slice, probe; streamlines, streamSurface, glyphs, particles),
+// and the whole series of fields to pathlines and streaklines (with its time, for the latter). A series of data sets goes to the entity's dataSet. Following the latest frame, they track a simulation as
 // it publishes; otherwise the time is set, or played.
 //
 #pragma once

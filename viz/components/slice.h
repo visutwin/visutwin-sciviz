@@ -34,12 +34,14 @@ namespace visutwin::canvas
 {
     class Material;
     class Mesh;
+    class GraphicsDevice;
     class StandardMaterial;
     class Texture;
 }
 
 namespace vis
 {
+    struct VectorField3D;
     struct VolumeTexture3D;
 
     class Slice : public visutwin::canvas::Script, public detail_components::Parkable
@@ -118,6 +120,25 @@ namespace vis
         [[nodiscard]] int contourLineCount() const;
         /// CPU slices built: none in Gpu mode.
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
+        /// Surface LIC: streaks along this field's direction in the plane modulate the colours, so
+        /// the flow shows over the scalar. In the volume's coordinates; null for none. Gpu mode only.
+        void setLicField(std::shared_ptr<const VectorField3D> field) { _licField = std::move(field); }
+        [[nodiscard]] const std::shared_ptr<const VectorField3D>& licField() const { return _licField; }
+        /// 0 shows no streaks, 1 the strongest; drawn only with a LIC field.
+        [[nodiscard]] float licStrength() const { return _licStrength; }
+        void setLicStrength(float value) { if (std::isfinite(value)) _licStrength = std::clamp(value, 0.0f, 1.0f); }
+        /// Pixels along the LIC image's longer side.
+        [[nodiscard]] int licResolution() const { return _licResolution; }
+        void setLicResolution(int value) { _licResolution = std::clamp(value, 32, 2048); }
+        /// Streak length: pixels followed each way.
+        [[nodiscard]] int licLength() const { return _licLength; }
+        void setLicLength(int value) { _licLength = std::clamp(value, 1, 200); }
+        /// LIC images computed so far (each plane, field or setting change makes one).
+        [[nodiscard]] uint64_t licCount() const { return _licCount; }
+        /// The latest LIC image's size; 0 before one.
+        [[nodiscard]] int licWidth() const { return _licWidth; }
+        [[nodiscard]] int licHeight() const { return _licHeight; }
+
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
         /// The material of the instances this component drew.
         [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
@@ -137,6 +158,8 @@ namespace vis
         [[nodiscard]] bool drawGpu();
         void releaseGpu();
         void sampleRange() const;
+        /// Recomputes and uploads the LIC image when its inputs changed; false draws none.
+        [[nodiscard]] bool updateLic(visutwin::canvas::GraphicsDevice* device);
 
         std::shared_ptr<const Volume3D> _volume;
         std::shared_ptr<const Volume3D> _next;
@@ -161,6 +184,23 @@ namespace vis
         int _contours = 0;
         visutwin::canvas::Color _contourColor{0.05f, 0.05f, 0.05f, 1.0f};
         float _contourWidth = 0.002f;
+        std::shared_ptr<const VectorField3D> _licField;
+        float _licStrength = 0.0f;
+        int _licResolution = 512;
+        int _licLength = 20;
+        struct LicKey
+        {
+            const VectorField3D* field = nullptr;
+            uint64_t version = 0;
+            Vec3f position{}, normal{}, boxMin{}, boxMax{};
+            int resolution = 0, length = 0;
+            bool operator==(const LicKey&) const = default;
+        };
+        LicKey _licKey;
+        bool _hasLic = false;
+        uint64_t _licCount = 0;
+        int _licWidth = 0, _licHeight = 0;
+        std::shared_ptr<visutwin::canvas::Texture> _licTexture;
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
 

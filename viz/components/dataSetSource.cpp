@@ -8,7 +8,9 @@
 #include "framework/components/script/scriptComponent.h"
 #include "framework/entity.h"
 
+#include "derivedField.h"
 #include "glyphs.h"
+#include "particles.h"
 #include "hyperstreamlines.h"
 #include "isosurface.h"
 #include "probe.h"
@@ -118,8 +120,10 @@ namespace vis
         const DataSet::Scalar nextScalar = next && scalar ? scalarOf(*next, scalarName, _set->vector(scalarName).get()) : nullptr;
         const DataSet::Vector nextVector = next && vector ? next->vector(vectorName) : nullptr;
         auto* probe = sibling<Probe>(*e);
+        auto* derived = sibling<DerivedField>(*e);
 
-        if (scalar) {
+        // A derivedField hands out its own scalar in the set's place.
+        if (scalar && !derived) {
             _activeScalar = scalarName;
             // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
             if (auto* s = sibling<VolumeRender>(*e)) {
@@ -144,9 +148,13 @@ namespace vis
             auto* lines = sibling<Streamlines>(*e);
             auto* surface = sibling<StreamSurfaceComponent>(*e);
             auto* glyphs = sibling<Glyphs>(*e);
-            const bool probed = probe && !scalar;
-            if (lines || surface || glyphs || probed) {
+            const bool probed = probe && !scalar && !derived;
+            if (derived) derived->setField(vector);   // the set's own frame: derived again only when it changes
+            if (auto* slice = sibling<Slice>(*e)) slice->setLicField(vector);   // likewise, for its LIC
+            auto* particles = sibling<Particles>(*e);
+            if (lines || surface || glyphs || probed || particles) {
                 const DataSet::Vector mixed = mixedOf(vector, nextVector, _mixedVector);
+                if (particles) particles->setField(mixed);
                 if (lines) lines->setField(mixed);
                 if (surface) surface->setField(mixed);
                 if (glyphs) glyphs->setField(mixed);

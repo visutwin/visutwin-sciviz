@@ -12,10 +12,12 @@
 #include "dataSetSource.h"
 #include "glyphs.h"
 #include "isosurface.h"
+#include "particles.h"
 #include "pathlines.h"
 #include "probe.h"
 #include "slice.h"
 #include "streamSurface.h"
+#include "streaklines.h"
 #include "streamlines.h"
 #include "volumeRender.h"
 #include "../temporal/frameBlend.h"
@@ -135,6 +137,12 @@ namespace vis
             if (auto* s = sibling<Probe>(*e)) s->setField(data);
             // Pathlines trace through all of it, and follow it as it grows.
             if (auto* lines = sibling<Pathlines>(*e)) lines->setSeries(_fields);
+            if (auto* lines = sibling<Streaklines>(*e)) {
+                lines->setSeries(_fields);
+                lines->setTime(_time);   // the series' clock, not their own
+            }
+            if (auto* s = sibling<Particles>(*e)) s->setField(data);
+            if (auto* s = sibling<Slice>(*e)) s->setLicField(data);
         }
         if (hasVolumes) {
             const auto pair = between(*_volumes);

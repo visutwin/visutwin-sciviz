@@ -34,11 +34,14 @@
 #include "framework/entityId.h"
 
 #include "viz/components/isosurface.h"
+#include "viz/components/particles.h"
 #include "viz/components/pathlines.h"
+#include "viz/components/streaklines.h"
 #include "viz/components/glyphs.h"
 #include "viz/components/probe.h"
 #include "viz/components/timeSeriesSource.h"
 #include "viz/components/dataSetSource.h"
+#include "viz/components/derivedField.h"
 #include "viz/components/originPlacement.h"
 #include "viz/components/hyperstreamlines.h"
 #include "viz/components/slice.h"
@@ -330,6 +333,13 @@ namespace
     {
         auto* scripts = entity.script();
         return scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
+    }
+
+    // Streaklines are pathlines released over time: the same series, seeds and colours.
+    vis::Pathlines* pathsOf(Entity& entity)
+    {
+        if (auto* paths = viz<vis::Pathlines>(entity)) return paths;
+        return viz<vis::Streaklines>(entity);
     }
 
     // 0 means none.
@@ -756,9 +766,12 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         auto* surface = viz<vis::StreamSurfaceComponent>(*e);
         auto* glyphs = viz<vis::Glyphs>(*e);
         auto* probe = viz<vis::Probe>(*e);
-        if (!lines && !surface && !glyphs && !probe) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface, glyphs or probe" +
-                (viz<vis::Pathlines>(*e) ? " (pathlines take a series: vtv_pathlines_set_fields)" : ""));
+        auto* derived = viz<vis::DerivedField>(*e);
+        auto* particles = viz<vis::Particles>(*e);
+        auto* slice = viz<vis::Slice>(*e);
+        if (!lines && !surface && !glyphs && !probe && !derived && !particles && !slice) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, streamSurface, glyphs, probe, derivedField, particles or slice" +
+                (pathsOf(*e) ? " (pathlines and streaklines take a series: vtv_pathlines_set_fields)" : ""));
         }
         std::shared_ptr<vis::VectorField3D> source;
         if (const vt_status status = fieldOf(*volumes, field, source); status != VT_OK) {
@@ -768,6 +781,56 @@ vt_status vtv_entity_set_vector_field(vt_engine* engine, const vt_entity entity,
         if (surface) surface->setField(source);
         if (glyphs) glyphs->setField(source);
         if (probe) probe->setField(source);
+        if (derived) derived->setField(source);
+        if (particles) particles->setField(source);
+        if (slice) slice->setLicField(source);
+        return VT_OK;
+    });
+}
+
+vt_status vtv_derived_field_compute(vt_engine* engine, const vt_entity entity)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* derived = viz<vis::DerivedField>(*e);
+        if (!derived) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no derivedField");
+        }
+        derived->computeNow();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_derived_field_get_volume(vt_engine* engine, const vt_entity entity, vtv_volume* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* derived = viz<vis::DerivedField>(*e);
+        if (!derived) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no derivedField");
+        }
+        if (!derived->volume()) {
+            return fail(VT_ERROR_NOT_FOUND, "entity " + std::to_string(entity) + "'s derivedField has no result yet");
+        }
+        // A copy: the caller may update it, and the component replaces its own.
+        auto volume = std::make_shared<vis::Volume3D>(*derived->volume());
+        const vtv_volume id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->volumes.emplace(id, std::move(volume));
+        *out = id;
         return VT_OK;
     });
 }
@@ -1125,10 +1188,10 @@ vt_status vtv_pathlines_set_fields(vt_engine* engine, const vt_entity entity, co
         if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
             return status;
         }
-        auto* paths = viz<vis::Pathlines>(*e);
+        auto* paths = pathsOf(*e);
         if (!paths) {
             return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) +
-                " has no pathlines (vt_component_add(engine, entity, \"pathlines\"))");
+                " has no pathlines or streaklines (vt_component_add(engine, entity, \"pathlines\"))");
         }
         if (count > 0 && (!fields || !times)) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "no fields or no times");
@@ -1162,11 +1225,11 @@ vt_status vtv_entity_set_seeds(vt_engine* engine, const vt_entity entity, const 
             return status;
         }
         auto* lines = viz<vis::Streamlines>(*e);
-        auto* paths = viz<vis::Pathlines>(*e);
+        auto* paths = pathsOf(*e);
         auto* surface = viz<vis::StreamSurfaceComponent>(*e);
         if (!lines && !paths && !surface) {
             return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) +
-                " has no streamlines, pathlines or streamSurface");
+                " has no streamlines, pathlines, streaklines or streamSurface");
         }
         if (count > 0 && !seeds) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "no seeds");
@@ -1424,9 +1487,9 @@ vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity,
             return status;
         }
         auto* lines = viz<vis::Streamlines>(*e);
-        auto* paths = viz<vis::Pathlines>(*e);
+        auto* paths = pathsOf(*e);
         if (!lines && !paths) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, pathlines or streaklines");
         }
         std::shared_ptr<vis::Volume3D> source;
         if (volume != 0) {
@@ -2309,9 +2372,9 @@ vt_status vtv_entity_set_selection(vt_engine* engine, const vt_entity entity, co
             return status;
         }
         auto* lines = viz<vis::Streamlines>(*e);
-        auto* paths = viz<vis::Pathlines>(*e);
+        auto* paths = pathsOf(*e);
         if (!lines && !paths) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, pathlines or streaklines");
         }
         std::shared_ptr<vis::Selection> source;
         if (selection != 0) {
@@ -2333,9 +2396,9 @@ vt_status vtv_entity_line_at(vt_engine* engine, const vt_entity entity, const vt
             return status;
         }
         auto* lines = viz<vis::Streamlines>(*e);
-        auto* paths = viz<vis::Pathlines>(*e);
+        auto* paths = pathsOf(*e);
         if (!lines && !paths) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, pathlines or streaklines");
         }
         if (!found || !index) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
@@ -2373,9 +2436,9 @@ vt_status vtv_entity_lines_ending(vt_engine* engine, const vt_entity entity, con
             return status;
         }
         auto* lines = viz<vis::Streamlines>(*e);
-        auto* paths = viz<vis::Pathlines>(*e);
+        auto* paths = pathsOf(*e);
         if (!lines && !paths) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines or pathlines");
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no streamlines, pathlines or streaklines");
         }
         vis::LineEnd end;
         switch (reason) {

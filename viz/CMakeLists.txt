@@ -74,6 +74,7 @@ if(VISUTWIN_VIZ_HAS_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/components/glyphs.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/dataBox.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/dataSetSource.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/components/derivedField.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/originPlacement.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/probe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/slice.cpp
@@ -82,6 +83,8 @@ if(VISUTWIN_VIZ_HAS_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/components/volumeAxes.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/isosurface.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/pathlines.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/components/particles.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/components/streaklines.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/streamlines.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/streamSurface.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/hyperstreamlines.cpp
