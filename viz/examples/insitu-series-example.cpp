@@ -23,6 +23,7 @@
 
 #include "core/log.h"
 #include "exampleApp.h"
+#include "insituBlob.h"
 #include "../components/colorLegend.h"
 #include "../components/dataSetSource.h"
 #include "../components/glyphs.h"
@@ -37,65 +38,7 @@ using namespace visutwin::canvas;
 
 namespace
 {
-    const vis::Domain3D kBox{{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
     constexpr double kTimestep = 0.05;
-
-    vis::Vec3f at(const int i, const int j, const int k, const int n)
-    {
-        return {-1.0f + 2.0f * float(i) / float(n - 1), -1.0f + 2.0f * float(j) / float(n - 1), -1.0f + 2.0f * float(k) / float(n - 1)};
-    }
-
-    /// Where the blob is at `time`: round the y axis, bobbing.
-    vis::Vec3f blobAt(const double time)
-    {
-        const float a = static_cast<float>(0.8 * time);
-        return {0.5f * std::cos(a), 0.3f * std::sin(0.5f * a), 0.5f * std::sin(a)};
-    }
-
-    /// A blob that breathes as it goes round, over a faint one fixed at the centre.
-    std::shared_ptr<vis::Volume3D> density(const double time)
-    {
-        const int n = 48;
-        auto volume = std::make_shared<vis::Volume3D>();
-        volume->domain = kBox;
-        volume->resize({n, n, n});
-        const vis::Vec3f c = blobAt(time);
-        const float sharp = 7.0f + 3.0f * static_cast<float>(std::sin(1.7 * time));
-        for (int k = 0; k < n; ++k) {
-            for (int j = 0; j < n; ++j) {
-                for (int i = 0; i < n; ++i) {
-                    const vis::Vec3f p = at(i, j, k, n);
-                    const float d = (p[0] - c[0]) * (p[0] - c[0]) + (p[1] - c[1]) * (p[1] - c[1]) + (p[2] - c[2]) * (p[2] - c[2]);
-                    volume->at(i, j, k) = std::exp(-sharp * d) + 0.35f * std::exp(-2.0f * (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
-                }
-            }
-        }
-        volume->quantity = "density";
-        volume->touch();
-        return volume;
-    }
-
-    /// Rotation about the y axis, with a draught up through the blob.
-    std::shared_ptr<vis::VectorField3D> velocity(const double time)
-    {
-        const int n = 17;
-        auto field = std::make_shared<vis::VectorField3D>();
-        field->domain = kBox;
-        field->resize({n, n, n});
-        const vis::Vec3f c = blobAt(time);
-        for (int k = 0; k < n; ++k) {
-            for (int j = 0; j < n; ++j) {
-                for (int i = 0; i < n; ++i) {
-                    const vis::Vec3f p = at(i, j, k, n);
-                    const float d = (p[0] - c[0]) * (p[0] - c[0]) + (p[2] - c[2]) * (p[2] - c[2]);
-                    field->at(i, j, k) = {-0.8f * p[2], 1.5f * std::exp(-6.0f * d), 0.8f * p[0]};
-                }
-            }
-        }
-        field->quantity = "speed";
-        field->touch();
-        return field;
-    }
 
     /// A second viz script on an entity that has one.
     template <class S>
@@ -190,8 +133,8 @@ int main(const int argc, char** argv)
     std::thread simulation([&] {
         for (int step = 0; running.load(std::memory_order_acquire); ++step) {
             const double time = step * kTimestep;
-            auto volume = density(time);
-            auto field = velocity(time);
+            auto volume = vis::example::blob::density(time, 0.8 * time);
+            auto field = vis::example::blob::velocity(0.8 * time);
             store->beginTimestep(time, step);
             store->publishVolume("density", std::move(volume));
             store->publishField("velocity", std::move(field));

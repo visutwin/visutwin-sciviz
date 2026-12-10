@@ -176,7 +176,8 @@ for (int step = 0; step < steps; ++step) {
 
 The simulation links `visutwin::viz-insitu` and nothing else. On the other side
 a `TransportReceiver` fills an `InSituDataStore` that the components read as
-they read in-process data (`viz/insitu/transportAdaptor.h`).
+they read in-process data (`viz/insitu/transportAdaptor.h`). Both halves, runnable:
+`visutwin-insitu-simulation` and `visutwin-insitu-viewer` in `viz/examples`.
 
 ### From C, Julia or Python
 
@@ -203,6 +204,7 @@ Built with `VISUTWIN_VIZ_BUILD_EXAMPLES=ON` (the presets turn it on), into
 | `visutwin-tornado` | Velocity-mapped stream tubes through a tornado | procedural |
 | `visutwin-fields` | A slice with a line probe, glyphs and an unstructured grid, one scene each | procedural |
 | `visutwin-insitu-series` | A simulation thread recorded into time series: followed live, stepped and played back | procedural |
+| `visutwin-insitu-viewer` + `visutwin-insitu-simulation` | The same as two processes: an engine-free simulation sends over TCP or shared memory and is steered back over JSON-RPC (pause, speed, frequency, status) | procedural |
 | `visutwin-origin` | Two tiles in a map projection, metres in the millions: placed by their 64-bit origins, axes in the projection's coordinates | procedural |
 | `visutwin-lic` | 3D line integral convolution as the detail of a volume | procedural |
 | `visutwin-hyperstreamlines` | A stress tensor field as hyperstreamlines | procedural |
