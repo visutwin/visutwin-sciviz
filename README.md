@@ -10,7 +10,7 @@
 
 ![Two reconnecting vortex tubes with their cores, FTLE ridges, a stream surface, pathlines, critical points, a contour slice and a line probe](docs/vortex-anatomy.png)
 
-*`visutwin-vortex-anatomy`: Q/$\lambda_2$ vortex cores, dual FTLE ridges, stream ribbon, pathlines, critical points, contour slice and line probe — every layer is a component of one PBR scene.*
+*`visutwin-vortex-anatomy`: Q/λ₂ vortex cores, dual FTLE ridges, stream ribbon, pathlines, critical points, contour slice and line probe — every layer is a component of one PBR scene.*
 
 ---
 
@@ -41,7 +41,7 @@ Four CMake targets, from least dependent to most. Link the one you need; each pu
 |---|---|---|---|
 | `visutwin::viz-insitu` | header-only | C++23 stdlib, POSIX, nlohmann-json | In-situ coupling API: publish volumes, fields, sensors and meshes per timestep; shared-memory and TCP transports; JSON-RPC control channel |
 | `visutwin::viz-core` | static | C++23 stdlib | CPU algorithms and I/O: marching cubes, flying edges, contours, cutting planes, integral lines, FTLE, LIC, hyperstreamlines, mesh/cell filters, rectilinear/curvilinear resampling, VTK legacy/XML and gzip NRRD readers & writers |
-| `visutwin::viz` | static | `visutwin-engine` | Scene components (`VolumeRender`, `Isosurface` and `Slice` with optional surface LIC, `Streamlines`, `Pathlines`, `Streaklines`, `Particles`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Probe`, `DerivedField` for Q/$\lambda_2$/FTLE, `TimeSeriesSource`, `DataSetSource`, `OriginPlacement`, `UnstructuredGrid`, `ColorLegend`, `VolumeAxes`) and GPU bridges |
+| `visutwin::viz` | static | `visutwin-engine` | Scene components (`VolumeRender`, `Isosurface` and `Slice` with optional surface LIC, `Streamlines`, `Pathlines`, `Streaklines`, `Particles`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Probe`, `DerivedField` for Q/λ₂/FTLE, `TimeSeriesSource`, `DataSetSource`, `OriginPlacement`, `UnstructuredGrid`, `ColorLegend`, `VolumeAxes`) and GPU bridges |
 | `visutwin::viz-c` | shared | shared `visutwin-engine` | C API (`<visutwin/viz.h>`, `vtv_*`): the same components and data from C, Julia or Python |
 
 `visutwin::viz-insitu` and `visutwin::viz-core` require no engine and no GPU stack (`-DVISUTWIN_VIZ_ENGINE=OFF`), so a headless simulation on a cluster can link them alone.
@@ -74,7 +74,7 @@ surface->setIsovalue(0.4f);          // re-extracted only when something that sh
 
 The surface is an ordinary lit mesh in the scene: it casts and receives shadows, and the engine's picking, clipping and post-processing apply to it.
 
-Components on the same entity compose automatically. A `DerivedField` given a vector field computes Q, $\lambda_2$ or FTLE on a worker thread and feeds the entity's `VolumeRender`, `Slice`, `Isosurface` and `Probe`. Setting `licStrength > 0` on a `Slice` or `Isosurface` overlays surface LIC streaks from the entity's vector field; `Particles`, `Pathlines` and `Streaklines` follow a sibling `TimeSeriesSource` or `DataSetSource`.
+Components on the same entity compose automatically. A `DerivedField` given a vector field computes Q, λ₂ or FTLE on a worker thread and feeds the entity's `VolumeRender`, `Slice`, `Isosurface` and `Probe`. Setting `licStrength > 0` on a `Slice` or `Isosurface` overlays surface LIC streaks from the entity's vector field; `Particles`, `Pathlines` and `Streaklines` follow a sibling `TimeSeriesSource` or `DataSetSource`.
 
 ### Couple and steer a running simulation
 
@@ -180,7 +180,7 @@ Built into `viz/examples/` of the build tree when `VISUTWIN_VIZ_BUILD_EXAMPLES=O
 ### Flow & vortex analysis
 | Program | What it demonstrates | Data |
 |---|---|---|
-| `visutwin-vortex-anatomy` | 3D vortex reconnection: Q/$\lambda_2$ cores, dual FTLE ridges, stream ribbon, pathlines, critical points, slice and line probe | procedural |
+| `visutwin-vortex-anatomy` | 3D vortex reconnection: Q/λ₂ cores, dual FTLE ridges, stream ribbon, pathlines, critical points, slice and line probe | procedural |
 | `visutwin-lorenz` | Stream tubes with picking/selection, legend and termination reasons | procedural |
 | `visutwin-tornado` | Velocity-mapped stream tubes through a tornado field | procedural |
 | `visutwin-navier-stokes` | Trajectories around the core of a Navier-Stokes blowup candidate | procedural |
