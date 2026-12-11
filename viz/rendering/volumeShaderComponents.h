@@ -303,7 +303,7 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
 
         [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
         {
-            return {{textureName(), VolumeShaderTexture::Kind::Volume}};
+            return {{textureName(), VolumeShaderTexture::Kind::Volume, true}};
         }
 
         [[nodiscard]] std::vector<std::string> uniforms() const override { return {"vizSkip"}; }

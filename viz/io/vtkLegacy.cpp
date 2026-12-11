@@ -193,8 +193,8 @@ namespace vis::io
         std::vector<double> coords[3], points;
         std::vector<CellDescriptor> cells;
         std::vector<uint32_t> connectivity;
-        std::vector<double> scalars, vectors, cellScalars, cellVectors;
-        std::string cellScalarName, cellVectorName;
+        std::vector<double> scalars, vectors, tensors, cellScalars, cellVectors, cellTensors;
+        std::string cellScalarName, cellVectorName, cellTensorName;
         size_t pointCount = 0, cellDataCount = 0;
         bool inCells = false;   // between CELL_DATA and POINT_DATA
 
@@ -281,12 +281,32 @@ namespace vis::io
                     into = values;
                     (inCells ? cellVectorName : out->vectorName) = name;
                 }
+            } else if (key == "TENSORS" || key == "TENSORS6") {
+                // Nine values a point, row by row, or six: XX YY ZZ XY YZ XZ. Kept as the symmetric part.
+                const std::string name = in.token(), type = in.token();
+                const size_t width = key == "TENSORS" ? 9 : 6;
+                const auto values = in.numbers((inCells ? cellDataCount : pointCount) * width, type);
+                auto& into = inCells ? cellTensors : tensors;
+                if (into.empty()) {
+                    into.resize(values.size() / width * 6);
+                    for (size_t i = 0; i < values.size() / width; ++i) {
+                        const double* m = values.data() + i * width;
+                        double* t = into.data() + i * 6;
+                        if (width == 9) {
+                            const double voigt[6] = {m[0], m[4], m[8], 0.5 * (m[1] + m[3]), 0.5 * (m[2] + m[6]), 0.5 * (m[5] + m[7])};
+                            std::copy(voigt, voigt + 6, t);
+                        } else {
+                            const double voigt[6] = {m[0], m[1], m[2], m[3], m[5], m[4]};
+                            std::copy(voigt, voigt + 6, t);
+                        }
+                    }
+                    (inCells ? cellTensorName : out->tensorName) = name;
+                }
             } else if (key == "FIELD" || key == "METADATA") {
                 break;   // field arrays are not read
-            } else if (key == "LOOKUP_TABLE" || key == "NORMALS" || key == "TEXTURE_COORDINATES" || key == "TENSORS" ||
-                       key == "COLOR_SCALARS") {
+            } else if (key == "LOOKUP_TABLE" || key == "NORMALS" || key == "TEXTURE_COORDINATES" || key == "COLOR_SCALARS") {
                 if (inCells) break;   // the rest of the cell data is not needed
-                return fail(key + " arrays are not read; only SCALARS and VECTORS");
+                return fail(key + " arrays are not read; only SCALARS, VECTORS and TENSORS");
             } else {
                 return fail("unexpected keyword " + key);
             }
@@ -299,19 +319,33 @@ namespace vis::io
         if (vectorsFromCells) out->vectorName = cellVectorName;
         out->scalarsFromCells = scalarsFromCells;
         out->vectorsFromCells = vectorsFromCells;
-        if (scalars.empty() && vectors.empty() && !scalarsFromCells && !vectorsFromCells) return fail("no SCALARS or VECTORS");
+        // Tensors are kept on STRUCTURED_POINTS only: the other grids have no tensor type.
+        const bool uniform = out->dataset == "STRUCTURED_POINTS";
+        if (!uniform) {
+            tensors.clear();
+            cellTensors.clear();
+            out->tensorName.clear();
+        }
+        const bool tensorsFromCells = tensors.empty() && !cellTensors.empty();
+        if (tensorsFromCells) out->tensorName = cellTensorName;
+        out->tensorsFromCells = tensorsFromCells;
+        if (scalars.empty() && vectors.empty() && tensors.empty() && !scalarsFromCells && !vectorsFromCells && !tensorsFromCells) {
+            return fail(uniform ? "no SCALARS, VECTORS or TENSORS" : "no SCALARS or VECTORS");
+        }
 
         const auto structuredCount = product(dims[0], dims[1], dims[2], kMaxItems);
         auto expect = [&](const std::vector<double>& v, const size_t width, const size_t n) { return v.empty() || v.size() == n * width; };
         const Vec3i d{int(dims[0]), int(dims[1]), int(dims[2])};
-        if ((scalarsFromCells || vectorsFromCells) && out->dataset != "UNSTRUCTURED_GRID") {
+        if ((scalarsFromCells || vectorsFromCells || tensorsFromCells) && out->dataset != "UNSTRUCTURED_GRID") {
             if (!structuredCount || cellDataCount != structuredCellCount(d)) return fail("the cell data does not match DIMENSIONS");
+            if (tensorsFromCells) tensors = structuredCellsToPoints(cellTensors, d, 6);
             if (scalarsFromCells) scalars = structuredCellsToPoints(cellScalars, d, 1);
             if (vectorsFromCells) vectors = structuredCellsToPoints(cellVectors, d, 3);
         }
 
         if (out->dataset == "STRUCTURED_POINTS") {
-            if (!structuredCount || !expect(scalars, 1, *structuredCount) || !expect(vectors, 3, *structuredCount))
+            if (!structuredCount || !expect(scalars, 1, *structuredCount) || !expect(vectors, 3, *structuredCount) ||
+                !expect(tensors, 6, *structuredCount))
                 return fail("the point data does not match DIMENSIONS");
             // Far from zero, the origin is kept in doubles and the box starts at zero.
             const Domain3D domain = gridDomain(origin, {double(spacing[0]), double(spacing[1]), double(spacing[2])}, d);
@@ -334,6 +368,17 @@ namespace vis::io
                 for (size_t i = 0; i < f->values.size(); ++i) f->values[i] = {float(vectors[3 * i]), float(vectors[3 * i + 1]), float(vectors[3 * i + 2])};
                 f->quantity = quantityOf(out->vectorName);
                 out->vectorField = f;
+            }
+            if (!tensors.empty()) {
+                auto t = std::make_shared<TensorField3D>();
+                t->dims = d;
+                t->domain = domain;
+                t->values.resize(*structuredCount);
+                for (size_t i = 0; i < t->values.size(); ++i) {
+                    for (size_t c = 0; c < 6; ++c) t->values[i][c] = float(tensors[6 * i + c]);
+                }
+                t->version = 1;
+                out->tensorField = t;
             }
         } else if (out->dataset == "RECTILINEAR_GRID") {
             if (!structuredCount || coords[0].size() != size_t(d[0]) || coords[1].size() != size_t(d[1]) || coords[2].size() != size_t(d[2]) ||
@@ -507,6 +552,20 @@ namespace vis::io
         }
     }
 
+    namespace detail_vtk
+    {
+        /// DATASET to SPACING; an origin far from zero is written in full double precision.
+        void structuredPoints(std::ostringstream& h, const Vec3i& dims, const Domain3D& domain)
+        {
+            h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << dims[0] << ' ' << dims[1] << ' ' << dims[2] << "\nORIGIN ";
+            const Vec3d first = domain.globalMin();
+            const auto digits = h.precision(domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
+            h << first[0] << ' ' << first[1] << ' ' << first[2] << "\nSPACING ";
+            h.precision(digits);
+            for (int a = 0; a < 3; ++a) h << (domain.max[a] - domain.min[a]) / float(std::max(dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
+        }
+    }
+
     bool writeVtk(const std::string& path, const Volume3D& v, const bool binary,
         const std::string& name, std::string* error)
     {
@@ -515,14 +574,7 @@ namespace vis::io
         std::vector<uint8_t> body;
         std::ostringstream h;
         h.precision(9);
-        h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << v.dims[0] << ' ' << v.dims[1] << ' ' << v.dims[2] << "\nORIGIN ";
-        {
-            const Vec3d first = v.domain.globalMin();
-            const auto digits = h.precision(v.domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
-            h << first[0] << ' ' << first[1] << ' ' << first[2] << "\nSPACING ";
-            h.precision(digits);
-        }
-        for (int a = 0; a < 3; ++a) h << (v.domain.max[a] - v.domain.min[a]) / float(std::max(v.dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
+        structuredPoints(h, v.dims, v.domain);
         h << "POINT_DATA " << v.data.size() << "\nSCALARS " << arrayName(name, v.quantity, "scalars")
           << " float 1\nLOOKUP_TABLE default\n";
         line(body, h.str());
@@ -539,14 +591,7 @@ namespace vis::io
         std::vector<uint8_t> body;
         std::ostringstream h;
         h.precision(9);
-        h << "DATASET STRUCTURED_POINTS\nDIMENSIONS " << f.dims[0] << ' ' << f.dims[1] << ' ' << f.dims[2] << "\nORIGIN ";
-        {
-            const Vec3d first = f.domain.globalMin();
-            const auto digits = h.precision(f.domain.origin == Vec3d{0.0, 0.0, 0.0} ? 9 : 17);
-            h << first[0] << ' ' << first[1] << ' ' << first[2] << "\nSPACING ";
-            h.precision(digits);
-        }
-        for (int a = 0; a < 3; ++a) h << (f.domain.max[a] - f.domain.min[a]) / float(std::max(f.dims[a] - 1, 1)) << (a < 2 ? ' ' : '\n');
+        structuredPoints(h, f.dims, f.domain);
         h << "POINT_DATA " << f.values.size() << "\nVECTORS " << arrayName(name, f.quantity, "vectors") << " float\n";
         line(body, h.str());
         std::vector<float> flat;
@@ -555,6 +600,28 @@ namespace vis::io
         std::string unused;
         floats(unused, body, binary, flat);
         return writeFile(path, header("visutwin-viz vector field", binary), body, error);
+    }
+
+    bool writeVtk(const std::string& path, const TensorField3D& t, const bool binary,
+        const std::string& name, std::string* error)
+    {
+        using namespace detail_vtk;
+        if (!t.valid()) { if (error) *error = "the tensor field is not valid"; return false; }
+        std::vector<uint8_t> body;
+        std::ostringstream h;
+        h.precision(9);
+        structuredPoints(h, t.dims, t.domain);
+        h << "POINT_DATA " << t.values.size() << "\nTENSORS " << arrayName(name, {}, "tensors") << " float\n";
+        line(body, h.str());
+        std::vector<float> flat;
+        flat.reserve(t.values.size() * 9);
+        for (const auto& v : t.values) {
+            const auto m = tensor::toMatrix(v);
+            flat.insert(flat.end(), m.begin(), m.end());
+        }
+        std::string unused;
+        floats(unused, body, binary, flat);
+        return writeFile(path, header("visutwin-viz tensor field", binary), body, error);
     }
 
     bool writeVtk(const std::string& path, const UnstructuredScalarField3D& g, const bool binary,

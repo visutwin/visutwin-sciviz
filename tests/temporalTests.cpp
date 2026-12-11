@@ -9,8 +9,10 @@
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "support/check.h"
@@ -41,6 +43,40 @@ namespace
         bool ok = true;
         for (int i = 0; i < cache.config().totalTimesteps; ++i) ok = cache.waitForReady(i, 2s) && ok;
         return ok;
+    }
+
+    void testInterpolatorEdges()
+    {
+        std::cout << "\ninterpolation: a time that is no number, and what the data measures\n";
+        TimestepCache<Volume3D> cache(
+            [](const int index) {
+                auto v = uniformVolume({2, 2, 2}, static_cast<float>(index * index));
+                v->quantity = "pressure";
+                v->unit = "Pa";
+                v->axisNames = {"x", "y", "z"};
+                if (index == 3) {
+                    v->missing.assign(v->data.size(), 0);
+                    v->missing[5] = 1;
+                }
+                return v;
+            },
+            {.capacity = 5, .totalTimesteps = 5, .enablePrefetch = false});
+        check(loadAll(cache), "five timesteps");
+        TemporalInterpolator<Volume3D> interp(&cache, 5);
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        for (const auto mode : {TemporalInterpolation::Nearest, TemporalInterpolation::Linear, TemporalInterpolation::CatmullRom}) {
+            interp.setMode(mode);
+            check(interp.interpolate(nan) == cache.getTimestep(0), "NaN is the first timestep");
+        }
+        check(interp.bracketingIndices(nan) == std::pair{0, 1}, "and brackets as time 0");
+        const auto cubic = interp.interpolate(1.5);   // of 0, 1, 2 and 3
+        if (check(cubic && cubic != cache.getTimestep(1), "Catmull-Rom between four timesteps is a new volume")) {
+            check(cubic->quantity == "pressure" && cubic->unit == "Pa" && cubic->axisNames[0] == "x",
+                "with the quantity, unit and axes of the frames");
+            check(near(cubic->data[0], 2.25f, 1.0e-5f), "a parabola is met exactly");
+            check(cubic->hasMissing() && cubic->isMissing(5) && !cubic->isMissing(0),
+                "and a sample missing in any of the four is missing");
+        }
     }
 
     void testCacheFailingLoader()
@@ -209,6 +245,7 @@ int main()
     std::cout << std::unitbuf;
     testCacheFailingLoader();
     testMismatchedGrids();
+    testInterpolatorEdges();
     testStatisticsWindow();
     testTimeline();
     return vis::test::finish("temporal");

@@ -10,6 +10,7 @@
 //
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <future>
 #include <memory>
@@ -119,6 +120,7 @@ namespace vis
         Key _computed{};          // what _result (or the pending one) is of
         bool _hasComputed = false;
         std::future<Result> _pending;
+        std::shared_ptr<std::atomic<bool>> _cancel = std::make_shared<std::atomic<bool>>(false);   // set when we go
         Result _result;
         bool _fresh = false;      // a result not yet handed to the isosurface's isovalue
     };

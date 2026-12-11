@@ -125,12 +125,12 @@ namespace vis
             draw();
             return;
         }
-        if (fieldTime <= 0.0f) {
-            return;   // paused: what is drawn stays
+        if (!(fieldTime > 0.0f) || !std::isfinite(fieldTime)) {
+            return;   // paused, or not a time: what is drawn stays
         }
         configure();
         // Sub-steps keep RK4 stable when a frame (or a hand-made step) is long.
-        const int steps = std::clamp(static_cast<int>(std::ceil(fieldTime / 0.05f)), 1, 20);
+        const int steps = static_cast<int>(std::clamp(std::ceil(fieldTime / 0.05f), 1.0f, 20.0f));   // clamped as a float: the cast is UB out of range
         const float h = fieldTime / static_cast<float>(steps);
         const VectorField3D& field = *_field;
         for (int i = 0; i < steps && h > 0.0f; ++i) {
@@ -186,7 +186,22 @@ namespace vis
             instances.push_back(instance);
         }
         const GlyphTemplate shape = _sphere ? GlyphTemplate{} : sphereGlyphTemplate(1);
-        detail_components::showInstanced(e, shape, _sphere, instances, _material, _ownsRenderComponent, "particles");
+        detail_components::showInstanced(e, shape, _sphere, instances, _material, _ownsRenderComponent, "particles", &_instanceBuffers);
+    }
+
+    ColorScale Particles::colorScale() const
+    {
+        ColorScale scale;
+        if (!_field || !_field->valid() || _colorBy == ColorBy::Solid) {
+            return scale;
+        }
+        scale.colors = presets::byName(presets::names()[static_cast<size_t>(_transferFunction)]);
+        scale.min = _speedMin;
+        scale.max = _speedMax;
+        scale.quantity = "speed";
+        scale.unit = _field->unit;
+        scale.valid = true;
+        return scale;
     }
 
     const Material* Particles::drawnMaterial() const { return _material.get(); }

@@ -339,5 +339,42 @@ int main()
             "a chunk shortened in the directory does not read on into the next one");
     }
 
+    std::cout << "\nchunks that lie about their contents\n";
+    {
+        const auto msg = validMessage();
+        const auto desc = firstChunk(msg);
+        check(desc.reserved[0] == 0 && desc.reserved[1] == 0 && desc.reserved[2] == 0,
+            "a descriptor's reserved bytes are sent as zero");
+        // The dims follow the chunk's name: 2 x 3 x 4 said to be 2 x 3 x 5 over the same 24 samples.
+        auto forged = msg;
+        const int32_t five = 5;
+        std::memcpy(forged.data.data() + desc.dataOffset + 4 + desc.nameLength + 2 * sizeof(int32_t), &five, sizeof five);
+        check(!deserializeSnapshot(forged).has_value(), "dims that do not multiply to the sample count are refused");
+        const int32_t minus = -4;
+        std::memcpy(forged.data.data() + desc.dataOffset + 4 + desc.nameLength + 2 * sizeof(int32_t), &minus, sizeof minus);
+        check(!deserializeSnapshot(forged).has_value(), "and so is a negative one");
+    }
+    {
+        InSituDataStore::Snapshot snap;
+        auto mesh = std::make_shared<SimMesh>();
+        mesh->positions = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+        mesh->indices = {0, 1, 2};
+        snap.meshes["m"] = mesh;
+        check(deserializeSnapshot(serializeSnapshot(snap)).has_value(), "a triangle decodes");
+        mesh->indices = {0, 1, 3};
+        check(!deserializeSnapshot(serializeSnapshot(snap)).has_value(), "an index past the last vertex is refused");
+    }
+    {
+        InSituDataStore::Snapshot snap;
+        auto sensors = std::make_shared<SensorDataSet>();
+        sensors->sensors.emplace_back();
+        sensors->sensors.back().id = "T-01";
+        sensors->sensors.back().type = static_cast<SensorType>(7);
+        snap.sensors["s"] = sensors;
+        check(!deserializeSnapshot(serializeSnapshot(snap)).has_value(), "a sensor of no known type is refused");
+        sensors->sensors.back().type = SensorType::Vector;
+        check(deserializeSnapshot(serializeSnapshot(snap)).has_value(), "and one of a known type decodes");
+    }
+
     return finish("snapshot-serialization");
 }

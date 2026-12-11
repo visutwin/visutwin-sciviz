@@ -382,6 +382,32 @@ int main(void)
         }
         check(vtv_volume_load(engine, "viz-capi-test.xyz", &missing) == VT_ERROR_INVALID_ARGUMENT,
             "an unknown extension is VT_ERROR_INVALID_ARGUMENT");
+        {
+            /* 2 x 2 x 2 vectors on a structured grid; the .xyz above has an extension no reader takes. */
+            vtv_vector_field wind = 0;
+            vtv_volume speed = 0;
+            vtv_volume_info winfo;
+            memset(&winfo, 0, sizeof(winfo));
+            winfo.size = sizeof(winfo);
+            f = fopen("viz-capi-wind.vtk", "wb");
+            if (f) {
+                fputs("# vtk DataFile Version 3.0\nwind\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 2 2 2\n"
+                      "ORIGIN 0 0 0\nSPACING 1 1 1\nPOINT_DATA 8\nVECTORS wind float\n"
+                      "3 4 0 3 4 0 3 4 0 3 4 0 3 4 0 3 4 0 3 4 0 3 4 0\n", f);
+                fclose(f);
+            }
+            check(vtv_vector_field_load(engine, "viz-capi-wind.vtk", &wind) == VT_OK && wind != 0 &&
+                vtv_vector_field_speed(engine, wind, &speed) == VT_OK && vtv_volume_get_info(engine, speed, &winfo) == VT_OK &&
+                winfo.dims[0] == 2 && winfo.dims[2] == 2 && winfo.value_min == 5.0f && winfo.value_max == 5.0f,
+                "vtv_vector_field_load reads a file's vectors");
+            check(vtv_vector_field_load(engine, "no-such-field.vtk", &wind) == VT_ERROR_NOT_FOUND &&
+                vtv_vector_field_load(engine, "viz-capi-test.xyz", &wind) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_vector_field_load(engine, "viz-capi-wind.vtk", NULL) == VT_ERROR_INVALID_ARGUMENT,
+                "no file, an unknown extension and no output are refused");
+            vtv_volume_release(engine, speed);
+            vtv_vector_field_release(engine, wind);
+            remove("viz-capi-wind.vtk");
+        }
         f = fopen("viz-capi-bad.nrrd", "wb");
         if (f) {
             fputs("NRRD0004\ntype: float\ndimension: 3\nsizes: 100 100 100\nencoding: raw\nendian: little\n\n", f);
@@ -605,6 +631,9 @@ int main(void)
                 vtv_data_set_origin(engine, 987654321u, place) == VT_ERROR_NOT_FOUND &&
                 vtv_data_get_origin(engine, density, got) == VT_OK && got[1] == place[1],
                 "an origin that is not a number, or no such data, is refused and nothing changes");
+            check(vtv_volume_update(engine, density, &ddesc) == VT_OK && vtv_data_get_origin(engine, density, got) == VT_OK &&
+                got[0] == place[0] && got[1] == place[1] && got[2] == place[2],
+                "new samples leave the origin where it was set");
             got[0] = got[1] = got[2] = 0.0;
             vtv_data_set_origin(engine, density, got);
         }
@@ -1011,6 +1040,21 @@ int main(void)
         for (i = 0; i < 30; ++i) vt_update(engine, dt);
         check(intProperty(engine, cloud, "particles.particleCount") > 0 && floatProperty(engine, cloud, "particles.time") > 0.0f,
             "and move through it as frames go by");
+        {
+            const float before = floatProperty(engine, cloud, "particles.time");
+            check(vtv_particles_step(engine, cloud, 0.25f) == VT_OK &&
+                fabsf(floatProperty(engine, cloud, "particles.time") - before - 0.25f) < 1.0e-4f,
+                "vtv_particles_step moves them by a time of the caller's");
+            check(vtv_particles_step(engine, cloud, NAN) == VT_ERROR_INVALID_ARGUMENT &&
+                vtv_particles_step(engine, cloud, -1.0f) == VT_ERROR_INVALID_ARGUMENT &&
+                fabsf(floatProperty(engine, cloud, "particles.time") - before - 0.25f) < 1.0e-4f,
+                "a step that is no time, or goes back, is refused");
+            check(vtv_entity_set_seeds(engine, cloud, &seed, 1, VTV_SEEDS_FIELD) == VT_OK, "particles take seeds");
+            check(vtv_particles_reset(engine, cloud) == VT_OK && intProperty(engine, cloud, "particles.particleCount") == 0,
+                "vtv_particles_reset removes them all");
+            check(vtv_particles_reset(engine, 987654321u) != VT_OK && vtv_isosurface_compute_lic(engine, cloud) == VT_ERROR_NO_TARGET,
+                "no such entity, or one without the component, is refused");
+        }
         series[0] = series[1] = spin;
         check(vt_entity_create(engine, 0, "Streak", &streak) == VT_OK && vt_component_add(engine, streak, "streaklines") == VT_OK &&
             vtv_pathlines_set_fields(engine, streak, series, times, 2) == VT_OK &&

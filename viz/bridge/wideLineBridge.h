@@ -261,7 +261,8 @@ namespace vis
             return true;
         }
 
-        std::unique_ptr<visutwin::canvas::WideLineRenderer> _renderer;
+        // Lines first: the renderer holds raw pointers to them, so it is destroyed before they are.
         std::vector<std::unique_ptr<visutwin::canvas::WideLine>> _lines;
+        std::unique_ptr<visutwin::canvas::WideLineRenderer> _renderer;
     };
 }

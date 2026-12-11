@@ -15,13 +15,16 @@
 #pragma once
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <string>
 #include <utility>
 
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -55,6 +58,8 @@ namespace vis
         uint8_t pad_[256 - 136];
     };
     static_assert(sizeof(ShmControlBlock) == 256);
+    // Shared between processes: a lock inside an atomic would be one process's own.
+    static_assert(std::atomic<uint32_t>::is_always_lock_free && std::atomic<uint64_t>::is_always_lock_free);
 
     struct SharedMemoryConfig
     {
@@ -117,7 +122,7 @@ namespace vis
             const uint64_t s = seq.load(std::memory_order_relaxed);
             seq.store(s + 1, std::memory_order_relaxed);             // odd: being written
             std::atomic_thread_fence(std::memory_order_release);
-            std::memcpy(buffer(target), message.data.data(), message.size());
+            if (message.size() > 0) std::memcpy(buffer(target), message.data.data(), message.size());
             control_->bufferSize[target].store(message.size(), std::memory_order_relaxed);
             seq.store(s + 2, std::memory_order_release);             // even again: complete
             control_->activeBuffer.store(target, std::memory_order_release);
@@ -199,7 +204,7 @@ namespace vis
             if (control_->mailTaken[box].load(std::memory_order_acquire) != posted) {
                 return TransportStatus::WouldBlock;   // the last one has not been taken yet
             }
-            std::memcpy(mailbox(box), m.data.data(), m.size());
+            if (m.size() > 0) std::memcpy(mailbox(box), m.data.data(), m.size());
             control_->mailSize[box].store(m.size(), std::memory_order_relaxed);
             control_->mailPosted[box].store(posted + 1, std::memory_order_release);
             return TransportStatus::Ok;
@@ -225,7 +230,14 @@ namespace vis
         bool create()
         {
             regionSize_ = sizeof(ShmControlBlock) + 2 * config_.mailboxSize + 2 * config_.bufferSize;
-            fd_ = ::shm_open(config_.name.c_str(), O_CREAT | O_RDWR, 0600);
+            // Exclusive: a second writer would clobber a live one's region. One left by a writer
+            // that is gone is taken over.
+            fd_ = ::shm_open(config_.name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+            if (fd_ < 0 && errno == EEXIST) {
+                if (writerAlive()) return failOpen(config_.name + " belongs to a running writer");
+                ::shm_unlink(config_.name.c_str());
+                fd_ = ::shm_open(config_.name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+            }
             if (fd_ < 0) return failOpen("cannot create " + config_.name + ": " + std::strerror(errno));
             created_ = true;
             if (::ftruncate(fd_, static_cast<off_t>(regionSize_)) != 0) {
@@ -234,7 +246,7 @@ namespace vis
             if (!map()) return false;
             bufferCapacity_ = config_.bufferSize;
             mailboxCapacity_ = config_.mailboxSize;
-            std::memset(region_, 0, sizeof(ShmControlBlock));
+            control_ = new (region_) ShmControlBlock{};   // atomics are begun, not memset
             control_->bufferCapacity.store(config_.bufferSize, std::memory_order_relaxed);
             control_->mailboxCapacity.store(config_.mailboxSize, std::memory_order_relaxed);
             control_->writerPid.store(static_cast<uint32_t>(::getpid()), std::memory_order_relaxed);
@@ -242,6 +254,26 @@ namespace vis
             control_->magic.store(kVtsmMagic, std::memory_order_release);   // last: the region is ready
             isOpen_.store(true);
             return true;
+        }
+
+        /// Whether the region of this name was made by a process that still runs.
+        [[nodiscard]] bool writerAlive() const
+        {
+            const int fd = ::shm_open(config_.name.c_str(), O_RDONLY, 0);
+            if (fd < 0) return false;
+            bool alive = false;
+            struct stat st{};
+            if (::fstat(fd, &st) == 0 && static_cast<size_t>(st.st_size) >= sizeof(ShmControlBlock)) {
+                if (void* p = ::mmap(nullptr, sizeof(ShmControlBlock), PROT_READ, MAP_SHARED, fd, 0); p != MAP_FAILED) {
+                    const auto* block = static_cast<const ShmControlBlock*>(p);
+                    const uint32_t pid = block->writerPid.load(std::memory_order_relaxed);
+                    alive = block->magic.load(std::memory_order_acquire) == kVtsmMagic && pid != 0 &&
+                            (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM);
+                    ::munmap(p, sizeof(ShmControlBlock));
+                }
+            }
+            ::close(fd);
+            return alive;
         }
 
         bool attach()

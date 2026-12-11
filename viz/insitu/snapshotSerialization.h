@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -120,6 +121,19 @@ namespace vis
         inline bool hasElements(const size_t dataLen, const size_t offset, const uint64_t count, const size_t elemBytes)
         {
             return offset <= dataLen && count <= (dataLen - offset) / elemBytes;
+        }
+
+        /// Whether three dims off the wire are non-negative and multiply to `count`.
+        template <class Dims>
+        inline bool dimsHold(const Dims& dims, const uint64_t count)
+        {
+            uint64_t product = 1;
+            for (int a = 0; a < 3; ++a) {
+                if (dims[a] < 0) return false;
+                product *= static_cast<uint64_t>(dims[a]);   // each below 2^31, count below 2^32: checked before it can wrap
+                if (product > count) return false;
+            }
+            return product == count;
         }
 
         /// Advances offset.
@@ -268,6 +282,7 @@ namespace vis
             if (!readRaw(data, len, offset, vol->domain.origin[2])) return nullptr;
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
+            if (!dimsHold(vol->dims, count)) return nullptr;
             if (!hasElements(len, offset, count, sizeof(float))) return nullptr;
             vol->data.resize(count);
             if (!readSpan(data, len, offset, vol->data.data(), count)) return nullptr;
@@ -311,6 +326,7 @@ namespace vis
             if (!readRaw(data, len, offset, field->domain.origin[2])) return nullptr;
             uint32_t count = 0;
             if (!readRaw(data, len, offset, count)) return nullptr;
+            if (!dimsHold(field->dims, count)) return nullptr;
             if (!hasElements(len, offset, count, sizeof(Vec3f))) return nullptr;
             field->values.resize(count);
             if (!readSpan(data, len, offset, field->values.data(), count)) return nullptr;
@@ -365,6 +381,7 @@ namespace vis
                 if (!readString(data, len, offset, sd.unit)) return nullptr;
                 uint8_t typeVal = 0;
                 if (!readRaw(data, len, offset, typeVal)) return nullptr;
+                if (typeVal > static_cast<uint8_t>(SensorType::Vector)) return nullptr;
                 sd.type = static_cast<SensorType>(typeVal);
                 uint8_t spad[3];
                 if (!readSpan(data, len, offset, spad, 3)) return nullptr;
@@ -439,6 +456,9 @@ namespace vis
             if (hasNormals && !readArray(mesh->normals, vertexCount)) return nullptr;
             if (!readArray(mesh->indices, indexCount)) return nullptr;
             if (hasColors && !readArray(mesh->colors, vertexCount)) return nullptr;
+            for (const uint32_t index : mesh->indices) {
+                if (index >= vertexCount) return nullptr;
+            }
             return mesh;
         }
 
@@ -481,11 +501,12 @@ namespace vis
 
     }  // namespace detail
 
+    /// No bytes when the snapshot is over the format's 4 GiB.
     [[nodiscard]] inline TransportMessage serializeSnapshot(
         const InSituDataStore::Snapshot& snapshot)
     {
         struct ChunkEntry {
-            ChunkDescriptor desc;
+            ChunkDescriptor desc{};   // zeroed: its reserved bytes go on the wire
             std::vector<uint8_t> data;
         };
         std::vector<ChunkEntry> chunks;
@@ -554,9 +575,11 @@ namespace vis
             dataOffset += chunk.desc.dataLength;
         }
 
+        TransportMessage msg;
+        // The header's length and the arrays' counts are 32-bit.
+        if (dataOffset > std::numeric_limits<uint32_t>::max()) return msg;
         const auto totalSize = static_cast<uint32_t>(dataOffset);
 
-        TransportMessage msg;
         msg.data.reserve(totalSize);
 
         SnapshotHeader header{};

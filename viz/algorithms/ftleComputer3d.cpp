@@ -46,6 +46,7 @@ namespace vis
 
         // Each z-slice on its own thread; every voxel writes only its own entry.
         parallelFor(static_cast<size_t>(nz), [&](const size_t slice) {
+            if (params.cancel && params.cancel->load(std::memory_order_relaxed)) return;
             const int iz = static_cast<int>(slice);
             const float wz = domain.min[2] + static_cast<float>(iz) * dz;
 

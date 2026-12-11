@@ -10,6 +10,7 @@
 //
 #pragma once
 
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -179,6 +180,7 @@ namespace vis
         LicKey _licKey;             // of the volume made, or being made
         bool _hasLicKey = false;
         std::future<std::shared_ptr<Volume3D>> _licPending;
+        std::shared_ptr<std::atomic<bool>> _licCancel = std::make_shared<std::atomic<bool>>(false);   // set when we go
         std::shared_ptr<Volume3D> _licVolume;
         std::shared_ptr<visutwin::canvas::Texture> _licTexture;
         const Volume3D* _uploadedLic = nullptr;

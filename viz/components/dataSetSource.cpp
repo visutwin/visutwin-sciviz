@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 #include "dataSetSource.h"
+#include "scriptLookup.h"
 
 #include <algorithm>
 #include <cmath>
@@ -25,18 +26,7 @@
 namespace vis
 {
     using namespace visutwin::canvas;
-
-    namespace
-    {
-        /// The entity's script S, unless removed beside its siblings.
-        template <class S>
-        S* sibling(Entity& entity)
-        {
-            auto* scripts = entity.script();
-            S* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
-            return script && !script->parked() ? script : nullptr;
-        }
-    }
+    using detail_components::scriptOf;
 
     std::string DataSetSource::names(const DataSet::Kind kind) const
     {
@@ -119,22 +109,22 @@ namespace vis
         const DataSet::Scalar scalar = scalarOf(*_set, scalarName, nextMagnitudeOf.get());
         const DataSet::Scalar nextScalar = next && scalar ? scalarOf(*next, scalarName, _set->vector(scalarName).get()) : nullptr;
         const DataSet::Vector nextVector = next && vector ? next->vector(vectorName) : nullptr;
-        auto* probe = sibling<Probe>(*e);
-        auto* derived = sibling<DerivedField>(*e);
+        auto* probe = scriptOf<Probe>(*e);
+        auto* derived = scriptOf<DerivedField>(*e);
 
         // A derivedField hands out its own scalar in the set's place.
         if (scalar && !derived) {
             _activeScalar = scalarName;
             // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
-            if (auto* s = sibling<VolumeRender>(*e)) {
+            if (auto* s = scriptOf<VolumeRender>(*e)) {
                 s->setVolume(scalar);
                 s->setBlend(nextScalar, _alpha);
             }
-            if (auto* s = sibling<Slice>(*e)) {
+            if (auto* s = scriptOf<Slice>(*e)) {
                 s->setVolume(scalar);
                 s->setBlend(nextScalar, _alpha);
             }
-            auto* surface = sibling<Isosurface>(*e);
+            auto* surface = scriptOf<Isosurface>(*e);
             if (surface || probe) {
                 const DataSet::Scalar mixed = mixedOf(scalar, nextScalar, _mixedScalar);
                 if (surface) surface->setVolume(mixed);
@@ -145,14 +135,14 @@ namespace vis
         }
         if (vector) {
             _activeVector = vectorName;
-            auto* lines = sibling<Streamlines>(*e);
-            auto* surface = sibling<StreamSurfaceComponent>(*e);
-            auto* glyphs = sibling<Glyphs>(*e);
+            auto* lines = scriptOf<Streamlines>(*e);
+            auto* surface = scriptOf<StreamSurfaceComponent>(*e);
+            auto* glyphs = scriptOf<Glyphs>(*e);
             const bool probed = probe && !scalar && !derived;
             if (derived) derived->setField(vector);   // the set's own frame: derived again only when it changes
-            if (auto* slice = sibling<Slice>(*e)) slice->setLicField(vector);   // likewise, for its LIC
-            if (auto* iso = sibling<Isosurface>(*e)) iso->setLicField(vector);
-            auto* particles = sibling<Particles>(*e);
+            if (auto* slice = scriptOf<Slice>(*e)) slice->setLicField(vector);   // likewise, for its LIC
+            if (auto* iso = scriptOf<Isosurface>(*e)) iso->setLicField(vector);
+            auto* particles = scriptOf<Particles>(*e);
             if (lines || surface || glyphs || probed || particles) {
                 const DataSet::Vector mixed = mixedOf(vector, nextVector, _mixedVector);
                 if (particles) particles->setField(mixed);
@@ -166,16 +156,16 @@ namespace vis
         }
         if (tensor) {
             _activeTensor = tensorName;
-            if (auto* s = sibling<HyperStreamlines>(*e)) s->setField(tensor);
+            if (auto* s = scriptOf<HyperStreamlines>(*e)) s->setField(tensor);
             if (!vector) {
-                if (auto* s = sibling<Glyphs>(*e)) s->setTensorField(tensor);
+                if (auto* s = scriptOf<Glyphs>(*e)) s->setTensorField(tensor);
             }
         }
         const std::string gridName = _grid.empty() ? _set->first(DataSet::Kind::Grid) : _grid;
         if (const DataSet::Grid grid = _set->grid(gridName)) {
             _activeGrid = gridName;
             // A grid says nothing of its scalars: the array's name stands for the quantity.
-            if (auto* s = sibling<UnstructuredGrid>(*e)) {
+            if (auto* s = scriptOf<UnstructuredGrid>(*e)) {
                 if (s->field() != grid) s->setField(grid, gridName);
             }
         }

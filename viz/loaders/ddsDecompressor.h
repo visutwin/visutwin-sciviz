@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include <spdlog/spdlog.h>
+#include "../report.h"
 
 namespace vis
 {
@@ -177,7 +177,7 @@ namespace vis
             // Bounded so the padding below and interleave()'s 32-bit sizes cannot wrap.
             maxOutput = std::min(maxOutput, MAX_BYTES);
             if (chunkSize > MAX_BYTES) {
-                spdlog::error("[DDS] A {}-byte chunk is over the {}-byte limit", chunkSize, MAX_BYTES);
+                report::error("[DDS] A {}-byte chunk is over the {}-byte limit", chunkSize, MAX_BYTES);
                 return {};
             }
 
@@ -206,7 +206,7 @@ namespace vis
                 const uint32_t bits = (rawBits >= 1) ? rawBits + 1 : rawBits;
 
                 if (runLen > maxOutput - output.size()) {
-                    spdlog::error("[DDS] The stream decodes to more than {} bytes", maxOutput);
+                    report::error("[DDS] The stream decodes to more than {} bytes", maxOutput);
                     return {};
                 }
 
@@ -256,7 +256,7 @@ namespace vis
         {
             const int version = identifyVersion(fileData, fileSize);
             if (version == 0) {
-                spdlog::warn("[DDS] Not a DDS-compressed file");
+                report::warn("[DDS] Not a DDS-compressed file");
                 return {};
             }
 
@@ -265,15 +265,15 @@ namespace vis
 
             const uint32_t block = (version == 1) ? 0u : INTERLEAVE;
 
-            spdlog::info("[DDS] Decompressing {} format ({} bytes compressed)",
+            report::info("[DDS] Decompressing {} format ({} bytes compressed)",
                 version == 1 ? "v3d" : "v3e", payloadSize);
 
             auto result = decode(payload, payloadSize, block);
 
             if (result.empty()) {
-                spdlog::error("[DDS] Decompression failed — produced no output");
+                report::error("[DDS] Decompression failed — produced no output");
             } else {
-                spdlog::info("[DDS] Decompressed to {} bytes", result.size());
+                report::info("[DDS] Decompressed to {} bytes", result.size());
             }
 
             return result;

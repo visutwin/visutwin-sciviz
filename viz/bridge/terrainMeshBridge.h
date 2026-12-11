@@ -171,6 +171,8 @@ namespace vis
         result.material->setUseMetalness(true);
         result.material->setGloss(matParams.gloss);
         result.material->setTwoSidedLighting(matParams.twoSidedLighting);
+        // Lit on both sides only if both are drawn.
+        result.material->setCullMode(matParams.twoSidedLighting ? visutwin::canvas::CullMode::CULLFACE_NONE : visutwin::canvas::CullMode::CULLFACE_BACK);
 
         result.material->setShaderVariantKey(
             result.material->shaderVariantKey() | kShaderVariantVertexColors);
@@ -187,10 +189,7 @@ namespace vis
     {
         if (!bridgeResult.mesh || !bridgeResult.material) return nullptr;
 
-        auto* mi = new visutwin::canvas::MeshInstance(
-            bridgeResult.mesh.get(),
-            bridgeResult.material.get(),
-            node);
+        auto* mi = new visutwin::canvas::MeshInstance(bridgeResult.mesh, bridgeResult.material, node);
         mi->setCastShadows(true);
         return mi;
     }

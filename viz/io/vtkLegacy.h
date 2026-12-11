@@ -6,7 +6,8 @@
 // Legacy VTK files (ASCII or big-endian BINARY) to and from viz's grid types: STRUCTURED_POINTS,
 // RECTILINEAR_GRID, STRUCTURED_GRID and UNSTRUCTURED_GRID (tet/hex/wedge/pyramid, voxels as hex).
 // Reads the first one-component SCALARS and first VECTORS of POINT_DATA; missing samples are NaN.
-// Without point ones, those of CELL_DATA are read and averaged to the points.
+// Without point ones, those of CELL_DATA are read and averaged to the points. On STRUCTURED_POINTS
+// the first TENSORS (or TENSORS6) is read too, as its symmetric part.
 //
 #pragma once
 
@@ -20,6 +21,7 @@
 #include "ioCommon.h"
 #include "../types/curvilinearGrid3d.h"
 #include "../types/rectilinearGrid3d.h"
+#include "../types/tensorField3d.h"
 #include "../types/unstructuredGrid3d.h"
 #include "../types/vectorField3d.h"
 #include "../volume.h"
@@ -124,11 +126,12 @@ namespace vis::io
     {
         std::string title;
         std::string dataset;          ///< "STRUCTURED_POINTS", ...
-        std::string scalarName, vectorName;
-        bool scalarsFromCells = false, vectorsFromCells = false;   ///< cell arrays averaged to the points
+        std::string scalarName, vectorName, tensorName;
+        bool scalarsFromCells = false, vectorsFromCells = false, tensorsFromCells = false;   ///< cell arrays averaged to the points
 
         std::shared_ptr<Volume3D> volume;
         std::shared_ptr<VectorField3D> vectorField;
+        std::shared_ptr<TensorField3D> tensorField;   ///< STRUCTURED_POINTS only
         std::shared_ptr<RectilinearScalarField3D> rectilinearScalars;
         std::shared_ptr<RectilinearVectorField3D> rectilinearVectors;
         std::shared_ptr<CurvilinearScalarField3D> curvilinearScalars;
@@ -147,6 +150,10 @@ namespace vis::io
     /// STRUCTURED_POINTS with point VECTORS `name`; left empty, the field's quantity (spaces as
     /// '_'), or "vectors" when it has none.
     bool writeVtk(const std::string& path, const VectorField3D& f, const bool binary = true,
+        const std::string& name = {}, std::string* error = nullptr);
+
+    /// STRUCTURED_POINTS with point TENSORS `name` ("tensors" when empty), nine values a point.
+    bool writeVtk(const std::string& path, const TensorField3D& t, const bool binary = true,
         const std::string& name = {}, std::string* error = nullptr);
 
     /// UNSTRUCTURED_GRID (classic CELLS list) with point SCALARS `name`.

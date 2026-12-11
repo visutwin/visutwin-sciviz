@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cmath>
+#include <exception>
 #include <format>
 #include <limits>
 #include <tuple>
@@ -117,6 +118,8 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
 
     Isosurface::~Isosurface()
     {
+        // A worker still running is told to give up, then waited for: the future would wait anyway.
+        _licCancel->store(true);
         if (_licPending.valid()) {
             _licPending.wait();
         }
@@ -250,9 +253,17 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
 
     void Isosurface::updateLic(const bool wait)
     {
+        // A throw in the worker comes out of get(): the last LIC stays, and the key is not tried again.
+        const auto collect = [this] {
+            try {
+                _licVolume = _licPending.get();
+                ++_licCount;
+            } catch (const std::exception& e) {
+                spdlog::warn("[isosurface] the surface LIC failed: {}", e.what());
+            }
+        };
         if (_licPending.valid() && (wait || _licPending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
-            _licVolume = _licPending.get();
-            ++_licCount;
+            collect();
         }
         const bool wanted = _licStrength > 0.0f && _licField && _licField->valid() && _volume && _volume->valid();
         if (wanted) {
@@ -263,12 +274,12 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
                 Lic3DOptions options;
                 options.steps = _licLength;
                 _licPending = std::async(std::launch::async,
-                    [volume = _volume, field = _licField, resolution = _licResolution, options] {
+                    [volume = _volume, field = _licField, resolution = _licResolution, options, cancel = _licCancel]() mutable {
+                        options.cancel = cancel.get();
                         return lic3d::alongLevelSets(*volume, *field, resolution, options);
                     });
                 if (wait) {
-                    _licVolume = _licPending.get();
-                    ++_licCount;
+                    collect();
                 }
             }
         }

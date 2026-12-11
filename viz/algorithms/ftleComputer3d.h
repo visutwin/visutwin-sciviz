@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -48,6 +49,9 @@ namespace vis
 
         /// 0 = no clamp; avoids outliers at domain boundaries.
         float maxFTLE = 0.0f;
+
+        /// Set from another thread to give up early: what comes back then is not an FTLE.
+        const std::atomic<bool>* cancel = nullptr;
     };
 
     struct FTLEResult

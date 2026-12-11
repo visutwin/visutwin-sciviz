@@ -4,6 +4,7 @@
 // Created by Arnis Lektauers on 10.11.2026
 //
 #include "volumeFiles.h"
+#include "inflate.h"
 
 #include <algorithm>
 #include <array>
@@ -418,10 +419,11 @@ namespace vis::io
         std::string enc = encoding;
         for (auto& c : enc) c = char(std::tolower(static_cast<unsigned char>(c)));
         const bool text = enc == "txt" || enc == "text" || enc == "ascii";
-        if (enc == "gzip" || enc == "gz" || enc == "bzip2" || enc == "bz2") {
-            return R::fail("NRRD " + encoding + " encoding is not supported (needs zlib); save it raw");
+        const bool gzip = enc == "gzip" || enc == "gz";
+        if (enc == "bzip2" || enc == "bz2") {
+            return R::fail("NRRD " + encoding + " encoding is not supported; save it raw or gzip");
         }
-        if (!text && enc != "raw") return R::fail("unsupported NRRD encoding: " + encoding);
+        if (!text && !gzip && enc != "raw") return R::fail("unsupported NRRD encoding: " + encoding);
         if (!text && sampleSize(*type) > 1 && !haveEndian) return R::fail("the NRRD header has no endian for multi-byte samples");
 
         std::vector<uint8_t> detached;
@@ -435,6 +437,21 @@ namespace vis::io
             if (!d) return R::fail("cannot read the NRRD data file " + dataPath);
             detached = std::move(*d);
             data = &detached;
+            offset = 0;
+        }
+        std::vector<uint8_t> inflated;
+        if (gzip) {
+            // The header's sizes say how much it holds: allocated only for a stream that could, at
+            // deflate's best of about 1032 to 1.
+            if (byteSkip != 0) return R::fail("an NRRD byte skip in gzip data is not supported");
+            const size_t packed = data->size() - std::min(offset, data->size());
+            const size_t need = *count * sampleSize(*type);
+            if (packed < 18 || need / 1032 > packed) return R::fail("the NRRD gzip data is too short for its " + std::to_string(need) + " bytes");
+            inflated.resize(need);
+            if (const std::string why = Inflater(data->data() + offset, packed, inflated.data(), need).runGzip(); !why.empty()) {
+                return R::fail("the NRRD data: " + why);
+            }
+            data = &inflated;
             offset = 0;
         }
         offset += byteSkip;

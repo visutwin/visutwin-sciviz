@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 #include "dataBox.h"
+#include "scriptLookup.h"
 
 #include <cmath>
 
@@ -10,8 +11,10 @@
 #include "glyphs.h"
 #include "hyperstreamlines.h"
 #include "isosurface.h"
+#include "particles.h"
 #include "pathlines.h"
 #include "slice.h"
+#include "streaklines.h"
 #include "streamSurface.h"
 #include "streamlines.h"
 #include "unstructuredGrid.h"
@@ -20,17 +23,7 @@
 namespace vis
 {
     using namespace visutwin::canvas;
-
-    namespace
-    {
-        template <class S>
-        S* scriptOf(Entity& entity)
-        {
-            auto* scripts = entity.script();
-            S* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
-            return script && !script->parked() ? script : nullptr;
-        }
-    }
+    using detail_components::scriptOf;
 
     std::optional<DataBox> dataBoxOf(Entity& entity)
     {
@@ -56,6 +49,12 @@ namespace vis
             } else if (const auto* paths = scriptOf<Pathlines>(entity); paths && paths->fieldBox()) {
                 domain = paths->fieldBox();
                 field = paths->fieldTraced();
+            } else if (const auto* streaks = scriptOf<Streaklines>(entity); streaks && streaks->fieldBox()) {
+                domain = streaks->fieldBox();
+                field = streaks->fieldTraced();
+            } else if (const auto* particles = scriptOf<Particles>(entity); particles && particles->field()) {
+                domain = &particles->field()->domain;
+                field = particles->field().get();
             } else if (const auto* sheet = scriptOf<StreamSurfaceComponent>(entity); sheet && sheet->field()) {
                 domain = &sheet->field()->domain;
                 field = sheet->field().get();

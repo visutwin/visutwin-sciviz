@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "support/check.h"
+#include "viz/rendering/sliceShader.h"
 #include "viz/rendering/volumeShaderComponents.h"
 #include "viz/rendering/volumeShaderComposer.h"
 
@@ -72,6 +73,26 @@ int main()
             "with no components every slot is filled (with nothing): no marker is left");
         check(has(bare.source, "volumeRenderFragment") && has(bare.source, "value < -1.0e30"),
             "what every variant shares is there: the march, missing samples skipped");
+    }
+
+    std::cout << "\nfloat textures the device cannot filter\n";
+    {
+        const List list{std::make_shared<VolumeCompositeComponent>(), std::make_shared<VolumeDetailComponent>(),
+            std::make_shared<VolumeSkipComponent>()};
+        const auto filtered = composeVolumeShader(list);
+        const auto blended = composeVolumeShader(list, true);
+        check(!has(filtered.source, "GetDimensions") && has(filtered.source, "#define vizSampleVolume(lane, uvw)"),
+            "filtered by the sampler, a sample is one read");
+        check(has(blended.source, "float vizSampleVolume(uint lane, float3 uvw)") && has(blended.source, "float4 vizSampleFlat(uint lane, float2 uv)") &&
+                  !has(blended.source, "//@"),
+            "blended in the shader, the volume and the lookup tables are read texel by texel");
+        check(has(blended.source, "#define VIZ_TEXTURE_OCCUPANCY(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL") &&
+                  has(blended.source, "#define VIZ_TEXTURE_DETAIL(uvw) vizSampleVolume("),
+            "the occupancy grid stays one read a cell; a component's own volume is blended");
+        check(blended.key == filtered.key + "+blend", "and the variant's key says so");
+        check(!has(sliceShaderSource(), "GetDimensions") && has(sliceShaderSource(true), "GetDimensions") &&
+                  !has(sliceShaderSource(true), "//@"),
+            "the slice shader has the same two forms");
     }
 
     std::cout << "\norder\n";
@@ -154,8 +175,8 @@ int main()
         check(shader.textureSlot("CHANNEL1") == 1 && shader.textureSlot("CHANNEL2") == 3 &&
                   shader.textureSlot("CHANNELS_TRANSFER") == 4 && shader.textureSlot("NONE") == -1,
             "each is given a material slot the template leaves free, in the order asked");
-        check(has(s, "#define VIZ_TEXTURE_CHANNEL1(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_normalMap, uvw, 0.0).r") &&
-                  has(s, "#define VIZ_TEXTURE_CHANNELS_TRANSFER(uv) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_occlusionMap, uv, 0.0)") &&
+        check(has(s, "#define VIZ_TEXTURE_CHANNEL1(uvw) vizSampleVolume(VT_MAP_LANE_normalMap, uvw)") &&
+                  has(s, "#define VIZ_TEXTURE_CHANNELS_TRANSFER(uv) vizSampleFlat(VT_MAP_LANE_occlusionMap, uv)") &&
                   at(s, "#define VIZ_TRANSFER") < at(s, "#define VIZ_TEXTURE_CHANNEL1") &&
                   at(s, "#define VIZ_TEXTURE_CHANNEL1") < at(s, "struct VertexIn"),
             "and a macro to read it by, declared with the template's own");

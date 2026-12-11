@@ -5,7 +5,7 @@
 //
 // Scalar volumes to and from NRRD (read any type; written float32 raw little-endian, NaN = missing),
 // raw arrays with a caller-given layout, and Inviwo .dat headers (read only, one channel; samples
-// mapped from DataRange to ValueRange). gzip-encoded NRRD needs zlib and is refused otherwise.
+// mapped from DataRange to ValueRange). gzip-encoded NRRD is inflated here (no zlib needed); bzip2 is refused.
 //
 #pragma once
 

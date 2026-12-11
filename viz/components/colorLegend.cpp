@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 13.11.2026
 //
 #include "colorLegend.h"
+#include "buildKey.h"
+#include "scriptLookup.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,8 +30,10 @@
 #include "../data/axisTicks.h"
 #include "glyphs.h"
 #include "hyperstreamlines.h"
+#include "particles.h"
 #include "pathlines.h"
 #include "slice.h"
+#include "streaklines.h"
 #include "unstructuredGrid.h"
 #include "streamlines.h"
 #include "volumeRender.h"
@@ -37,41 +41,14 @@
 namespace vis
 {
     using namespace visutwin::canvas;
+    using detail_components::Hash;
+    using detail_components::scriptOf;
 
     namespace
     {
         constexpr int kBarTexels = 256;
         constexpr float kTickLength = 5.0f;
         constexpr float kLabelGap = 4.0f;
-
-        template <class S>
-        S* scriptOf(Entity& entity)
-        {
-            auto* scripts = entity.script();
-            auto* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
-            return script && !script->parked() ? script : nullptr;   // parked: removed, to a lookup
-        }
-
-        /// FNV-1a over everything that decides what is drawn.
-        struct Hash
-        {
-            uint64_t value = 1469598103934665603ull;
-
-            void bytes(const void* data, const size_t size)
-            {
-                const auto* p = static_cast<const unsigned char*>(data);
-                for (size_t i = 0; i < size; ++i) {
-                    value = (value ^ p[i]) * 1099511628211ull;
-                }
-            }
-            template <class T>
-            void add(const T& v) { bytes(&v, sizeof(v)); }
-            void add(const std::string& s)
-            {
-                add(s.size());
-                bytes(s.data(), s.size());
-            }
-        };
 
         ElementComponent* addElement(Engine* engine, Entity* parent, const char* name, const ElementDesc& desc)
         {
@@ -118,6 +95,12 @@ namespace vis
         }
         if (const auto* paths = scriptOf<Pathlines>(*source)) {
             return paths->colorScale();
+        }
+        if (const auto* streaks = scriptOf<Streaklines>(*source)) {
+            return streaks->colorScale();
+        }
+        if (const auto* particles = scriptOf<Particles>(*source)) {
+            return particles->colorScale();
         }
         if (const auto* hyper = scriptOf<HyperStreamlines>(*source)) {
             return hyper->colorScale();
@@ -186,7 +169,9 @@ namespace vis
             key.add(_textColor.b);
             key.add(_textColor.a);
         }
-        if (_hasBuilt && key.value == _builtKey) {
+        // Built again when its elements were destroyed under it (the entity taken out and put back).
+        const bool lost = _group && !entity()->findEngine()->entityById(_group);
+        if (_hasBuilt && key.value == _builtKey && !lost) {
             return;
         }
         _builtKey = key.value;

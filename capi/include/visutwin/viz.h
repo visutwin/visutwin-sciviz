@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 9
+#define VTV_API_VERSION_MINOR 10
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -123,6 +123,12 @@ typedef struct vtv_vector_field_desc
 VTV_API vt_status vtv_vector_field_create(vt_engine* engine, const vtv_vector_field_desc* desc,
     vtv_vector_field* out);
 
+/** A vector field read from a file by extension: .vtk, .vti, .vtr or .vts. A rectilinear or
+ *  curvilinear grid is resampled onto a uniform one as vtv_volume_load does; vectors outside a
+ *  curvilinear grid's cells are zero. VT_ERROR_NOT_FOUND for an unreadable file,
+ *  VT_ERROR_INVALID_ARGUMENT for one it cannot parse or that holds no vectors. */
+VTV_API vt_status vtv_vector_field_load(vt_engine* engine, const char* path, vtv_vector_field* out);
+
 /** Replaces a field's vectors, and its dims and box if they changed: every streamlines
  *  component tracing through it retraces at its next update. */
 VTV_API vt_status vtv_vector_field_update(vt_engine* engine, vtv_vector_field field,
@@ -158,6 +164,19 @@ VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entit
 /** Computes the entity's derived scalar now if its field or settings changed, waiting for it, and
  *  hands it out. VT_ERROR_NO_TARGET without a derivedField. */
 VTV_API vt_status vtv_derived_field_compute(vt_engine* engine, vt_entity entity);
+
+/** Computes the entity's isosurface LIC now if its volume, field or settings changed, waiting for
+ *  it (otherwise it is made on a worker thread; isosurface.licComputing says when). VT_ERROR_NO_TARGET
+ *  without an isosurface. */
+VTV_API vt_status vtv_isosurface_compute_lic(vt_engine* engine, vt_entity entity);
+
+/** Removes every particle of the entity's particles component; emission starts again.
+ *  VT_ERROR_NO_TARGET without one. */
+VTV_API vt_status vtv_particles_reset(vt_engine* engine, vt_entity entity);
+
+/** Moves the entity's particles through `field_time` of their field at once (a frame does this by
+ *  itself while playing): for a hand-made clock. VT_ERROR_NO_TARGET without particles. */
+VTV_API vt_status vtv_particles_step(vt_engine* engine, vt_entity entity, float field_time);
 
 /** A copy of the entity's derived scalar as a new volume (release it with vtv_volume_release), for
  *  other entities or vtv_volume_get_info. VT_ERROR_NO_TARGET without a derivedField,
@@ -268,8 +287,9 @@ typedef enum vtv_seed_space
     VTV_SEEDS_WORLD = 1     /* world coordinates (as vt_pick), mapped by the current transform */
 } vtv_seed_space;
 
-/** Seeds for the entity's streamlines, pathlines and streamSurface (which needs at least two),
- *  replacing their own seeding until a count of 0. VT_ERROR_NO_TARGET when it has none. */
+/** Seeds for the entity's streamlines, pathlines, streaklines, particles and streamSurface (which
+ *  needs at least two), replacing their own seeding until a count of 0. VT_ERROR_NO_TARGET when
+ *  it has none. */
 VTV_API vt_status vtv_entity_set_seeds(vt_engine* engine, vt_entity entity, const vt_vec3* seeds, size_t count,
     vtv_seed_space space);
 

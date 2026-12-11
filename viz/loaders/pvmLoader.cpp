@@ -13,7 +13,7 @@
 #include <fstream>
 #include <optional>
 
-#include <spdlog/spdlog.h>
+#include "../report.h"
 
 #include "dataPaths.h"
 #include "ddsDecompressor.h"
@@ -131,7 +131,7 @@ namespace vis
 
             if (size < 4) {
                 result.error = "Buffer too small for PVM header";
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
@@ -142,14 +142,14 @@ namespace vis
             std::string magic;
             if (!cur.readToken(magic)) {
                 result.error = "Failed to read PVM magic";
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
             // Reject raw DDS data that wasn't decompressed
             if (magic.find("DDS") != std::string::npos) {
                 result.error = "Unexpected DDS magic in buffer — decompression should have occurred";
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
@@ -161,7 +161,7 @@ namespace vis
                 result.header.headerVersion = 3;
             } else {
                 result.error = "Unknown PVM magic: '" + magic + "'";
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
@@ -176,7 +176,7 @@ namespace vis
             std::string tok;
             auto fail = [&](const std::string& why) {
                 result.error = why;
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             };
             if (!cur.readToken(tok) || !parseNumber(tok, result.header.width)) return fail("Missing or unreadable width");
@@ -200,25 +200,25 @@ namespace vis
             if (w <= 0 || h <= 0 || d <= 0) {
                 result.error = "Invalid dimensions: " + std::to_string(w) + "x" +
                                std::to_string(h) + "x" + std::to_string(d);
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
             if (comp < 1) {
                 result.error = "Invalid components: " + std::to_string(comp);
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
             if (comp != 1 && comp != 2) {
-                spdlog::warn("[PVM] {} components per voxel — only first scalar channel will be used", comp);
+                report::warn("[PVM] {} components per voxel — only first scalar channel will be used", comp);
             }
 
             const auto voxels = io::product(w, h, d, kMaxVoxels);
             if (!voxels) {
                 result.error = "Too many voxels: " + std::to_string(w) + "x" +
                                std::to_string(h) + "x" + std::to_string(d);
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
             const size_t voxelCount = *voxels;
@@ -228,7 +228,7 @@ namespace vis
 
             if (!voxelPtr || available == 0) {
                 result.error = "No voxel data after header";
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
@@ -236,7 +236,7 @@ namespace vis
             if (available / static_cast<size_t>(comp) < voxelCount) {
                 result.error = "Voxel data truncated: " + std::to_string(available) + " bytes for " +
                                std::to_string(voxelCount) + " voxels of " + std::to_string(comp) + " byte(s)";
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
             const size_t dataBytes = voxelCount * static_cast<size_t>(comp);
@@ -261,13 +261,13 @@ namespace vis
                 result.header.comment     = readNullStr(metaStart, metaAvail, metaOff);
             }
 
-            spdlog::info("[PVM] {}{}x{}x{} volume, {} component(s), version PVM{}, scale=({:.3f},{:.3f},{:.3f})",
+            report::info("[PVM] {}{}x{}x{} volume, {} component(s), version PVM{}, scale=({:.3f},{:.3f},{:.3f})",
                 wasCompressed ? "DDS-decompressed " : "",
                 w, h, d, comp, result.header.headerVersion,
                 result.header.scaleX, result.header.scaleY, result.header.scaleZ);
 
             if (!result.header.description.empty()) {
-                spdlog::info("[PVM] Description: {}", result.header.description);
+                report::info("[PVM] Description: {}", result.header.description);
             }
 
             auto vol = std::make_shared<Volume3D>();
@@ -324,7 +324,7 @@ namespace vis
                 minVal = std::min(minVal, v);
                 maxVal = std::max(maxVal, v);
             }
-            spdlog::info("[PVM] Loaded: value range [{:.4f}, {:.4f}]", minVal, maxVal);
+            report::info("[PVM] Loaded: value range [{:.4f}, {:.4f}]", minVal, maxVal);
 
             result.volume = std::move(vol);
             result.success = true;
@@ -340,22 +340,22 @@ namespace vis
         auto fileData = detail_pvm::readEntireFile(path);
         if (fileData.empty()) {
             result.error = "Cannot open or read file: " + path;
-            spdlog::error("[PVM] {}", result.error);
+            report::error("[PVM] {}", result.error);
             return result;
         }
 
-        spdlog::info("[PVM] Reading {} ({} bytes)", path, fileData.size());
+        report::info("[PVM] Reading {} ({} bytes)", path, fileData.size());
 
         const int ddsVersion = dds::identifyVersion(fileData.data(), fileData.size());
 
         if (ddsVersion > 0) {
-            spdlog::info("[PVM] Detected DDS v3{} compression — decompressing...",
+            report::info("[PVM] Detected DDS v3{} compression — decompressing...",
                 ddsVersion == 1 ? 'd' : 'e');
 
             auto decompressed = dds::decompressFile(fileData.data(), fileData.size());
             if (decompressed.empty()) {
                 result.error = "DDS decompression failed for: " + path;
-                spdlog::error("[PVM] {}", result.error);
+                report::error("[PVM] {}", result.error);
                 return result;
             }
 
@@ -371,9 +371,9 @@ namespace vis
     {
         const std::string found = findDataFile("volumes", filename);
         if (found.empty()) {
-            spdlog::warn("[PVM] {} not found; set VISUTWIN_DATA_PATH to a directory holding it (or its volumes/)", filename);
+            report::warn("[PVM] {} not found; set VISUTWIN_DATA_PATH to a directory holding it (or its volumes/)", filename);
         } else {
-            spdlog::info("[PVM] Found: {}", found);
+            report::info("[PVM] Found: {}", found);
         }
         return found;
     }

@@ -177,6 +177,8 @@ namespace vis
         material->setUseMetalness(true);
         material->setGloss(matParams.gloss);
         material->setTwoSidedLighting(matParams.twoSidedLighting);
+        // Lit on both sides only if both are drawn.
+        material->setCullMode(matParams.twoSidedLighting ? visutwin::canvas::CullMode::CULLFACE_NONE : visutwin::canvas::CullMode::CULLFACE_BACK);
 
         material->setShaderVariantKey(material->shaderVariantKey() | kShaderVariantVertexColors);
         // Its colours are authored in gamma space (sRGB colormaps), so the vertex stage decodes them.
@@ -198,10 +200,6 @@ namespace vis
             return nullptr;
         }
 
-        return new visutwin::canvas::MeshInstance(
-            bridgeResult.mesh.get(),
-            bridgeResult.material.get(),
-            node
-        );
+        return new visutwin::canvas::MeshInstance(bridgeResult.mesh, bridgeResult.material, node);
     }
 }

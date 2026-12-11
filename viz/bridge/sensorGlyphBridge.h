@@ -17,7 +17,7 @@
 #include <memory>
 #include <vector>
 
-#include "../nodes/sensorDataNode.h"
+#include "../types/sensorData.h"
 #include "../data/transferFunction.h"
 
 #include "core/math/color.h"

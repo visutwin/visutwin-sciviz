@@ -121,7 +121,8 @@ namespace vis
             auto msg = serializeSnapshot(staging_);
             msg.kind = MessageKind::Binary;
             stats_.lastMessageBytes = msg.size();
-            if (transport_ && transport_->send(std::move(msg)) == TransportStatus::Ok) {
+            // Empty: the timestep is over the format's 4 GiB.
+            if (!msg.data.empty() && transport_ && transport_->send(std::move(msg)) == TransportStatus::Ok) {
                 ++stats_.publishedTimesteps;
                 rememberChannels();
             } else {

@@ -20,7 +20,7 @@
 #include <memory>
 #include <string>
 
-#include <spdlog/spdlog.h>
+#include "../report.h"
 
 #include "../io/ioCommon.h"
 #include "../types/vectorField3d.h"
@@ -70,7 +70,7 @@ namespace vis
         std::ifstream file(path, std::ios::binary);
         if (!file.is_open()) {
             result.error = "Cannot open file: " + path;
-            spdlog::warn("[FlyWire] {}", result.error);
+            report::warn("[FlyWire] {}", result.error);
             return result;
         }
 
@@ -78,23 +78,23 @@ namespace vis
         file.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
         if (!file) {
             result.error = "Failed to read header (file truncated?)";
-            spdlog::warn("[FlyWire] {}", result.error);
+            report::warn("[FlyWire] {}", result.error);
             return result;
         }
 
         if (std::memcmp(hdr.magic, "VF3D", 4) != 0) {
             result.error = "Bad magic — expected 'VF3D'";
-            spdlog::warn("[FlyWire] {} in {}", result.error, path);
+            report::warn("[FlyWire] {} in {}", result.error, path);
             return result;
         }
         if (hdr.version != 1u && hdr.version != 2u) {
             result.error = "Unsupported .vf3 version: " + std::to_string(hdr.version);
-            spdlog::warn("[FlyWire] {}", result.error);
+            report::warn("[FlyWire] {}", result.error);
             return result;
         }
         if (hdr.dimX <= 0 || hdr.dimY <= 0 || hdr.dimZ <= 0) {
             result.error = "Invalid dims";
-            spdlog::warn("[FlyWire] {}", result.error);
+            report::warn("[FlyWire] {}", result.error);
             return result;
         }
 
@@ -105,7 +105,7 @@ namespace vis
         if (sizeError || !cells || fileSize < sizeof(hdr) || (fileSize - sizeof(hdr)) / sizeof(Vec3f) < *cells) {
             result.error = "Payload truncated — the file is too short for " + std::to_string(hdr.dimX) + "x" +
                 std::to_string(hdr.dimY) + "x" + std::to_string(hdr.dimZ) + " vectors";
-            spdlog::warn("[FlyWire] {}", result.error);
+            report::warn("[FlyWire] {}", result.error);
             return result;
         }
         const size_t vectorBytes = *cells * sizeof(Vec3f);
@@ -129,7 +129,7 @@ namespace vis
             result.error = "Payload truncated — got " +
                 std::to_string(file.gcount()) + " of " +
                 std::to_string(payloadBytes) + " bytes";
-            spdlog::warn("[FlyWire] {}", result.error);
+            report::warn("[FlyWire] {}", result.error);
             return result;
         }
         ++field->version;
@@ -141,12 +141,12 @@ namespace vis
             float maxDensity = 0.0f;
             file.read(reinterpret_cast<char*>(&maxDensity), sizeof(float));
             if (file.gcount() != static_cast<std::streamsize>(sizeof(float))) {
-                spdlog::warn("[FlyWire] Density channel advertised but the "
+                report::warn("[FlyWire] Density channel advertised but the "
                              "block is missing — continuing without it");
             } else if (const size_t densityAt = sizeof(hdr) + vectorBytes + sizeof(float);
                        fileSize < densityAt || (fileSize - densityAt) / sizeof(float) < *cells) {
                 // Before allocating, as above.
-                spdlog::warn("[FlyWire] Density channel truncated — continuing without it");
+                report::warn("[FlyWire] Density channel truncated — continuing without it");
             } else {
                 auto vol = std::make_shared<Volume3D>();
                 vol->resize({hdr.dimX, hdr.dimY, hdr.dimZ});
@@ -162,24 +162,24 @@ namespace vis
                     static_cast<std::streamsize>(sizeof(float));
                 file.read(reinterpret_cast<char*>(vol->data.data()), densityBytes);
                 if (file.gcount() != densityBytes) {
-                    spdlog::warn("[FlyWire] Density channel truncated — got {} "
+                    report::warn("[FlyWire] Density channel truncated — got {} "
                                  "of {} bytes; continuing without it",
                         static_cast<long long>(file.gcount()),
                         static_cast<long long>(densityBytes));
                 } else {
                     density = std::move(vol);
                     rawMaxDensity = maxDensity;
-                    spdlog::info("[FlyWire] Density channel loaded "
+                    report::info("[FlyWire] Density channel loaded "
                                  "(raw max {:.4g} synapse-weight per voxel)",
                         maxDensity);
                 }
             }
         } else if (hdr.version < 2u) {
-            spdlog::info("[FlyWire] v1 file — no density channel. Regenerate "
+            report::info("[FlyWire] v1 file — no density channel. Regenerate "
                          "with synapses_to_field.py for the density envelope.");
         }
 
-        spdlog::info("[FlyWire] Loaded {}×{}×{} vector field, "
+        report::info("[FlyWire] Loaded {}×{}×{} vector field, "
                      "domain ({:.3f},{:.3f},{:.3f}) → ({:.3f},{:.3f},{:.3f}), "
                      "raw max ‖V‖ = {:.4g}",
             hdr.dimX, hdr.dimY, hdr.dimZ,

@@ -23,7 +23,7 @@
 #include "../algorithms/floodVolumeGenerator.h"
 #include "../algorithms/marchingCubes.h"
 #include "../algorithms/gpuMarchingCubes.h"
-#include "../nodes/sensorDataNode.h"
+#include "../types/sensorData.h"
 #include "../data/transferFunction.h"
 
 #include "framework/entity.h"

@@ -13,6 +13,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -36,6 +37,8 @@ namespace vis
         uint32_t seed = 1;
         /// Standard deviations either side of the mean mapped to [0, 1]; smaller is harsher.
         float contrast = 2.0f;
+        /// Set from another thread to give up early: what comes back then is not a LIC.
+        const std::atomic<bool>* cancel = nullptr;
     };
 
     namespace detail_lic3d
@@ -142,6 +145,7 @@ namespace vis
 
             const size_t slab = static_cast<size_t>(dims[0]) * static_cast<size_t>(dims[1]);
             parallelFor(count, [&](const size_t i) {
+                if (options.cancel && options.cancel->load(std::memory_order_relaxed)) return;
                 const int z = static_cast<int>(i / slab);
                 const int y = static_cast<int>((i % slab) / static_cast<size_t>(dims[0]));
                 const int x = static_cast<int>(i % static_cast<size_t>(dims[0]));
@@ -215,6 +219,7 @@ namespace vis
             for (int a = 0; a < 3; ++a) h[a] = (d.max[a] - d.min[a]) / static_cast<float>(dims[a] - 1);
             const size_t plane = static_cast<size_t>(dims[0]) * static_cast<size_t>(dims[1]);
             parallelFor(along.values.size(), [&](const size_t i) {
+                if (options.cancel && options.cancel->load(std::memory_order_relaxed)) return;
                 const int x = static_cast<int>(i % static_cast<size_t>(dims[0]));
                 const int y = static_cast<int>((i / static_cast<size_t>(dims[0])) % static_cast<size_t>(dims[1]));
                 const int z = static_cast<int>(i / plane);

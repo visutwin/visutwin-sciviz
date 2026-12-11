@@ -68,4 +68,20 @@ namespace vis::io
     /// Array name defaults to the field's quantity, else "vectors".
     bool writeVti(const std::string& path, const VectorField3D& f, const bool binary = true, const std::string& name = {},
         std::string* error = nullptr);
+
+    /// RectilinearGrid (.vtr), StructuredGrid (.vts) and UnstructuredGrid (.vtu) files of one point
+    /// array, named "scalars" or "vectors" when `name` is empty. A grid far from zero has its
+    /// coordinates written in doubles; a scalar NaN is a missing sample.
+    bool writeVtr(const std::string& path, const RectilinearScalarField3D& g, const bool binary = true, const std::string& name = {},
+        std::string* error = nullptr);
+    bool writeVtr(const std::string& path, const RectilinearVectorField3D& g, const bool binary = true, const std::string& name = {},
+        std::string* error = nullptr);
+    bool writeVts(const std::string& path, const CurvilinearScalarField3D& g, const bool binary = true, const std::string& name = {},
+        std::string* error = nullptr);
+    bool writeVts(const std::string& path, const CurvilinearVectorField3D& g, const bool binary = true, const std::string& name = {},
+        std::string* error = nullptr);
+    bool writeVtu(const std::string& path, const UnstructuredScalarField3D& g, const bool binary = true, const std::string& name = {},
+        std::string* error = nullptr);
+    bool writeVtu(const std::string& path, const UnstructuredVectorField3D& g, const bool binary = true, const std::string& name = {},
+        std::string* error = nullptr);
 }

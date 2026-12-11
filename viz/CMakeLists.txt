@@ -20,7 +20,9 @@ add_library(visutwin-viz-insitu INTERFACE)
 add_library(visutwin::viz-insitu ALIAS visutwin-viz-insitu)
 set_target_properties(visutwin-viz-insitu PROPERTIES EXPORT_NAME viz-insitu)
 target_compile_features(visutwin-viz-insitu INTERFACE cxx_std_23)
-target_link_libraries(visutwin-viz-insitu INTERFACE nlohmann_json::nlohmann_json)
+# Threads: the transport adaptor polls on one of its own.
+find_package(Threads REQUIRED)
+target_link_libraries(visutwin-viz-insitu INTERFACE nlohmann_json::nlohmann_json Threads::Threads)
 target_include_directories(visutwin-viz-insitu
     INTERFACE
         $<BUILD_INTERFACE:${VISUTWIN_VIZ_ROOT_DIR}>
@@ -32,7 +34,6 @@ target_include_directories(visutwin-viz-insitu
 # extractors and tube, glyph and particle generators, and the file readers and writers. Most of that side is header-only (viz/types, viz/algorithms, viz/insitu:
 # included and used, nothing to link); these are compiled once here instead of in every file
 # that includes them. Nothing of the engine: the CPU unit tests link it, and so does visutwin-viz.
-find_package(Threads REQUIRED)
 add_library(visutwin-viz-core STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/contourExtractor3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/cuttingPlane3d.cpp
@@ -49,6 +50,8 @@ add_library(visutwin-viz-core STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/io/volumeFiles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkLegacy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/vtkXml.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/loaders/isabelDataLoader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/loaders/pvmLoader.cpp
 )
 add_library(visutwin::viz-core ALIAS visutwin-viz-core)
 set_target_properties(visutwin-viz-core PROPERTIES
@@ -67,8 +70,6 @@ if(VISUTWIN_VIZ_HAS_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/navierStokesScene.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sensorGlyphBridge.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sharedVolumeTexture.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/loaders/isabelDataLoader.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/loaders/pvmLoader.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/colorLegend.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/coloredMesh.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/components/glyphs.cpp

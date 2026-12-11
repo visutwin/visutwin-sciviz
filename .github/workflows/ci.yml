@@ -1,11 +1,14 @@
 # Continuous integration.
 #
-# Three jobs, from cheapest to most expensive:
+# Four jobs, from cheapest to most expensive:
 #
 #   core          The engine-free targets (visutwin::viz-insitu, visutwin::viz-core) and their
 #                 unit tests on Linux with GCC 14, warnings as errors. No engine, no vcpkg, no
 #                 GPU stack: nlohmann-json from the distribution is the only dependency. This is
 #                 what a simulation that couples to viz builds, so it is checked on its own.
+#   sanitizers    The same engine-free targets and tests under AddressSanitizer and
+#                 UndefinedBehaviorSanitizer: the readers and the in-situ wire format take
+#                 untrusted bytes.
 #   macos-metal   The `standalone` preset: visutwin-engine fetched at the revision pinned in
 #                 cmake/VisuTwinVizEngine.cmake and built here with the Metal backend, then
 #                 visutwin::viz, the C API, every example (built, not run) and every unit test
@@ -87,6 +90,31 @@ jobs:
           cmake --install build-core --prefix "$PWD/prefix"
           cmake -S tests/package/core -B build-consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/prefix"
           cmake --build build-consumer
+          ./build-consumer/consumer
+
+  sanitizers:
+    name: Engine-free core under ASan and UBSan (Linux, GCC 14)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools and nlohmann-json
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev
+      - name: Configure
+        run: >
+          cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVISUTWIN_VIZ_ENGINE=OFF
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+      - name: Build
+        run: cmake --build build-san
+      - name: Unit tests
+        run: ctest --test-dir build-san --output-on-failure --no-tests=error
 
   macos-metal:
     name: macOS (Metal)

@@ -169,7 +169,7 @@ namespace vis::detail_components
     }
 
     void showInstanced(Entity* e, const GlyphTemplate& shape, std::shared_ptr<Mesh>& mesh, const std::vector<GlyphInstance>& instances,
-        const std::shared_ptr<StandardMaterial>& material, bool& ownsRender, const char* who)
+        const std::shared_ptr<StandardMaterial>& material, bool& ownsRender, const char* who, InstanceBuffers* reuse)
     {
         if (!e) {
             return;
@@ -185,10 +185,38 @@ namespace vis::detail_components
                 if (!mesh) {
                     mesh = uploadShape(device, shape);
                 }
-                if (mesh) {
+                const size_t bytes = instances.size() * sizeof(GlyphInstance);
+                if (mesh && reuse) {
+                    // As the engine's own per-frame buffers: the next slot once a frame has drawn this one.
+                    const size_t slots = static_cast<size_t>(std::max(device->maxFramesInFlight(), 1));
+                    if (reuse->buffers.size() != slots) {
+                        *reuse = {};
+                        reuse->buffers.resize(slots);
+                    }
+                    const int frame = device->renderVersion();
+                    if (reuse->written && frame != reuse->lastFrame) {
+                        reuse->slot = (reuse->slot + 1) % slots;
+                    }
+                    reuse->written = true;
+                    reuse->lastFrame = frame;
+                    auto& kept = reuse->buffers[reuse->slot];
+                    if (kept && static_cast<size_t>(kept->numVertices()) >= instances.size()) {
+                        kept->writeRange(0, instances.data(), bytes);
+                    } else {
+                        // Room to grow: a particle count creeps up frame by frame.
+                        size_t capacity = 256;
+                        while (capacity < instances.size()) capacity *= 2;
+                        VertexBufferOptions options;
+                        options.usage = BUFFER_DYNAMIC;
+                        options.data.assign(capacity * sizeof(GlyphInstance), 0);
+                        std::memcpy(options.data.data(), instances.data(), bytes);
+                        kept = device->createVertexBuffer(colorInstanceFormat(), static_cast<int>(capacity), options);
+                    }
+                    buffer = kept;
+                } else if (mesh) {
                     VertexBufferOptions options;
-                    options.data.resize(instances.size() * sizeof(GlyphInstance));
-                    std::memcpy(options.data.data(), instances.data(), options.data.size());
+                    options.data.resize(bytes);
+                    std::memcpy(options.data.data(), instances.data(), bytes);
                     buffer = device->createVertexBuffer(colorInstanceFormat(),
                         static_cast<int>(instances.size()), options);
                 }
@@ -209,6 +237,15 @@ namespace vis::detail_components
             ownsRender = true;
         }
         render->setType("asset");
+        if (reuse) {
+            // The instance drawn last time takes the new buffer and count.
+            for (MeshInstance* drawn : render->meshInstances()) {
+                if (drawn && drawn->material() == material.get() && drawn->mesh() == mesh.get()) {
+                    drawn->setInstancing(buffer, static_cast<int>(instances.size()));
+                    return;
+                }
+            }
+        }
         removeDrawn(*render, material.get());
         auto instance = std::make_unique<MeshInstance>(mesh, material, e);
         instance->setInstancing(buffer, static_cast<int>(instances.size()));

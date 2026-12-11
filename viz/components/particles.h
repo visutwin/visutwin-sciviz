@@ -17,9 +17,11 @@
 #include "core/math/vector3.h"
 #include "framework/script/script.h"
 
+#include "coloredMesh.h"
 #include "parkable.h"
 
 #include "../algorithms/particleSystem3d.h"
+#include "../data/colorScale.h"
 #include "../types/vectorField3d.h"
 
 namespace visutwin::canvas
@@ -103,6 +105,9 @@ namespace vis
         [[nodiscard]] float speedMax() const { return _speedMax; }
         void setSpeedMax(float value);
 
+        /// What the colours mean, for a legend; not valid when solid or without a field.
+        [[nodiscard]] ColorScale colorScale() const;
+
         [[nodiscard]] int particleCount() const { return static_cast<int>(_system.aliveCount()); }
         [[nodiscard]] int emittedCount() const { return static_cast<int>(_system.stats().totalEmitted); }
         /// Field time advanced since the last reset.
@@ -151,6 +156,7 @@ namespace vis
 
         std::shared_ptr<visutwin::canvas::StandardMaterial> _material;
         std::shared_ptr<visutwin::canvas::Mesh> _sphere;
+        detail_components::InstanceBuffers _instanceBuffers;
         bool _ownsRenderComponent = false;
     };
 }

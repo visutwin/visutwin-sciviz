@@ -4,6 +4,8 @@
 // Created by Arnis Lektauers on 14.11.2026
 //
 #include "volumeAxes.h"
+#include "buildKey.h"
+#include "scriptLookup.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,40 +33,13 @@
 namespace vis
 {
     using namespace visutwin::canvas;
+    using detail_components::Hash;
+    using detail_components::scriptOf;
 
     namespace
     {
         constexpr float kLabelGap = 5.0f;      // between a tick's end and its label, in pixels
         constexpr float kBoxDim = 0.45f;       // the box's other edges, against the axes
-
-        template <class S>
-        S* scriptOf(Entity& entity)
-        {
-            auto* scripts = entity.script();
-            auto* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
-            return script && !script->parked() ? script : nullptr;   // parked: removed, to a lookup
-        }
-
-        /// FNV-1a over whatever decides what text there is.
-        struct Hash
-        {
-            uint64_t value = 1469598103934665603ull;
-
-            void bytes(const void* data, const size_t size)
-            {
-                const auto* p = static_cast<const unsigned char*>(data);
-                for (size_t i = 0; i < size; ++i) {
-                    value = (value ^ p[i]) * 1099511628211ull;
-                }
-            }
-            template <class T>
-            void add(const T& v) { bytes(&v, sizeof(v)); }
-            void add(const std::string& s)
-            {
-                add(s.size());
-                bytes(s.data(), s.size());
-            }
-        };
 
         Vector3 point(const Vec3f& p) { return Vector3(p[0], p[1], p[2]); }
 
@@ -194,7 +169,9 @@ namespace vis
             key.add(_color.b);
             key.add(_color.a);
         }
-        if (!_hasBuilt || key.value != _builtKey) {
+        // Built again when its elements were destroyed under it (the entity taken out and put back).
+        const bool lost = _group && !entity()->findEngine()->entityById(_group);
+        if (!_hasBuilt || key.value != _builtKey || lost) {
             _builtKey = key.value;
             _hasBuilt = true;
             _shown = has;

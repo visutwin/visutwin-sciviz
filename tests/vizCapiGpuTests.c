@@ -1524,9 +1524,93 @@ static void glyphs(void)
     free(merged);
 }
 
+/* Particles are drawn anew every frame, into instance buffers they keep: more of them each frame,
+   past the buffers' first size, then none, then some again. */
+static void particles(void)
+{
+    vt_engine* engine = NULL;
+    vt_engine_desc desc;
+    vt_entity cloud = 0, camera = 0, sun = 0;
+    vtv_vector_field field = 0;
+    vtv_vector_field_desc fdesc;
+    float vectors[3 * 8];
+    uint8_t* image = (uint8_t*)malloc((size_t)WIDTH * HEIGHT * 4);
+    uint32_t w = 0, h = 0;
+    int32_t quit = 0, count = 0, earlier = 0;
+    int i, drawn = 0, grew = 1;
+
+    printf("\nparticles drawn every frame\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        free(image);
+        return;
+    }
+    for (i = 0; i < 8; ++i) {
+        vectors[3 * i] = 0.05f;
+        vectors[3 * i + 1] = vectors[3 * i + 2] = 0.0f;
+    }
+    memset(&fdesc, 0, sizeof(fdesc));
+    fdesc.size = sizeof(fdesc);
+    fdesc.dims[0] = fdesc.dims[1] = fdesc.dims[2] = 2;
+    fdesc.data = vectors;
+    fdesc.count = 24;
+    fdesc.domain_min = (vt_vec3){-1, -1, -0.5f};
+    fdesc.domain_max = (vt_vec3){1, 1, 0.5f};
+    check(vtv_vector_field_create(engine, &fdesc, &field) == VT_OK && vt_entity_create(engine, 0, "Cloud", &cloud) == VT_OK &&
+        vt_component_add(engine, cloud, "particles") == VT_OK && vtv_entity_set_vector_field(engine, cloud, field) == VT_OK &&
+        vt_set_float(engine, cloud, property("particles.emitRate"), 3000.0f) == VT_OK &&
+        vt_set_float(engine, cloud, property("particles.timeScale"), 1.0f) == VT_OK &&
+        vt_set_int(engine, cloud, property("particles.maxParticles"), 2000) == VT_OK, "particles in a slow field, many a second");
+    vt_entity_create(engine, 0, "Sun", &sun);
+    vt_component_add(engine, sun, "light");
+    vt_set_vec3(engine, sun, property("node.rotation"), (vt_vec3){60, 0, 0});
+    check(vt_entity_create(engine, 0, "Camera", &camera) == VT_OK && vt_component_add(engine, camera, "camera") == VT_OK &&
+        vt_set_color(engine, camera, property("camera.clearColor"), (vt_color){0, 0.5f, 0, 1}) == VT_OK &&
+        vt_set_vec3(engine, camera, property("node.position"), (vt_vec3){0, 0, 4}) == VT_OK &&
+        vt_camera_set_offscreen(engine, camera, WIDTH, HEIGHT) == VT_OK, "a camera looking down -z, offscreen");
+    for (i = 0; i < 20; ++i) {
+        vt_frame(engine, 1.0f / 60.0f, &quit);
+        vt_get_int(engine, cloud, property("particles.particleCount"), &count);
+        grew = grew && count >= earlier;
+        earlier = count;
+    }
+#define IS_CLEAR(p) ((p)[1] > 100 && (p)[0] < 40 && (p)[2] < 40)
+    check(vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h) == VT_OK && grew && count > 256,
+        "their number grows frame by frame, past the first buffer's size");
+    for (i = 0; i < WIDTH * HEIGHT; ++i) drawn += !IS_CLEAR(image + (size_t)i * 4);
+    printf("  %d particles, %d pixels\n", (int)count, drawn);
+    check(drawn > count / 4, "and they are all over the picture");
+
+    check(vtv_particles_reset(engine, cloud) == VT_OK && vt_set_bool(engine, cloud, property("particles.playing"), 0) == VT_OK,
+        "reset and paused");
+    for (i = 0; i < 4; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    for (drawn = 0, i = 0; i < WIDTH * HEIGHT; ++i) drawn += !IS_CLEAR(image + (size_t)i * 4);
+    check(drawn == 0, "nothing is left drawn");
+
+    check(vt_set_bool(engine, cloud, property("particles.playing"), 1) == VT_OK, "playing again");
+    for (i = 0; i < 6; ++i) vt_frame(engine, 1.0f / 60.0f, &quit);
+    vt_camera_read_pixels(engine, camera, image, (size_t)WIDTH * HEIGHT * 4, &w, &h);
+    for (drawn = 0, i = 0; i < WIDTH * HEIGHT; ++i) drawn += !IS_CLEAR(image + (size_t)i * 4);
+    vt_get_int(engine, cloud, property("particles.particleCount"), &count);
+    printf("  %d particles, %d pixels\n", (int)count, drawn);
+    check(count > 0 && drawn > 0, "they are drawn again, in the buffers kept");
+#undef IS_CLEAR
+
+    vt_engine_destroy(engine);
+    free(image);
+}
+
 int main(void)
 {
     vtv_register_types();
+    particles();
     glyphs();
     slice();
     isosurfaceLic();

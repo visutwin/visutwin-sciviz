@@ -26,7 +26,7 @@
 #include "../types/vectorTypes.h"
 #include "../types/vectorField3d.h"
 #include "../volume.h"
-#include "../nodes/sensorDataNode.h"
+#include "../types/sensorData.h"
 
 namespace vis
 {

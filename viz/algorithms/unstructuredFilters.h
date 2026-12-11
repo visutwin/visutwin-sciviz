@@ -75,8 +75,9 @@ namespace vis
         }
 
         template <class Grid>
-        void finish(Grid& grid)
+        void finish(Grid& grid, const Domain3D& source)
         {
+            grid.domain.origin = source.origin;   // the positions are about the same origin
             grid.updateDomain();
             ++grid.version;
         }
@@ -109,7 +110,7 @@ namespace vis
                 out.connectivity.push_back(copy(c[i]));
             }
         }
-        finish(out);
+        finish(out, field.domain);
         return out;
     }
 
@@ -163,7 +164,7 @@ namespace vis
                 }
             }
         }
-        finish(out);
+        finish(out, volume.domain);
         return out;
     }
 
@@ -254,7 +255,7 @@ namespace vis
                 cellTetrahedra(cell.type, c, clipTetrahedron);
             }
         }
-        finish(out);
+        finish(out, field.domain);
         return out;
     }
 

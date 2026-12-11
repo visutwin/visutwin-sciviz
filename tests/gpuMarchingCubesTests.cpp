@@ -161,6 +161,21 @@ int main()
         check(flipped.facesOutward == 1.0f, "fronts the same way (" + std::to_string(flipped.facesOutward) +
             " face out)");
         check(flipped.agree, "every triangle facing as its normals point");
+
+        std::cout << "\nmissing samples\n";
+        // A slab of the sphere's far side is missing: neither extractor draws a surface through it.
+        Volume3D holed = volume;
+        holed.markMissing([&, i = size_t{0}](float) mutable {
+            const size_t z = i++ / (static_cast<size_t>(holed.dims[0]) * static_cast<size_t>(holed.dims[1]));
+            return z >= static_cast<size_t>(holed.dims[2]) * 2 / 3;
+        });
+        const size_t cpuHoled = MarchingCubes::extract(holed, cpuParams).triangleCount();
+        const Facing gapped = extract(gpu, holed, false);
+        check(cpuHoled > 0 && cpuHoled < cpuTriangles, "the CPU surface loses the triangles of the missing slab");
+        check(gapped.triangles == cpuHoled, "and the GPU one loses the same (" + std::to_string(gapped.triangles) + " and " +
+            std::to_string(cpuHoled) + ")");
+        check(gapped.radiusError < 0.02f && gapped.normalsOutward == 0.0f,
+            "what is left is on the sphere, its normals not bent by the gap");
     }
 
     device.reset();

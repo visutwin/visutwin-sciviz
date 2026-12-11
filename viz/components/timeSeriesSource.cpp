@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 #include "timeSeriesSource.h"
+#include "scriptLookup.h"
 
 #include <algorithm>
 #include <limits>
@@ -10,6 +11,7 @@
 #include "framework/entity.h"
 
 #include "dataSetSource.h"
+#include "derivedField.h"
 #include "glyphs.h"
 #include "isosurface.h"
 #include "particles.h"
@@ -25,18 +27,7 @@
 namespace vis
 {
     using namespace visutwin::canvas;
-
-    namespace
-    {
-        /// The entity's script S, unless removed beside its siblings.
-        template <class S>
-        S* sibling(Entity& entity)
-        {
-            auto* scripts = entity.script();
-            S* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
-            return script && !script->parked() ? script : nullptr;
-        }
-    }
+    using detail_components::scriptOf;
 
     void TimeSeriesSource::setTime(const float value)
     {
@@ -124,41 +115,42 @@ namespace vis
         if (hasSets) {
             // The dataSet mixes the arrays it hands out.
             const auto pair = between(*_dataSets);
-            if (auto* s = sibling<DataSetSource>(*e)) {
+            if (auto* s = scriptOf<DataSetSource>(*e)) {
                 s->setDataSet(pair.from);
                 s->setBlend(pair.to, pair.alpha);
             }
         }
         if (hasFields) {
             const auto data = mixedOf(between(*_fields), _mixedField);
-            if (auto* s = sibling<Streamlines>(*e)) s->setField(data);
-            if (auto* s = sibling<StreamSurfaceComponent>(*e)) s->setField(data);
-            if (auto* s = sibling<Glyphs>(*e)) s->setField(data);
-            if (auto* s = sibling<Probe>(*e)) s->setField(data);
+            if (auto* s = scriptOf<Streamlines>(*e)) s->setField(data);
+            if (auto* s = scriptOf<StreamSurfaceComponent>(*e)) s->setField(data);
+            if (auto* s = scriptOf<Glyphs>(*e)) s->setField(data);
+            if (auto* s = scriptOf<Probe>(*e)) s->setField(data);
             // Pathlines trace through all of it, and follow it as it grows.
-            if (auto* lines = sibling<Pathlines>(*e)) lines->setSeries(_fields);
-            if (auto* lines = sibling<Streaklines>(*e)) {
+            if (auto* lines = scriptOf<Pathlines>(*e)) lines->setSeries(_fields);
+            if (auto* lines = scriptOf<Streaklines>(*e)) {
                 lines->setSeries(_fields);
                 lines->setTime(_time);   // the series' clock, not their own
             }
-            if (auto* s = sibling<Particles>(*e)) s->setField(data);
-            if (auto* s = sibling<Slice>(*e)) s->setLicField(data);
-            // The frame, not the mix: every mix would make a new LIC volume.
-            if (auto* s = sibling<Isosurface>(*e)) s->setLicField(between(*_fields).from);
+            if (auto* s = scriptOf<Particles>(*e)) s->setField(data);
+            if (auto* s = scriptOf<Slice>(*e)) s->setLicField(data);
+            // The frame, not the mix: every mix would make a new LIC volume, or derive anew.
+            if (auto* s = scriptOf<Isosurface>(*e)) s->setLicField(between(*_fields).from);
+            if (auto* s = scriptOf<DerivedField>(*e)) s->setField(between(*_fields).from);
         }
         if (hasVolumes) {
             const auto pair = between(*_volumes);
             // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
-            if (auto* s = sibling<VolumeRender>(*e)) {
+            if (auto* s = scriptOf<VolumeRender>(*e)) {
                 s->setVolume(pair.from);
                 s->setBlend(pair.to, pair.alpha);
             }
-            if (auto* s = sibling<Slice>(*e)) {
+            if (auto* s = scriptOf<Slice>(*e)) {
                 s->setVolume(pair.from);
                 s->setBlend(pair.to, pair.alpha);
             }
-            auto* surface = sibling<Isosurface>(*e);
-            auto* probe = sibling<Probe>(*e);
+            auto* surface = scriptOf<Isosurface>(*e);
+            auto* probe = scriptOf<Probe>(*e);
             if (surface || probe) {
                 const auto data = mixedOf(pair, _mixedVolume);
                 if (surface) surface->setVolume(data);

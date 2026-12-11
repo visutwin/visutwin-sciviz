@@ -25,7 +25,7 @@
 
 namespace vis
 {
-    /// `Store` has timestepCount(), liveTime(), getVolume(name) and getField(name).
+    /// `Store` has timestepCount() and getLiveSnapshot().
     template <class Store>
     class InSituSeriesRecorder
     {
@@ -63,21 +63,31 @@ namespace vis
                 return 0;
             }
             _taken = count;
-            const double time = _store->liveTime();
+            // One timestep whole: channel by channel, a publish in between would mix two.
+            const auto snapshot = _store->getLiveSnapshot();
+            const double time = snapshot.time;
+            const auto volumeOf = [&snapshot](const std::string& channel) {
+                const auto it = snapshot.volumes.find(channel);
+                return it != snapshot.volumes.end() ? it->second : nullptr;
+            };
+            const auto fieldOf = [&snapshot](const std::string& channel) {
+                const auto it = snapshot.fields.find(channel);
+                return it != snapshot.fields.end() ? it->second : nullptr;
+            };
             size_t added = 0;
             for (auto& [channel, series] : _volumes) {
-                added += take(*series, time, _store->getVolume(channel));
+                added += take(*series, time, volumeOf(channel));
             }
             for (auto& [channel, series] : _fields) {
-                added += take(*series, time, _store->getField(channel));
+                added += take(*series, time, fieldOf(channel));
             }
             for (auto& followed : _sets) {
                 auto set = std::make_shared<DataSet>();
                 for (const std::string& channel : followed.volumes) {
-                    set->set(channel, DataSet::Scalar(_store->getVolume(channel)));
+                    set->set(channel, DataSet::Scalar(volumeOf(channel)));
                 }
                 for (const std::string& channel : followed.fields) {
-                    set->set(channel, DataSet::Vector(_store->getField(channel)));
+                    set->set(channel, DataSet::Vector(fieldOf(channel)));
                 }
                 if (!set->empty()) {
                     added += take(*followed.series, time, std::move(set));

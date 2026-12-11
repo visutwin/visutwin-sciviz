@@ -414,7 +414,7 @@ namespace vis
             return false;
         }
         if (!_gpuMaterial) {
-            auto shader = getOrCreateSlangShaderFromSource(device, "viz-slice", kSliceShaderSource);
+            auto shader = getOrCreateSlangShaderFromSource(device, "viz-slice", sliceShaderSource(blendsFloatTexels(device)));
             if (!shader) {
                 spdlog::info("[slice] the slice shader did not compile on this device; drawn on the CPU instead");
                 _gpuUnavailable = true;

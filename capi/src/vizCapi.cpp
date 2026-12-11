@@ -342,6 +342,13 @@ namespace
         return viz<vis::Streaklines>(entity);
     }
 
+    // The streaklines pathsOf() passed over, on an entity with both: setters reach them too.
+    vis::Streaklines* alsoStreaks(Entity& entity, const vis::Pathlines* paths)
+    {
+        auto* streaks = viz<vis::Streaklines>(entity);
+        return streaks && streaks != paths ? streaks : nullptr;
+    }
+
     // 0 means none.
     vt_status fieldOf(EngineVolumes& volumes, const vtv_vector_field field, std::shared_ptr<vis::VectorField3D>& out)
     {
@@ -428,6 +435,7 @@ vt_status vtv_volume_update(vt_engine* engine, const vtv_volume volume, const vt
         replacement.unit = std::move(target->unit);
         replacement.axisNames = std::move(target->axisNames);
         replacement.axisUnits = std::move(target->axisUnits);
+        replacement.domain.origin = target->domain.origin;   // set by vtv_data_set_origin
         *target = std::move(replacement);
         return VT_OK;
     });
@@ -646,6 +654,59 @@ vt_status vtv_vector_field_create(vt_engine* engine, const vtv_vector_field_desc
     });
 }
 
+vt_status vtv_vector_field_load(vt_engine* engine, const char* path, vtv_vector_field* out)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!path || !out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no path or no output");
+        }
+        const std::string file = path;
+        if (!std::filesystem::is_regular_file(file)) {
+            return fail(VT_ERROR_NOT_FOUND, "no file " + file);
+        }
+        std::string extension = std::filesystem::path(file).extension().string();
+        for (auto& c : extension) c = char(std::tolower(static_cast<unsigned char>(c)));
+
+        // A file's vectors as a uniform field: its own, or its grid's resampled over the grid's box.
+        const auto uniformVectors = [](const vis::io::VtkData& d) {
+            std::shared_ptr<vis::VectorField3D> f = d.vectorField;
+            if (!f && d.rectilinearVectors) f = vis::resampleToVectorField(*d.rectilinearVectors);
+            if (!f && d.curvilinearVectors) f = vis::resampleToVectorField(*d.curvilinearVectors);
+            if (f && f != d.vectorField) f->quantity = vis::io::detail_vtk::quantityOf(d.vectorName);
+            return f;
+        };
+        std::shared_ptr<vis::VectorField3D> field;
+        if (extension == ".vtk") {
+            auto r = vis::io::readVtk(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            field = uniformVectors(*r.value);
+            if (!field) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no vectors on a structured grid (it is " + r.value->dataset + ")");
+            }
+        } else if (extension == ".vti" || extension == ".vtr" || extension == ".vts") {
+            auto r = vis::io::readVtkXml(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            field = uniformVectors(*r.value);
+            if (!field) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no point or cell vectors");
+            }
+            field->unit = r.value->vectorUnit;
+        } else {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown vector field file type '" + extension + "' (.vtk, .vti, .vtr, .vts)");
+        }
+        field->touch();
+        const vtv_vector_field id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->fields.emplace(id, std::move(field));
+        *out = id;
+        return VT_OK;
+    });
+}
+
 vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field field, const vtv_vector_field_desc* desc)
 {
     return guarded([&]() -> vt_status {
@@ -672,6 +733,7 @@ vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field fiel
         replacement.unit = std::move(target->unit);
         replacement.axisNames = std::move(target->axisNames);
         replacement.axisUnits = std::move(target->axisUnits);
+        replacement.domain.origin = target->domain.origin;   // set by vtv_data_set_origin
         *target = std::move(replacement);
         return VT_OK;
     });
@@ -802,6 +864,57 @@ vt_status vtv_derived_field_compute(vt_engine* engine, const vt_entity entity)
             return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no derivedField");
         }
         derived->computeNow();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_isosurface_compute_lic(vt_engine* engine, const vt_entity entity)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* surface = viz<vis::Isosurface>(*e);
+        if (!surface) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface");
+        }
+        surface->computeLicNow();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_particles_reset(vt_engine* engine, const vt_entity entity)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* particles = viz<vis::Particles>(*e);
+        if (!particles) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no particles");
+        }
+        particles->reset();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_particles_step(vt_engine* engine, const vt_entity entity, const float field_time)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* particles = viz<vis::Particles>(*e);
+        if (!particles) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no particles");
+        }
+        if (!std::isfinite(field_time) || field_time < 0.0f) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "a step is a finite time of 0 or more");
+        }
+        particles->step(field_time);
         return VT_OK;
     });
 }
@@ -1211,6 +1324,7 @@ vt_status vtv_pathlines_set_fields(vt_engine* engine, const vt_entity entity, co
             series.push_back(std::move(f));
             at.push_back(times[i]);
         }
+        if (auto* streaks = alsoStreaks(*e, paths)) streaks->setFields(series, at);
         if (!paths->setFields(std::move(series), std::move(at))) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "the series' times must be finite and strictly increasing");
         }
@@ -1229,9 +1343,10 @@ vt_status vtv_entity_set_seeds(vt_engine* engine, const vt_entity entity, const 
         auto* lines = viz<vis::Streamlines>(*e);
         auto* paths = pathsOf(*e);
         auto* surface = viz<vis::StreamSurfaceComponent>(*e);
-        if (!lines && !paths && !surface) {
+        auto* particles = viz<vis::Particles>(*e);
+        if (!lines && !paths && !surface && !particles) {
             return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) +
-                " has no streamlines, pathlines, streaklines or streamSurface");
+                " has no streamlines, pathlines, streaklines, streamSurface or particles");
         }
         if (count > 0 && !seeds) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "no seeds");
@@ -1258,6 +1373,8 @@ vt_status vtv_entity_set_seeds(vt_engine* engine, const vt_entity entity, const 
         }
         if (lines) lines->setSeeds(points);
         if (paths) paths->setSeeds(points);
+        if (auto* streaks = alsoStreaks(*e, paths)) streaks->setSeeds(points);
+        if (particles) particles->setSeeds(points);
         if (surface) surface->setSeeds(points);
         return VT_OK;
     });
@@ -1365,13 +1482,13 @@ namespace
         if (const auto it = volumes->tensors.find(data); it != volumes->tensors.end()) {
             keep = it->second;
             domain = &it->second->domain;
-            touch = [] {};
+            touch = [t = it->second] { ++t->version; };
             return VT_OK;
         }
         if (const auto it = volumes->grids.find(data); it != volumes->grids.end()) {
             keep = it->second.field;
             domain = &it->second.field->domain;
-            touch = [] {};
+            touch = [g = it->second.field] { ++g->version; };
             return VT_OK;
         }
         return fail(VT_ERROR_NOT_FOUND, "no volume, field or grid " + std::to_string(data) + " in this engine");
@@ -1504,6 +1621,7 @@ vt_status vtv_entity_set_color_volume(vt_engine* engine, const vt_entity entity,
         }
         if (lines) lines->setColorVolume(source);
         if (paths) paths->setColorVolume(source);
+        if (auto* streaks = alsoStreaks(*e, paths)) streaks->setColorVolume(source);
         return VT_OK;
     });
 }
@@ -2386,6 +2504,7 @@ vt_status vtv_entity_set_selection(vt_engine* engine, const vt_entity entity, co
         }
         if (lines) lines->setSelection(source);
         if (paths) paths->setSelection(source);
+        if (auto* streaks = alsoStreaks(*e, paths)) streaks->setSelection(source);
         return VT_OK;
     });
 }

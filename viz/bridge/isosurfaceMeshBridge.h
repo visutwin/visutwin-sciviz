@@ -175,6 +175,8 @@ namespace vis
         material->setUseMetalness(true);
         material->setGloss(matParams.gloss);
         material->setTwoSidedLighting(matParams.twoSidedLighting);
+        // Lit on both sides only if both are drawn.
+        material->setCullMode(matParams.twoSidedLighting ? visutwin::canvas::CullMode::CULLFACE_NONE : visutwin::canvas::CullMode::CULLFACE_BACK);
 
         // setAlphaMode(BLEND), not setTransparent(): it also sets blend state and disables depth
         // write, so overlapping translucent surfaces blend instead of occluding.
@@ -201,10 +203,6 @@ namespace vis
             return nullptr;
         }
 
-        return new visutwin::canvas::MeshInstance(
-            bridgeResult.mesh.get(),
-            bridgeResult.material.get(),
-            node
-        );
+        return new visutwin::canvas::MeshInstance(bridgeResult.mesh, bridgeResult.material, node);
     }
 }

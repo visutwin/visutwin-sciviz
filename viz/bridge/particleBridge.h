@@ -178,6 +178,8 @@ namespace vis
         result.material->setUseMetalness(true);
         result.material->setGloss(matParams.gloss);
         result.material->setTwoSidedLighting(matParams.twoSidedLighting);
+        // Lit on both sides only if both are drawn.
+        result.material->setCullMode(matParams.twoSidedLighting ? visutwin::canvas::CullMode::CULLFACE_NONE : visutwin::canvas::CullMode::CULLFACE_BACK);
 
         result.material->setShaderVariantKey(
             result.material->shaderVariantKey() | kShaderVariantVertexColors);
@@ -306,8 +308,7 @@ namespace vis
         visutwin::canvas::Entity* node = nullptr)
     {
         if (!result.mesh || !result.material) return nullptr;
-        auto* mi = new visutwin::canvas::MeshInstance(
-            result.mesh.get(), result.material.get(), node);
+        auto* mi = new visutwin::canvas::MeshInstance(result.mesh, result.material, node);
         mi->setCastShadows(false);
         return mi;
     }

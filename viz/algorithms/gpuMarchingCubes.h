@@ -73,17 +73,32 @@ float value(int3 p)
     return volume.Load(int4(clamp(p, int3(0, 0, 0), int3(params.dims.xyz) - 1), 0));
 }
 
-// Central differences in world units, one-sided at the walls.
+// Missing samples are uploaded far below any data.
+static const float kMissingBelow = -1.0e30;
+
+// A central difference along one axis in world units, one-sided at a wall or beside a missing sample.
+float slope(int3 p, int3 axis, float spacing)
+{
+    int3 lo = max(p - axis, int3(0, 0, 0));
+    int3 hi = min(p + axis, int3(params.dims.xyz) - 1);
+    float a = value(lo);
+    float b = value(hi);
+    if (a < kMissingBelow) {
+        lo = p;
+        a = value(p);
+    }
+    if (b < kMissingBelow) {
+        hi = p;
+        b = value(p);
+    }
+    const int3 d = hi - lo;
+    return (b - a) / (max(float(d.x + d.y + d.z), 1.0) * spacing);
+}
+
 float3 gradient(int3 p)
 {
-    const int3 last = int3(params.dims.xyz) - 1;
-    const int3 lo = max(p - 1, int3(0, 0, 0));
-    const int3 hi = min(p + 1, last);
-    const float3 span = max(float3(hi - lo), float3(1.0, 1.0, 1.0)) * params.spacing.xyz;
-    return float3(
-        value(int3(hi.x, p.y, p.z)) - value(int3(lo.x, p.y, p.z)),
-        value(int3(p.x, hi.y, p.z)) - value(int3(p.x, lo.y, p.z)),
-        value(int3(p.x, p.y, hi.z)) - value(int3(p.x, p.y, lo.z))) / span;
+    return float3(slope(p, int3(1, 0, 0), params.spacing.x), slope(p, int3(0, 1, 0), params.spacing.y),
+        slope(p, int3(0, 0, 1), params.spacing.z));
 }
 
 [shader("compute")]
@@ -98,11 +113,16 @@ void marchingCubesMain(uint3 id : SV_DispatchThreadID)
 
     float v[8];
     uint cubeIndex = 0u;
+    bool gap = false;
     for (int c = 0; c < 8; ++c) {
         v[c] = value(cell + kCorner[c]);
+        gap = gap || v[c] < kMissingBelow;
         if (v[c] >= iso) {
             cubeIndex |= 1u << uint(c);
         }
+    }
+    if (gap) {
+        return;     // as on the CPU: a cell touching a missing sample has no surface in it
     }
     const uint row = cubeIndex * 16u;
 
@@ -266,6 +286,7 @@ void marchingCubesMain(uint3 id : SV_DispatchThreadID)
 
     private:
         static constexpr int kBytesPerVertex = 56;   // 14 floats
+        static constexpr float kMissingAs = -3.0e38f;   // below the kernel's kMissingBelow
 
         static std::shared_ptr<visutwin::canvas::VertexFormat> vertexFormat()
         {
@@ -277,7 +298,7 @@ void marchingCubesMain(uint3 id : SV_DispatchThreadID)
             // Versions are process-unique (Volume3D::touch); 0 means unstamped and is re-uploaded every time.
             if (volumeTexture_ && volume.version != 0 && cachedVersion_ == volume.version) return;
 
-            volumeTexture_ = VolumeTexture3D::createFrom(volume, device_);
+            volumeTexture_ = VolumeTexture3D::createFrom(volume, device_, kMissingAs);
             cachedVersion_ = volume.version;
         }
 
@@ -362,6 +383,8 @@ void marchingCubesMain(uint3 id : SV_DispatchThreadID)
             material->setUseMetalness(true);
             material->setGloss(matParams.gloss);
             material->setTwoSidedLighting(matParams.twoSidedLighting);
+            // Lit on both sides only if both are drawn.
+            material->setCullMode(matParams.twoSidedLighting ? visutwin::canvas::CullMode::CULLFACE_NONE : visutwin::canvas::CullMode::CULLFACE_BACK);
             // As the CPU path (createIsosurfaceMesh): translucent surfaces blend.
             if (matParams.opacity < 1.0f) {
                 material->setOpacity(matParams.opacity);

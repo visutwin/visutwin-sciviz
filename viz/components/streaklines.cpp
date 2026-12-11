@@ -61,6 +61,9 @@ namespace vis
             bool lost = false;
             while (t < now && !lost) {
                 const float step = std::min(h, now - t);
+                if (!(t + step > t)) {
+                    break;   // below a float's resolution at t: it would never arrive
+                }
                 const Vec3f k1 = sample(p, t);
                 const Vec3f a{p[0] + 0.5f * step * k1[0], p[1] + 0.5f * step * k1[1], p[2] + 0.5f * step * k1[2]};
                 const Vec3f k2 = sample(a, t + 0.5f * step);

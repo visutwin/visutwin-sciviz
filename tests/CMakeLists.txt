@@ -82,11 +82,6 @@ visutwin_viz_add_unit_test(visutwin-viz-numerical-regression-tests numerical-reg
 visutwin_viz_add_unit_test(visutwin-viz-core-types-regression-tests core-types-regression
     coreTypesRegressionTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-untrusted-input-tests untrusted-input untrustedInputTests.cpp)
-# Its loader half (DDS, PVM, DEM, FlyWire, Isabel) logs through spdlog: built when there is one.
-find_package(spdlog CONFIG QUIET)
-if(TARGET spdlog::spdlog)
-    target_link_libraries(visutwin-viz-untrusted-input-tests PRIVATE spdlog::spdlog)
-endif()
 visutwin_viz_add_unit_test(visutwin-viz-temporal-tests temporal temporalTests.cpp)
 visutwin_viz_add_unit_test(visutwin-viz-time-series-tests time-series timeSeriesTests.cpp LABELS insitu)
 target_link_libraries(visutwin-viz-time-series-tests PRIVATE visutwin::viz-insitu)
@@ -134,5 +129,8 @@ if(TARGET visutwin-viz)
         endif()
         add_test(NAME viz-capi-gpu COMMAND visutwin-viz-capi-gpu-tests)
         set_tests_properties(viz-capi-gpu PROPERTIES LABELS gpu)
+        # Again as a device that cannot filter float textures would draw it: texels blended in the shaders.
+        add_test(NAME viz-capi-gpu-float-blend COMMAND visutwin-viz-capi-gpu-tests)
+        set_tests_properties(viz-capi-gpu-float-blend PROPERTIES LABELS gpu ENVIRONMENT "VISUTWIN_VIZ_FLOAT_FILTER=manual")
     endif()
 endif()

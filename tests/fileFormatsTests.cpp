@@ -140,9 +140,44 @@ int main()
         check(r && r.value->data == std::vector<float>{0.5f, -1000.0f, 7.0f}, "text encoding");
     }
     {
-        write("gz.nrrd", "NRRD0004\ntype: float\ndimension: 3\nsizes: 1 1 1\nencoding: gzip\nendian: little\n\nxxxx");
+        // gzip of eight floats 0, 1.5, ... (made with a file name in its header), and of 4096 floats
+        // (i * 7) % 13 at level 9: fixed and dynamic Huffman blocks.
+        const std::vector<uint8_t> small = {
+            0x1f, 0x8b, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x64, 0x61, 0x74, 0x61, 0x2e, 0x72, 0x61, 0x77, 0x00, 0x63,
+            0x60, 0x00, 0x81, 0x03, 0xf6, 0x0c, 0x0c, 0x0e, 0x0e, 0x0c, 0x0c, 0x13, 0x80, 0xf8, 0x00, 0x10, 0x7f, 0x00, 0x62, 0x01,
+            0x47, 0x06, 0x06, 0x0d, 0x47, 0x00, 0x97, 0xe7, 0x0c, 0xed, 0x20, 0x00, 0x00, 0x00,
+        };
+        const std::vector<uint8_t> large = {
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xed, 0xcb, 0x41, 0x11, 0x80, 0x30, 0x0c, 0x44, 0xd1, 0x48,
+            0x40, 0x02, 0x12, 0x70, 0xd0, 0xe0, 0xac, 0x52, 0x2a, 0x05, 0x29, 0x95, 0xc2, 0xe2, 0x81, 0xe3, 0xcb, 0x4c, 0xe6, 0xef,
+            0xe5, 0x55, 0x7d, 0xb7, 0xbb, 0x6a, 0x8e, 0x8c, 0x3b, 0x9f, 0x7d, 0xa4, 0x9d, 0x9e, 0xe9, 0x4c, 0xaf, 0x74, 0xa5, 0x9d,
+            0x3e, 0x5d, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30,
+            0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3,
+            0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0x30, 0x0c, 0xc3, 0xfc, 0x6a, 0x5e, 0x72, 0xf7, 0x28, 0x31, 0x00, 0x40, 0x00, 0x00,
+        };
+        const std::string head = "NRRD0004\ntype: float\ndimension: 3\nencoding: gzip\nendian: little\n";
+        write("gz.nrrd", head + "sizes: 2 2 2\n\n", small);
         const auto r = readNrrd(file("gz.nrrd"));
-        check(!r && r.error.find("zlib") != std::string::npos, "gzip is refused, saying why");
+        check(r && r.value->data == std::vector<float>{0.0f, 1.5f, 3.0f, 4.5f, 6.0f, 7.5f, 9.0f, 10.5f}, "gzip encoding");
+        write("gz16.nrrd", head + "sizes: 16 16 16\n\n", large);
+        const auto big = readNrrd(file("gz16.nrrd"));
+        bool same = big && big.value->data.size() == 4096;
+        for (size_t i = 0; same && i < 4096; ++i) same = big.value->data[i] == static_cast<float>((i * 7) % 13);
+        check(same, "and a stream of dynamic Huffman blocks");
+        auto bad = small;
+        bad[bad.size() - 6] ^= 1u;   // in its CRC-32
+        write("gzbad.nrrd", head + "sizes: 2 2 2\n\n", bad);
+        const auto refused = readNrrd(file("gzbad.nrrd"));
+        check(!refused && refused.error.find("checksum") != std::string::npos, "a stream that fails its checksum is refused");
+        write("gzshort.nrrd", head + "sizes: 2 2 4\n\n", small);
+        write("gzlong.nrrd", head + "sizes: 2 2 1\n\n", small);
+        write("gzcut.nrrd", head + "sizes: 2 2 2\n\n", std::vector<uint8_t>(small.begin(), small.begin() + 30));
+        write("gzhuge.nrrd", head + "sizes: 1000 1000 1000\n\n", small);
+        check(!readNrrd(file("gzshort.nrrd")) && !readNrrd(file("gzlong.nrrd")) && !readNrrd(file("gzcut.nrrd")),
+            "and so is one holding fewer or more samples than the sizes say, or cut off");
+        check(!readNrrd(file("gzhuge.nrrd")), "a billion samples from a tiny stream are refused before allocating");
+        write("bz.nrrd", "NRRD0004\ntype: float\ndimension: 3\nsizes: 1 1 1\nencoding: bzip2\nendian: little\n\nxxxx");
+        check(!readNrrd(file("bz.nrrd")), "bzip2 is refused");
         write("huge.nrrd", "NRRD0004\ntype: float\ndimension: 3\nsizes: 100000 100000 100000\nencoding: raw\nendian: little\n\nxxxx");
         check(!readNrrd(file("huge.nrrd")), "absurd sizes in a tiny file are refused before allocating");
         write("short.nrrd", "NRRD0004\ntype: float\ndimension: 3\nsizes: 4 4 4\nencoding: raw\nendian: little\n\nxxxx");
@@ -234,6 +269,17 @@ int main()
         const auto rf = readVtk(file("f.vtk"));
         check(rf && rf.value->vectorField && rf.value->vectorField->values == f.values && rf.value->vectorField->dims == f.dims,
             "structured points: a vector field round trip" + mode);
+
+        TensorField3D t;
+        t.dims = {2, 2, 2};
+        t.domain = {{0, 0, 0}, {1, 1, 1}};
+        t.values.resize(8);
+        for (size_t i = 0; i < 8; ++i) t.values[i] = {1.0f + float(i), 2.0f, 3.0f, 0.5f * float(i), -0.25f, 4.0f};
+        writeVtk(file("t.vtk"), t, binary, "stress");
+        const auto rt = readVtk(file("t.vtk"));
+        check(rt && rt.value->tensorField && rt.value->tensorField->valid() && rt.value->tensorField->values == t.values &&
+                  rt.value->tensorName == "stress" && !rt.value->volume,
+            "structured points: a tensor field round trip" + mode);
 
         const auto g = sampleUnstructured();
         writeVtk(file("g.vtk"), g, binary, "t");
@@ -333,6 +379,88 @@ int main()
         check(rf && rf.value->vectorField && !rf.value->volume && rf.value->vectorField->values == f.values &&
                   rf.value->vectorField->dims == f.dims && rf.value->vectorField->quantity.empty(),
             "image data: a vector field round trip" + mode);
+
+        RectilinearScalarField3D rs;
+        rs.xCoords = {0.0f, 0.5f, 2.0f};
+        rs.yCoords = {-1.0f, 1.0f};
+        rs.zCoords = {0.0f, 3.0f};
+        for (int i = 0; i < 12; ++i) rs.values.push_back(float(i) * 0.25f);
+        rs.values[5] = std::numeric_limits<float>::quiet_NaN();
+        rs.updateDomain();
+        writeVtr(file("rs.vtr"), rs, binary, "depth");
+        const auto rr = readVtkXml(file("rs.vtr"));
+        const auto& gr = rr.value ? rr.value->rectilinearScalars : nullptr;
+        bool sameValues = gr && gr->values.size() == rs.values.size();
+        for (size_t i = 0; sameValues && i < rs.values.size(); ++i) {
+            sameValues = gr->values[i] == rs.values[i] || (std::isnan(gr->values[i]) && std::isnan(rs.values[i]));
+        }
+        check(sameValues && gr->xCoords == rs.xCoords && gr->yCoords == rs.yCoords && gr->zCoords == rs.zCoords &&
+                  rr.value->scalarName == "depth" && rr.value->dataset == "RectilinearGrid",
+            "rectilinear: a scalar grid round trip, a NaN included" + mode);
+
+        RectilinearVectorField3D rv;
+        rv.xCoords = rs.xCoords, rv.yCoords = rs.yCoords, rv.zCoords = rs.zCoords;
+        for (int i = 0; i < 12; ++i) rv.values.push_back({float(i), 1.0f, -float(i)});
+        rv.domain.origin = {500000.0, 6000000.0, 0.0};   // far from zero: written in doubles
+        rv.updateDomain();
+        writeVtr(file("rv.vtr"), rv, binary);
+        const auto rrv = readVtkXml(file("rv.vtr"));
+        const auto& gv = rrv.value ? rrv.value->rectilinearVectors : nullptr;
+        check(gv && gv->values == rv.values && gv->domain.origin[0] + double(gv->xCoords[1]) == 500000.5 &&
+                  gv->domain.origin[1] + double(gv->yCoords[0]) == 5999999.0 && rrv.value->vectorName == "vectors",
+            "rectilinear: a vector grid far from zero keeps its place" + mode);
+
+        CurvilinearScalarField3D cs;
+        cs.dims = {3, 2, 2};
+        for (int k = 0; k < 2; ++k)
+            for (int j = 0; j < 2; ++j)
+                for (int i = 0; i < 3; ++i) {
+                    cs.positions.push_back({float(i) + 0.25f * float(j), float(j), float(k) + 0.125f * float(i)});
+                    cs.values.push_back(float(i + 10 * j + 100 * k));
+                }
+        cs.updateDomain();
+        writeVts(file("cs.vts"), cs, binary, "t");
+        const auto rc = readVtkXml(file("cs.vts"));
+        const auto& gc = rc.value ? rc.value->curvilinearScalars : nullptr;
+        check(gc && gc->dims == cs.dims && gc->positions == cs.positions && gc->values == cs.values && rc.value->dataset == "StructuredGrid",
+            "curvilinear: a scalar grid round trip" + mode);
+
+        CurvilinearVectorField3D cv;
+        cv.dims = cs.dims;
+        cv.positions = cs.positions;
+        for (size_t i = 0; i < cs.positions.size(); ++i) cv.values.push_back({float(i), 0.5f, 2.0f});
+        cv.updateDomain();
+        writeVts(file("cv.vts"), cv, binary, "u");
+        const auto rcv = readVtkXml(file("cv.vts"));
+        check(rcv && rcv.value->curvilinearVectors && rcv.value->curvilinearVectors->values == cv.values &&
+                  rcv.value->curvilinearVectors->positions == cv.positions,
+            "curvilinear: a vector grid round trip" + mode);
+
+        const auto us = sampleUnstructured();
+        writeVtu(file("us.vtu"), us, binary, "t");
+        const auto ru = readVtkXml(file("us.vtu"));
+        const auto& gu = ru.value ? ru.value->unstructuredScalars : nullptr;
+        check(gu && gu->positions == us.positions && gu->values == us.values && gu->connectivity == us.connectivity &&
+                  gu->cells.size() == 2 && gu->cells[0].type == CellType::Hexahedron && gu->cells[1].type == CellType::Tetrahedron &&
+                  gu->cells[1].offset == 8,
+            "unstructured: hexahedron and tetrahedron round trip" + mode);
+
+        UnstructuredVectorField3D uv;
+        uv.positions = us.positions;
+        uv.cells = us.cells;
+        uv.connectivity = us.connectivity;
+        for (size_t i = 0; i < us.positions.size(); ++i) uv.values.push_back({float(i), -1.0f, 0.0f});
+        uv.updateDomain();
+        writeVtu(file("uv.vtu"), uv, binary);
+        const auto ruv = readVtkXml(file("uv.vtu"));
+        check(ruv && ruv.value->unstructuredVectors && ruv.value->unstructuredVectors->values == uv.values &&
+                  ruv.value->unstructuredVectors->cells.size() == 2,
+            "unstructured: a vector grid round trip" + mode);
+
+        std::string why;
+        check(!writeVtr(file("bad.vtr"), RectilinearScalarField3D{}, binary, {}, &why) && !why.empty() &&
+                  !writeVts(file("bad.vts"), CurvilinearScalarField3D{}, binary) && !writeVtu(file("bad.vtu"), UnstructuredScalarField3D{}, binary),
+            "an empty grid is not written" + mode);
     }
     {
         // Appended raw data, big-endian, 32-bit headers; two scalar arrays, a vector array, cell
@@ -588,6 +716,23 @@ int main()
                                "ORIGIN 0 0 0\nSPACING 1 1 1\nCELL_DATA 3\nSCALARS c float 1\nLOOKUP_TABLE default\n1 2 3\n");
         const auto rx = readVtk(file("bad-cells.vtk"));
         check(!rx && rx.error.find("cell data") != std::string::npos, "CELL_DATA of the wrong count is refused");
+
+        const std::string head = "# vtk DataFile Version 5.1\ntensors\nASCII\nDATASET STRUCTURED_POINTS\nDIMENSIONS 2 1 1\n"
+                                 "ORIGIN 0 0 0\nSPACING 1 1 1\n";
+        write("t9.vtk", head + "POINT_DATA 2\nTENSORS s float\n1 2 3\n4 5 6\n7 8 9\n\n1 0 0\n0 1 0\n0 0 1\n");
+        const auto t9 = readVtk(file("t9.vtk"));
+        check(t9 && t9.value->tensorField && t9.value->tensorField->values[0] == Vec6f{1, 5, 9, 3, 5, 7} &&
+                  t9.value->tensorField->values[1] == Vec6f{1, 1, 1, 0, 0, 0},
+            "legacy: TENSORS are read as their symmetric part");
+        write("t6.vtk", head + "POINT_DATA 2\nTENSORS6 s float\n1 2 3 4 5 6\n0 0 0 0 0 0\n");
+        const auto t6 = readVtk(file("t6.vtk"));
+        check(t6 && t6.value->tensorField && t6.value->tensorField->values[0] == Vec6f{1, 2, 3, 4, 6, 5},
+            "legacy: TENSORS6 (XX YY ZZ XY YZ XZ) are reordered");
+        write("tshort.vtk", head + "POINT_DATA 2\nTENSORS s float\n1 2 3 4 5 6 7 8 9\n");
+        check(!readVtk(file("tshort.vtk")), "legacy: TENSORS cut short are refused");
+        write("tboth.vtk", head + "POINT_DATA 2\nSCALARS a float 1\nLOOKUP_TABLE default\n1 2\nTENSORS6 s float\n1 2 3 4 5 6\n0 0 0 0 0 0\n");
+        const auto tb = readVtk(file("tboth.vtk"));
+        check(tb && tb.value->volume && tb.value->tensorField, "legacy: tensors beside scalars are both read");
     }
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();

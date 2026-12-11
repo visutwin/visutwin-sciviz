@@ -442,7 +442,7 @@ namespace vis
         /// Binds and listens (no client yet). boundPort() then says which port.
         bool listen()
         {
-            if (listenFd_.load() >= 0) return true;
+            if (listener()) return true;
             interrupted_.store(false);
             std::string why;
             addrinfo* list = detail::resolve(config_.host, config_.port, true, why);
@@ -457,7 +457,8 @@ namespace vis
                 ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
                 if (::bind(fd, a->ai_addr, a->ai_addrlen) == 0 && ::listen(fd, 4) == 0) {
                     ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-                    listenFd_.store(fd);
+                    const std::lock_guard lock(listenMutex_);
+                    listener_ = std::make_shared<Listener>(fd);
                     break;
                 }
                 why = std::string("cannot listen on ") + config_.host + ":" + std::to_string(config_.port) + ": " +
@@ -465,7 +466,7 @@ namespace vis
                 ::close(fd);
             }
             ::freeaddrinfo(list);
-            if (listenFd_.load() >= 0) return true;
+            if (listener()) return true;
             setError(std::move(why));
             return false;
         }
@@ -475,7 +476,8 @@ namespace vis
         {
             sockaddr_storage addr{};
             socklen_t len = sizeof(addr);
-            const int fd = listenFd_.load();
+            const auto listening = listener();
+            const int fd = listening ? listening->fd : -1;
             if (fd < 0 || ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) return 0;
             if (addr.ss_family == AF_INET) return ntohs(reinterpret_cast<sockaddr_in*>(&addr)->sin_port);
             if (addr.ss_family == AF_INET6) return ntohs(reinterpret_cast<sockaddr_in6*>(&addr)->sin6_port);
@@ -486,9 +488,10 @@ namespace vis
         /// the wait goes on) or until interrupt(). False when interrupted or not listening.
         bool accept()
         {
-            for (int listening = listenFd_.load(); listening >= 0 && !interrupted_.load(); listening = listenFd_.load()) {
-                if (!detail::waitFor(listening, POLLIN, 1000, &interrupted_)) continue;
-                const int fd = ::accept(listening, nullptr, nullptr);
+            // Each pass holds the listener, so a close() meanwhile cannot hand its descriptor to another socket.
+            for (auto listening = listener(); listening && !interrupted_.load(); listening = listener()) {
+                if (!detail::waitFor(listening->fd, POLLIN, 1000, &interrupted_)) continue;
+                const int fd = ::accept(listening->fd, nullptr, nullptr);
                 if (fd < 0) continue;
                 conn_.adopt(fd, config_);
                 if (handshake()) {
@@ -525,8 +528,9 @@ namespace vis
             interrupted_.store(true);
             open_.store(false);
             conn_.reset();
-            // Atomic: another thread may still be in accept() (it then sees -1 and leaves).
-            if (const int fd = listenFd_.exchange(-1); fd >= 0) ::close(fd);
+            // Closed when the last holder lets go: another thread may still be in accept().
+            const std::lock_guard lock(listenMutex_);
+            listener_.reset();
         }
 
         [[nodiscard]] bool isOpen() const override { return open_.load(); }
@@ -627,7 +631,24 @@ namespace vis
         }
 
         NetworkConfig config_;
-        std::atomic<int> listenFd_{-1};
+        /// Owns the listening descriptor: closed when the last user lets go.
+        struct Listener
+        {
+            explicit Listener(const int f) : fd(f) {}
+            Listener(const Listener&) = delete;
+            Listener& operator=(const Listener&) = delete;
+            ~Listener() { ::close(fd); }
+            const int fd;
+        };
+
+        [[nodiscard]] std::shared_ptr<Listener> listener() const
+        {
+            const std::lock_guard lock(listenMutex_);
+            return listener_;
+        }
+
+        mutable std::mutex listenMutex_;
+        std::shared_ptr<Listener> listener_;
         detail::Connection conn_;
         std::atomic<bool> open_{false};
         std::atomic<bool> interrupted_{false};

@@ -387,6 +387,12 @@ namespace vis
     VolumeRender::~VolumeRender()
     {
         releaseDepthRequest();
+        // The material keeps raw pointers to the textures, and a mesh instance may outlive us.
+        if (_material) {
+            _material->setBaseColorTexture(nullptr);
+            _material->setEmissiveTexture(nullptr);
+            _material->clearComponentTextures();
+        }
     }
 
     void VolumeRender::setVolume(std::shared_ptr<const Volume3D> volume)
@@ -608,7 +614,8 @@ namespace vis
         _occupancyTexture.reset();
         _occupancyKey.clear();
         _gradientUploaded = 0;
-        _composed = std::make_shared<ComposedVolumeShader>(composeVolumeShader(components));
+        _composed = std::make_shared<ComposedVolumeShader>(
+            composeVolumeShader(components, blendsFloatTexels(engine->graphicsDevice().get())));
         _components = std::move(components);   // the composed shader points at them
         if (!_composed->error.empty()) {
             spdlog::warn("[volumeRender] {}", _composed->error);
@@ -685,8 +692,9 @@ namespace vis
             _uploadedNext = nullptr;
         }
         if (_volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
-            _volumeTexture = sharedVolumeTexture(_volume, device);
-            _material->setBaseColorTexture(_volumeTexture ? _volumeTexture->texture.get() : nullptr);
+            auto uploaded = sharedVolumeTexture(_volume, device);
+            _material->setBaseColorTexture(uploaded ? uploaded->texture.get() : nullptr);
+            _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
         }
@@ -711,8 +719,9 @@ namespace vis
         const bool windowMoved = _opacityFrom == OpacityFrom::Function && !_opacity.empty() && _opacitySpace == StopSpace::Values &&
                                  (window[0] != _uploadedWindow[0] || window[1] != _uploadedWindow[1]);
         if (_uploadedTransfer != _transferVersion || windowMoved || !_transferTexture) {
-            _transferTexture = lookupTexture(device, transferTable(), kTransferTexels, 1, "VolumeTransfer");
-            _material->setEmissiveTexture(_transferTexture.get());
+            auto fresh = lookupTexture(device, transferTable(), kTransferTexels, 1, "VolumeTransfer");
+            _material->setEmissiveTexture(fresh.get());
+            _transferTexture = std::move(fresh);    // after the rebind: frees the old one
             _uploadedTransfer = _transferVersion;
             _uploadedWindow[0] = window[0];
             _uploadedWindow[1] = window[1];

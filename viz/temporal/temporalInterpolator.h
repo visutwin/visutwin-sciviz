@@ -48,7 +48,8 @@ namespace vis
         /// t in timestep units (5.3 = 30% between steps 5 and 6).
         [[nodiscard]] std::shared_ptr<T> interpolate(double t) const
         {
-            t = std::clamp(t, 0.0, static_cast<double>(totalTimesteps_ - 1));
+            // NaN passes through clamp, and casting it to int is UB.
+            t = std::isnan(t) ? 0.0 : std::clamp(t, 0.0, static_cast<double>(totalTimesteps_ - 1));
 
             switch (mode_) {
                 case TemporalInterpolation::Nearest:
@@ -63,7 +64,8 @@ namespace vis
 
         [[nodiscard]] std::pair<int, int> bracketingIndices(double t) const
         {
-            const int lo = std::clamp(static_cast<int>(std::floor(t)), 0, totalTimesteps_ - 1);
+            const double last = static_cast<double>(totalTimesteps_ - 1);
+            const int lo = static_cast<int>(std::isnan(t) ? 0.0 : std::clamp(std::floor(t), 0.0, last));
             const int hi = std::clamp(lo + 1, 0, totalTimesteps_ - 1);
             return {lo, hi};
         }
@@ -134,11 +136,7 @@ namespace vis
             const Volume3D& d0, const Volume3D& d1,
             const Volume3D& d2, const Volume3D& d3, float a)
         {
-            auto result = std::make_shared<Volume3D>();
-            result->dims = d1.dims;
-            result->spacing = d1.spacing;
-            result->domain = d1.domain;
-            result->data.resize(d1.data.size());
+            auto result = std::make_shared<Volume3D>(d1);   // with its quantity, unit and axes
 
             // Catmull-Rom weights
             const float a2 = a * a;
@@ -153,6 +151,15 @@ namespace vis
                 result->data[i] = w0 * d0.data[i] + w1 * d1.data[i] +
                                   w2 * d2.data[i] + w3 * d3.data[i];
             }
+            // A sample missing in any of the four is missing in the result.
+            for (const Volume3D* d : {&d0, &d2, &d3}) {
+                if (!d->hasMissing()) continue;
+                if (result->missing.empty()) {
+                    result->missing = d->missing;
+                } else {
+                    for (size_t i = 0; i < count; ++i) result->missing[i] |= d->missing[i];
+                }
+            }
 
             result->touch();
             return result;
@@ -162,10 +169,7 @@ namespace vis
             const VectorField3D& d0, const VectorField3D& d1,
             const VectorField3D& d2, const VectorField3D& d3, float a)
         {
-            auto result = std::make_shared<VectorField3D>();
-            result->dims = d1.dims;
-            result->domain = d1.domain;
-            result->resize(d1.dims);
+            auto result = std::make_shared<VectorField3D>(d1);   // with its quantity, unit and axes
 
             const float a2 = a * a;
             const float a3 = a2 * a;
@@ -182,7 +186,7 @@ namespace vis
                 }
             }
 
-            ++result->version;
+            result->touch();
             return result;
         }
 

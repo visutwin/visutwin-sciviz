@@ -32,6 +32,8 @@
 #include <string_view>
 #include <vector>
 
+#include "floatTexelBlend.h"
+
 namespace vis
 {
     enum class VolumeShaderSlot
@@ -61,6 +63,7 @@ namespace vis
         };
         std::string name;   ///< Names its macro: letters, digits and underscores.
         Kind kind = Kind::Volume;
+        bool nearest = false;   ///< A volume read texel by texel, never blended in the shader.
     };
 
     class VolumeShaderComponent
@@ -167,19 +170,20 @@ VT_DECLARE_BINDLESS_TABLE
 VT_DECLARE_MAP_LANES
 VT_DECLARE_sceneDepthGrab
 [[vk::binding(13, 3)]] SamplerState nearestClampSampler : register(s8);
+//@FILTER
 
 float vizVolume(float3 uvw)
 {
-    const float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
+    const float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw);
     if (volumeData.clipMax.w <= 0.0) {
         return value;
     }
     // Between two frames: missing where either is.
-    const float next = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, uvw, 0.0).r;
+    const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw);
     return min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, volumeData.clipMax.w);
 }
 #define VIZ_VOLUME(uvw) vizVolume(uvw)
-#define VIZ_TRANSFER(s) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_emissiveMap, float2(s, 0.5), 0.0)
+#define VIZ_TRANSFER(s) vizSampleFlat(VT_MAP_LANE_emissiveMap, float2(s, 0.5))
 //@TEXTURES
 
 //@DECLARATIONS
@@ -298,8 +302,9 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     inline constexpr size_t kVolumeShaderTextureSlotCount = std::size(detail_volumeShader::kTextureLanes);
 
     /// The shader source for a list of components (null entries skipped); nothing is compiled here.
+    /// `blendFloatTexels` is for a device that cannot filter float textures (floatTexelBlend.h).
     [[nodiscard]] inline ComposedVolumeShader composeVolumeShader(
-        const std::span<const std::shared_ptr<VolumeShaderComponent>> components)
+        const std::span<const std::shared_ptr<VolumeShaderComponent>> components, const bool blendFloatTexels = false)
     {
         ComposedVolumeShader out;
 
@@ -333,11 +338,16 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
                 const bool volume = texture.kind == VolumeShaderTexture::Kind::Volume;
                 if (lane < kVolumeShaderTextureSlotCount) {
                     const auto& [laneName, slot] = detail_volumeShader::kTextureLanes[lane];
-                    textureDefines += volume
-                        ? "#define VIZ_TEXTURE_" + texture.name + "(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_" + laneName +
-                              ", uvw, 0.0).r    // " + ids[c] + "\n"
-                        : "#define VIZ_TEXTURE_" + texture.name + "(uv) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_" + laneName +
-                              ", uv, 0.0)    // " + ids[c] + "\n";
+                    if (volume && texture.nearest) {
+                        textureDefines += "#define VIZ_TEXTURE_" + texture.name + "(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_" +
+                                          laneName + ", uvw, 0.0).r    // " + ids[c] + "\n";
+                    } else {
+                        textureDefines += volume
+                            ? "#define VIZ_TEXTURE_" + texture.name + "(uvw) vizSampleVolume(VT_MAP_LANE_" + laneName +
+                                  ", uvw)    // " + ids[c] + "\n"
+                            : "#define VIZ_TEXTURE_" + texture.name + "(uv) vizSampleFlat(VT_MAP_LANE_" + laneName +
+                                  ", uv)    // " + ids[c] + "\n";
+                    }
                     out.textures.push_back({unique[c], std::move(texture.name), texture.kind, slot});
                 } else {
                     // Past the last lane: it reads nothing, so the shader still compiles.
@@ -371,6 +381,8 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
         };
 
         out.source = detail_volumeShader::kTemplate;
+        detail_volumeShader::replace(out.source, "//@FILTER\n", floatSamplingSlang(blendFloatTexels));
+        if (blendFloatTexels) out.key += "+blend";
         detail_volumeShader::replace(out.source, "//@UNIFORMS\n", uniformFields);
         detail_volumeShader::replace(out.source, "//@TEXTURES\n", textureDefines);
         detail_volumeShader::replace(out.source, "//@DECLARATIONS\n", slotText(VolumeShaderSlot::Declarations));

@@ -39,6 +39,9 @@
 #include "volumeAxes.h"
 #include "volumeRender.h"
 #include "../data/transferFunctionPresets.h"
+#include "../report.h"
+
+#include "spdlog/spdlog.h"
 
 namespace vis
 {
@@ -1154,6 +1157,11 @@ namespace vis
     {
         static std::once_flag once;
         std::call_once(once, [] {
+            // What the engine-free side reports goes where the engine's own log goes.
+            report::setSink([](const report::Level level, const std::string_view line) {
+                spdlog::log(level == report::Level::Error ? spdlog::level::err
+                    : level == report::Level::Warn ? spdlog::level::warn : spdlog::level::info, "{}", line);
+            });
             auto& registry = PropertyRegistry::instance();
             if (!registry.type("isosurface")) {
                 registerIsosurface(registry);

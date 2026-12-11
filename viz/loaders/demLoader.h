@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include <spdlog/spdlog.h>
+#include "../report.h"
 
 #include "../io/ioCommon.h"
 #include "../types/heightfield2d.h"
@@ -47,12 +47,12 @@ namespace vis
     {
         DemLoadResult result;
 
-        spdlog::info("[DemLoader] Loading: {}", path);
+        report::info("[DemLoader] Loading: {}", path);
 
         std::ifstream file(path);
         if (!file.is_open()) {
             result.error = "Cannot open file: " + path;
-            spdlog::error("[DemLoader] {}", result.error);
+            report::error("[DemLoader] {}", result.error);
             return result;
         }
 
@@ -99,17 +99,17 @@ namespace vis
 
         if (headersParsed < 5) {  // NODATA_value is optional
             result.error = "Incomplete header: parsed " + std::to_string(headersParsed) + " fields";
-            spdlog::error("[DemLoader] {}", result.error);
+            report::error("[DemLoader] {}", result.error);
             return result;
         }
 
         if (hf->cols <= 0 || hf->rows <= 0) {
             result.error = "Invalid dimensions: " + std::to_string(hf->cols) + "x" + std::to_string(hf->rows);
-            spdlog::error("[DemLoader] {}", result.error);
+            report::error("[DemLoader] {}", result.error);
             return result;
         }
 
-        spdlog::info("[DemLoader] Header: {}x{}, origin=({:.2f}, {:.2f}), cellsize={:.2f}, nodata={}",
+        report::info("[DemLoader] Header: {}x{}, origin=({:.2f}, {:.2f}), cellsize={:.2f}, nodata={}",
             hf->cols, hf->rows, hf->xllcorner, hf->yllcorner, hf->cellsize, hf->nodata);
 
 
@@ -119,7 +119,7 @@ namespace vis
         const auto cells = io::product(hf->cols, hf->rows, 1, size_t{1} << 31);
         if (sizeError || !cells || *cells > (fileSize + 1) / 2) {
             result.error = "The file is too short for " + std::to_string(hf->cols) + "x" + std::to_string(hf->rows) + " cells";
-            spdlog::error("[DemLoader] {}", result.error);
+            report::error("[DemLoader] {}", result.error);
             return result;
         }
         const size_t totalCells = *cells;
@@ -131,7 +131,7 @@ namespace vis
 
             if (!(fileRow == 0 && haveFirstRow) && !std::getline(file, line)) {
                 result.error = "Unexpected EOF at row " + std::to_string(fileRow);
-                spdlog::error("[DemLoader] {}", result.error);
+                report::error("[DemLoader] {}", result.error);
                 return result;
             }
 
@@ -141,7 +141,7 @@ namespace vis
                 if (!(rowStream >> value)) {
                     result.error = "Parse error at row " + std::to_string(fileRow) +
                                    ", col " + std::to_string(col);
-                    spdlog::error("[DemLoader] {}", result.error);
+                    report::error("[DemLoader] {}", result.error);
                     return result;
                 }
                 hf->at(col, dataRow) = value;
@@ -153,9 +153,9 @@ namespace vis
         const double extX = hf->extentX();
         const double extY = hf->extentY();
 
-        spdlog::info("[DemLoader] Loaded: {}x{} cells, elevation [{:.1f}, {:.1f}] m",
+        report::info("[DemLoader] Loaded: {}x{} cells, elevation [{:.1f}, {:.1f}] m",
             hf->cols, hf->rows, minElev, maxElev);
-        spdlog::info("[DemLoader] Extent: {:.1f} x {:.1f} m ({:.2f} MB)",
+        report::info("[DemLoader] Extent: {:.1f} x {:.1f} m ({:.2f} MB)",
             extX, extY,
             static_cast<double>(totalCells * sizeof(float)) / (1024.0 * 1024.0));
 

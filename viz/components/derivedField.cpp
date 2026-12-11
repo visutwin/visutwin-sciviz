@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 #include "derivedField.h"
+#include "scriptLookup.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <limits>
 
 #include "framework/components/script/scriptComponent.h"
 #include "framework/entity.h"
+#include "spdlog/spdlog.h"
 
 #include "isosurface.h"
 #include "probe.h"
@@ -20,19 +24,12 @@
 namespace vis
 {
     using namespace visutwin::canvas;
+    using detail_components::scriptOf;
 
     namespace
     {
-        template <class S>
-        S* sibling(Entity& entity)
-        {
-            auto* scripts = entity.script();
-            S* script = scripts ? dynamic_cast<S*>(scripts->get(S::scriptName())) : nullptr;
-            return script && !script->parked() ? script : nullptr;
-        }
-
         DerivedField::Result derive(const std::shared_ptr<const VectorField3D>& field, const DerivedField::Quantity quantity,
-            const float ftleTime, const int ftleResolution, const int ftleSteps)
+            const float ftleTime, const int ftleResolution, const int ftleSteps, const std::shared_ptr<std::atomic<bool>>& cancel)
         {
             using Q = DerivedField::Quantity;
             const auto begin = std::chrono::steady_clock::now();
@@ -47,6 +44,7 @@ namespace vis
                 params.integrationTime = ftleTime;
                 params.stepsPerUnitTime = ftleSteps;
                 params.direction = quantity == Q::FtleForward ? FTLEDirection::Forward : FTLEDirection::Backward;
+                params.cancel = cancel.get();
                 FTLEResult r = FTLEComputer3D::compute(*field, params);
                 *volume = std::move(r.volume);
                 volume->quantity = quantity == Q::FtleForward ? "FTLE (forward)" : "FTLE (backward)";
@@ -72,7 +70,8 @@ namespace vis
 
     DerivedField::~DerivedField()
     {
-        // A worker still running reads the field it holds: wait for it.
+        // A worker still running is told to give up, then waited for: the future would wait anyway.
+        _cancel->store(true);
         if (_pending.valid()) _pending.wait();
     }
 
@@ -104,31 +103,36 @@ namespace vis
             return;
         }
         // Everything the worker needs, by value: the settings may change while it runs.
-        _pending = std::async(std::launch::async, derive, _field, _quantity, _ftleTime, _ftleResolution, _ftleSteps);
+        _pending = std::async(std::launch::async, derive, _field, _quantity, _ftleTime, _ftleResolution, _ftleSteps, _cancel);
     }
 
     void DerivedField::collect(const bool wait)
     {
         if (!_pending.valid()) return;
         if (!wait && _pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-        _result = _pending.get();
-        _fresh = true;
+        // A throw in the worker comes out of get(): the last result stays, and the key is not tried again.
+        try {
+            _result = _pending.get();
+            _fresh = true;
+        } catch (const std::exception& e) {
+            spdlog::warn("[derivedField] the computation failed: {}", e.what());
+        }
     }
 
     void DerivedField::handOut()
     {
         Entity* e = entity();
         if (!e || !_result.volume) return;
-        if (auto* s = sibling<VolumeRender>(*e)) {
+        if (auto* s = scriptOf<VolumeRender>(*e)) {
             s->setVolume(_result.volume);
             s->setBlend(nullptr, 0.0f);
         }
-        if (auto* s = sibling<Slice>(*e)) {
+        if (auto* s = scriptOf<Slice>(*e)) {
             s->setVolume(_result.volume);
             s->setBlend(nullptr, 0.0f);
         }
-        if (auto* s = sibling<Probe>(*e)) s->setVolume(_result.volume);
-        if (auto* s = sibling<Isosurface>(*e)) {
+        if (auto* s = scriptOf<Probe>(*e)) s->setVolume(_result.volume);
+        if (auto* s = scriptOf<Isosurface>(*e)) {
             s->setVolume(_result.volume);
             if (_fresh && _autoIsovalue) s->setIsovalue(_result.suggested);
         }

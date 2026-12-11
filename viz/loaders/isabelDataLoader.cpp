@@ -10,7 +10,7 @@
 #include <fstream>
 #include <optional>
 
-#include <spdlog/spdlog.h>
+#include "../report.h"
 
 #include "dataPaths.h"
 
@@ -88,7 +88,7 @@ namespace vis
 
             const size_t expectedSize = expectedCount * sizeof(float);
             if (fileSize < expectedSize) {
-                spdlog::warn("[Isabel] File {} is {} bytes, expected {} — reading what's available",
+                report::warn("[Isabel] File {} is {} bytes, expected {} — reading what's available",
                     path, fileSize, expectedSize);
             }
 
@@ -117,7 +117,7 @@ namespace vis
         IsabelScalarResult result;
 
         const std::string path = detail_isabel::buildFilename(config.dataDir, var, timestep);
-        spdlog::info("[Isabel] Loading {} (timestep {}): {}", isabelVariableName(var), timestep, path);
+        report::info("[Isabel] Loading {} (timestep {}): {}", isabelVariableName(var), timestep, path);
 
         const size_t fullCount = static_cast<size_t>(IsabelConfig::fullWidth) *
                                  static_cast<size_t>(IsabelConfig::fullHeight) *
@@ -126,7 +126,7 @@ namespace vis
         auto rawData = detail_isabel::readRawFloat32(path, fullCount);
         if (rawData.empty()) {
             result.error = "Cannot read file: " + path;
-            spdlog::warn("[Isabel] {}", result.error);
+            report::warn("[Isabel] {}", result.error);
             return result;
         }
 
@@ -214,7 +214,7 @@ namespace vis
         result.valueMax = maxVal;
         result.missingCount = missing;
 
-        spdlog::info("[Isabel] Loaded {}x{}x{} (subsample={}), range=[{:.4f},{:.4f}], missing={}",
+        report::info("[Isabel] Loaded {}x{}x{} (subsample={}), range=[{:.4f},{:.4f}], missing={}",
             outW, outH, outD, step, minVal, maxVal, missing);
 
         return result;
@@ -227,7 +227,7 @@ namespace vis
     {
         IsabelVectorResult result;
 
-        spdlog::info("[Isabel] Loading wind vector field (timestep {})", timestep);
+        report::info("[Isabel] Loading wind vector field (timestep {})", timestep);
 
         const size_t fullCount = static_cast<size_t>(IsabelConfig::fullWidth) *
                                  static_cast<size_t>(IsabelConfig::fullHeight) *
@@ -243,7 +243,7 @@ namespace vis
 
         if (dataU.empty() || dataV.empty() || dataW.empty()) {
             result.error = "Cannot read one or more wind component files";
-            spdlog::warn("[Isabel] {}", result.error);
+            report::warn("[Isabel] {}", result.error);
             return result;
         }
 
@@ -318,7 +318,7 @@ namespace vis
         result.success = true;
         result.maxMagnitude = maxMag;
 
-        spdlog::info("[Isabel] Wind field: {}x{}x{}, max magnitude: {:.2f} m/s",
+        report::info("[Isabel] Wind field: {}x{}x{}, max magnitude: {:.2f} m/s",
             outW, outH, outD, maxMag);
 
         return result;
@@ -328,11 +328,11 @@ namespace vis
     {
         const std::string found = findDataFile("isabel", "CLOUDf01.bin");
         if (found.empty()) {
-            spdlog::warn("[Isabel] Data not found; set VISUTWIN_DATA_PATH to a directory holding CLOUDf01.bin (or its isabel/)");
+            report::warn("[Isabel] Data not found; set VISUTWIN_DATA_PATH to a directory holding CLOUDf01.bin (or its isabel/)");
             return {};
         }
         const std::string dir = (std::filesystem::path(found).parent_path() / "").string();
-        spdlog::info("[Isabel] Found data directory: {}", dir);
+        report::info("[Isabel] Found data directory: {}", dir);
         return dir;
     }
 }

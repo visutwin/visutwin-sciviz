@@ -2,7 +2,7 @@
 // Copyright 2025-2026 Arnis Lektauers
 //
 // Hostile and malformed files: every reader must refuse them cleanly, before allocating what a
-// header merely claims. The loaders that log through spdlog are tested where it is on the include path.
+// header merely claims.
 
 #include <cmath>
 #include <cstring>
@@ -18,16 +18,12 @@
 #include "viz/io/vtkLegacy.h"
 #include "viz/io/vtkXml.h"
 
-#if __has_include(<spdlog/spdlog.h>)
-#define VIZ_TEST_LOADERS 1
-#include <spdlog/spdlog.h>
 #include "viz/loaders/ddsDecompressor.h"
 #include "viz/loaders/demLoader.h"
 #include "viz/loaders/flywireFieldLoader.h"
-// Engine-library sources, compiled in here so the test needs no engine.
-#include "viz/loaders/isabelDataLoader.cpp"
-#include "viz/loaders/pvmLoader.cpp"
-#endif
+#include "viz/loaders/isabelDataLoader.h"
+#include "viz/loaders/pvmLoader.h"
+#include "viz/report.h"
 
 using namespace vis;
 using namespace vis::io;
@@ -84,7 +80,6 @@ namespace
     const std::string tetra = "# vtk DataFile Version 3.0\nhostile\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 4 float\n0 0 0 1 0 0 0 1 0 0 0 1\n";
     const std::string tetraData = "POINT_DATA 4\nSCALARS s float 1\nLOOKUP_TABLE default\n0 1 2 3\n";
 
-#ifdef VIZ_TEST_LOADERS
     /// Bits MSB first, as the DDS reader takes them.
     struct BitWriter
     {
@@ -118,7 +113,6 @@ namespace
         out.insert(out.end(), body.begin(), body.end());
         return out;
     }
-#endif
 }
 
 int main()
@@ -253,8 +247,7 @@ int main()
         check(!t && has(t.error, "too short"), "a billion text samples in a tiny file are refused before allocating");
     }
 
-#ifdef VIZ_TEST_LOADERS
-    spdlog::set_level(spdlog::level::off);
+    report::setSink([](report::Level, std::string_view) {});   // quiet: every refusal reports
 
     std::cout << "\nDDS\n";
     {
@@ -382,9 +375,6 @@ int main()
         check(w.success && w.field->dims == Vec3i{500, 100, 500} && w.field->domain.max == w50.field->domain.max,
             "and a negative subsample is the full grid");
     }
-#else
-    std::cout << "\n(the DDS, PVM, DEM, FlyWire and Isabel loaders log through spdlog, which is not on the include path: not tested here)\n";
-#endif
 
     std::filesystem::remove_all(dir);
     return finish("untrustedInput");

@@ -238,6 +238,7 @@ namespace vis
         {
             auto snap = std::make_shared<Snapshot>(std::move(staging_));
             staging_ = {};
+            published_.store(snap, std::memory_order_release);
 
             switch (policy_) {
                 case FramePacingPolicy::LatestOnly: {
@@ -345,11 +346,19 @@ namespace vis
             return channelVersion(name) > sinceVersion;
         }
 
-        // These peek at latest_ without consuming it; render loops should use acquireFrame().
+        // These peek at the last published timestep under every policy, taken or not; render loops
+        // should use acquireFrame().
+
+        /// The last published timestep as a whole: its channels belong together.
+        [[nodiscard]] Snapshot getLiveSnapshot() const
+        {
+            auto snap = published_.load(std::memory_order_acquire);
+            return snap ? *snap : Snapshot{};
+        }
 
         [[nodiscard]] std::shared_ptr<Volume3D> getVolume(const std::string& name) const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             if (!snap) return nullptr;
             auto it = snap->volumes.find(name);
             return (it != snap->volumes.end()) ? it->second : nullptr;
@@ -357,7 +366,7 @@ namespace vis
 
         [[nodiscard]] std::shared_ptr<VectorField3D> getField(const std::string& name) const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             if (!snap) return nullptr;
             auto it = snap->fields.find(name);
             return (it != snap->fields.end()) ? it->second : nullptr;
@@ -365,7 +374,7 @@ namespace vis
 
         [[nodiscard]] std::shared_ptr<SensorDataSet> getSensors(const std::string& name) const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             if (!snap) return nullptr;
             auto it = snap->sensors.find(name);
             return (it != snap->sensors.end()) ? it->second : nullptr;
@@ -373,7 +382,7 @@ namespace vis
 
         [[nodiscard]] std::shared_ptr<SimMesh> getMesh(const std::string& name) const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             if (!snap) return nullptr;
             auto it = snap->meshes.find(name);
             return (it != snap->meshes.end()) ? it->second : nullptr;
@@ -381,7 +390,7 @@ namespace vis
 
         [[nodiscard]] InSituDataStore::TimestepInfo timestepInfo() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return {
                 snap ? snap->time : 0.0,
                 snap ? snap->step : -1,
@@ -391,13 +400,13 @@ namespace vis
 
         [[nodiscard]] double liveTime() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return snap ? snap->time : 0.0;
         }
 
         [[nodiscard]] int liveStep() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return snap ? snap->step : -1;
         }
 
@@ -413,25 +422,25 @@ namespace vis
 
         [[nodiscard]] std::vector<std::string> volumeChannels() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return snap ? keys(snap->volumes) : std::vector<std::string>{};
         }
 
         [[nodiscard]] std::vector<std::string> fieldChannels() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return snap ? keys(snap->fields) : std::vector<std::string>{};
         }
 
         [[nodiscard]] std::vector<std::string> sensorChannels() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return snap ? keys(snap->sensors) : std::vector<std::string>{};
         }
 
         [[nodiscard]] std::vector<std::string> meshChannels() const
         {
-            auto snap = latest_.load(std::memory_order_acquire);
+            auto snap = published_.load(std::memory_order_acquire);
             return snap ? keys(snap->meshes) : std::vector<std::string>{};
         }
 
@@ -468,7 +477,8 @@ namespace vis
 
         Snapshot staging_;
 
-        detail::AtomicSharedPtr<Snapshot> latest_;
+        detail::AtomicSharedPtr<Snapshot> latest_;      ///< The frame acquireFrame() takes next.
+        detail::AtomicSharedPtr<Snapshot> published_;   ///< The last one published: what the getters read.
 
         detail::SpscRingBuffer<std::shared_ptr<Snapshot>> ring_;
 

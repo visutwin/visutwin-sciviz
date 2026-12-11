@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <string_view>
 
+#include "floatTexelBlend.h"
 #include "../types/gridHelpers3d.h"
 #include "../types/vectorTypes.h"
 
@@ -172,7 +175,7 @@ namespace vis
     /// opacity lane: the LIC image, read when licOrigin.w > 0. Colours are written as the table has them (display space),
     /// unlit, so they match the legend. A camera frame takes linear colour and applies exposure and gamma
     /// itself: look.z undoes both there.
-    inline constexpr const char* kSliceShaderSource = R"slang(
+    inline constexpr const char* kSliceShaderTemplate = R"slang(
 import vtdraw;
 import vtsrgb;
 #include "bindings.slang"
@@ -194,6 +197,7 @@ struct SliceData
 VT_DECLARE_MATERIAL_UNIFORMS(SliceData, sliceData)
 VT_DECLARE_BINDLESS_TABLE
 VT_DECLARE_MAP_LANES
+//@FILTER
 
 struct VertexIn
 {
@@ -229,26 +233,27 @@ float4 sliceFragment(Varyings input) : SV_Target0
     }
     // Texture coordinates 0 and 1 are the outer faces of the first and last voxels.
     const float3 uvw = (saturate(f) * (sliceData.dims.xyz - 1.0) + 0.5) / sliceData.dims.xyz;
-    float value = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_baseColorMap, uvw, 0.0).r;
+    float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw);
     if (sliceData.look.y > 0.0) {
         // Between two frames: missing where either is.
-        const float next = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, uvw, 0.0).r;
+        const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw);
         value = min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, sliceData.look.y);
     }
     if (value < -1.0e30) {
         discard;    // missing, or touching a missing sample
     }
     const float x = (value - sliceData.boxMin.w) * sliceData.boxMax.w;
-    float3 color = VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_emissiveMap, float2(saturate(x), 0.5), 0.0).rgb;
+    float3 color = vizSampleFlat(VT_MAP_LANE_emissiveMap, float2(saturate(x), 0.5)).rgb;
 
     const float levels = sliceData.dims.w;
+    // Level k of n is where x * (n + 1) = k. Derivatives are taken out here: inside a branch
+    // that differs across a 2x2 quad they are undefined.
+    const float c = x * (levels + 1.0);
+    const float perPixel = 0.5 * (length(ddx(input.local)) + length(ddy(input.local)));
+    const float slope = max(length(float2(ddx(c), ddy(c))), 1.0e-20);
     if (levels > 0.5) {
-        // Level k of n is where x * (n + 1) = k.
-        const float c = x * (levels + 1.0);
         const float k = round(c);
         if (k >= 1.0 && k <= levels) {
-            const float perPixel = 0.5 * (length(ddx(input.local)) + length(ddy(input.local)));
-            const float slope = max(length(float2(ddx(c), ddy(c))), 1.0e-20);
             const float distance = abs(c - k) / slope * perPixel;
             // Never thinner than a pixel, and a pixel of falloff.
             const float halfWidth = max(sliceData.contour.a, 0.5 * perPixel);
@@ -267,4 +272,13 @@ float4 sliceFragment(Varyings input) : SV_Target0
     return float4(color, sliceData.look.x);
 }
 )slang";
+
+    /// The slice shader; `blendFloatTexels` for a device that cannot filter float textures.
+    [[nodiscard]] inline std::string sliceShaderSource(const bool blendFloatTexels = false)
+    {
+        std::string source = kSliceShaderTemplate;
+        constexpr std::string_view marker = "//@FILTER\n";
+        source.replace(source.find(marker), marker.size(), floatSamplingSlang(blendFloatTexels));
+        return source;
+    }
 }
