@@ -10,6 +10,8 @@
 // JSON-RPC uses one-slot mailboxes each way: send() returns WouldBlock until the last is taken.
 // The region is mode 0600; the writer unlinks it on close (a crashed writer's is reused).
 //
+// The default buffers hold one 255^3 float volume. Size them from the data for more:
+//   SharedMemoryConfig{.name = "/sim", .bufferSize = serializedSnapshotBytes(first) + spare, .isWriter = true}
 //
 
 #pragma once
@@ -64,7 +66,7 @@ namespace vis
     struct SharedMemoryConfig
     {
         std::string name = "/vtss_default";       ///< POSIX shm name (starts with '/').
-        size_t bufferSize = 64 * 1024 * 1024;     ///< Writer: bytes in each snapshot buffer.
+        size_t bufferSize = 64 * 1024 * 1024;     ///< Writer: bytes in each snapshot buffer (see serializedSnapshotBytes()).
         size_t mailboxSize = 64 * 1024;           ///< Writer: bytes in each JSON mailbox.
         bool isWriter = false;                    ///< Writer (simulation, creates) or reader (attaches).
     };
@@ -112,7 +114,7 @@ namespace vis
             const uint64_t capacity = bufferCapacity_;
             if (message.size() > capacity) {
                 return fail("snapshot of " + std::to_string(message.size()) + " bytes exceeds the buffer of " +
-                            std::to_string(capacity));
+                            std::to_string(capacity) + ": raise SharedMemoryConfig::bufferSize");
             }
             // The other process can write the control block: an index from it is checked.
             const uint32_t active = control_->activeBuffer.load(std::memory_order_acquire);

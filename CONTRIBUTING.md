@@ -33,6 +33,7 @@ visutwin-sciviz/
 │   ├── examples/      # The example programs and their shared window-and-loop
 │   └── demo/          # Larger demo programs
 ├── capi/              # The C API (libvisutwin_viz_c) over the engine's
+├── benchmarks/        # Benchmark programs, their scripts and results
 ├── tests/             # Unit tests; tests/package holds the find_package consumers CI builds
 ├── tools/             # Dataset scripts
 └── cmake/             # Package config, engine resolution

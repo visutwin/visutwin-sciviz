@@ -101,13 +101,29 @@ namespace vis::rpc
         return m.is_object() && m.contains("id") && !m.contains("method") && (m.contains("result") || m.contains("error"));
     }
 
+    /// What calling a method does to the side that answers it.
+    enum class Effect : uint8_t
+    {
+        Changes,    ///< Changes state: a steering change.
+        ReadOnly,   ///< Only reports.
+    };
+
     class RpcDispatcher
     {
     public:
         /// params (null when the request has none) -> the result. Throw rpc::Error to answer with one.
         using Handler = std::function<json(const json& params)>;
+        using ChangeHook = std::function<json()>;
 
-        void on(const std::string& method, Handler handler) { _methods[method] = std::move(handler); }
+        /// A method counts as a change unless declared ReadOnly: one wrongly counted is harmless,
+        /// one missed is not.
+        void on(const std::string& method, Handler handler, const Effect effect = Effect::Changes)
+        {
+            _methods[method] = {std::move(handler), effect};
+        }
+        /// Called after each Effect::Changes method that succeeds, notifications included. What it
+        /// returns goes into the response as "steering", beside the unchanged "result".
+        void setOnChange(ChangeHook hook) { _onChange = std::move(hook); }
         void remove(const std::string& method) { _methods.erase(method); }
         [[nodiscard]] bool has(const std::string& method) const { return _methods.contains(method); }
 
@@ -163,9 +179,13 @@ namespace vis::rpc
                 return error(id, MethodNotFound, "no method '" + m["method"].get<std::string>() + "'");
             }
             try {
-                json value = it->second(params);
+                json value = it->second.handler(params);
+                json steering;
+                if (it->second.effect == Effect::Changes && _onChange) steering = _onChange();
                 if (notify) return std::nullopt;
-                return result(id, std::move(value));
+                json response = result(id, std::move(value));
+                if (!steering.is_null()) response["steering"] = std::move(steering);
+                return response;
             } catch (const Error& e) {
                 if (notify) return std::nullopt;
                 return error(id, e.code, e.message, e.data);
@@ -178,6 +198,13 @@ namespace vis::rpc
             }
         }
 
-        std::map<std::string, Handler> _methods;
+        struct Method
+        {
+            Handler handler;
+            Effect effect = Effect::Changes;
+        };
+
+        std::map<std::string, Method> _methods;
+        ChangeHook _onChange;
     };
 }

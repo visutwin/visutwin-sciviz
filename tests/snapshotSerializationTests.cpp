@@ -376,5 +376,43 @@ int main()
         check(deserializeSnapshot(serializeSnapshot(snap)).has_value(), "and one of a known type decodes");
     }
 
+    std::cout << "\nthe steering revision and the size\n";
+    {
+        InSituDataStore::Snapshot snap;
+        check(serializedSnapshotBytes(snap) == serializeSnapshot(snap).size(), "the size of an empty snapshot is known beforehand");
+        snap.steeringRevision = 0xfffffffe;
+        const auto back = deserializeSnapshot(serializeSnapshot(snap));
+        check(back && back->steeringRevision == 0xfffffffe, "the steering revision survives a round trip");
+
+        auto plain = std::make_shared<Volume3D>();
+        plain->resize({3, 4, 5});
+        auto masked = std::make_shared<Volume3D>(*plain);
+        masked->quantity = "salinity";
+        masked->unit = "g/kg";
+        masked->axisNames[1] = "depth";
+        masked->missing.assign(masked->data.size(), 0);
+        masked->missing[7] = 1;
+        snap.volumes = {{"plain", plain}, {"masked", masked}, {"none", nullptr}};
+        auto field = std::make_shared<VectorField3D>();
+        field->resize({2, 3, 7});
+        field->unit = "m/s";
+        field->axisUnits[0] = "km";
+        snap.fields["wind"] = field;
+        auto mesh = std::make_shared<SimMesh>();
+        mesh->positions = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+        mesh->normals = mesh->positions;
+        mesh->indices = {0, 1, 2};
+        snap.meshes["m"] = mesh;
+        auto sensors = std::make_shared<SensorDataSet>();
+        sensors->sensors.emplace_back();
+        sensors->sensors.back().id = "T-01";
+        snap.sensors["s"] = sensors;
+        auto notes = std::make_shared<AnnotationSet>();
+        notes->annotations.push_back({"a0", "text", 0.5f, 1.0});
+        snap.annotations["a"] = notes;
+        check(serializedSnapshotBytes(snap) == serializeSnapshot(snap).size(),
+            "and so is one with every kind of channel, a mask, units and axis names");
+    }
+
     return finish("snapshot-serialization");
 }

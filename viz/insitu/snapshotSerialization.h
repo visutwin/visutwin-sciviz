@@ -22,6 +22,8 @@ namespace vis
     /// "vtss" read as a little-endian uint32.
     constexpr uint32_t kVtssMagic   = 0x73737476;
     // 2: the box of a volume or a field carries its double origin.
+    // The header's steeringRevision needed no new version: it was a reserved field, always sent
+    // as 0 and never read, so ends with and without it understand each other.
     constexpr uint32_t kVtssVersion = 2;
 
     enum class ChunkType : uint8_t
@@ -44,7 +46,7 @@ namespace vis
         int32_t  step;
         uint32_t chunkCount;
         uint32_t totalByteLength;
-        uint32_t reserved;        ///< Must be 0.
+        uint32_t steeringRevision;   ///< Snapshot::steeringRevision; 0 also from senders without it.
     };
     static_assert(sizeof(SnapshotHeader) == 32);
 
@@ -501,6 +503,39 @@ namespace vis
 
     }  // namespace detail
 
+    /// The size of serializeSnapshot(snapshot), without copying its volumes and fields. Use it to
+    /// size SharedMemoryConfig::bufferSize, with room to spare for what grows between timesteps.
+    [[nodiscard]] inline size_t serializedSnapshotBytes(const InSituDataStore::Snapshot& snapshot)
+    {
+        size_t bytes = sizeof(SnapshotHeader);
+        const auto add = [&bytes](const size_t chunk) { bytes += sizeof(ChunkDescriptor) + chunk; };
+        for (const auto& [name, vol] : snapshot.volumes) {
+            if (!vol) continue;
+            Volume3D shell;   // everything but the samples
+            shell.quantity = vol->quantity;
+            shell.unit = vol->unit;
+            shell.axisNames = vol->axisNames;
+            shell.axisUnits = vol->axisUnits;
+            const size_t count = vol->data.size();
+            const bool masked = !vol->missing.empty() && vol->missing.size() == count;
+            add(detail::encodeVolumeChunk(name, shell).size() + count * sizeof(float) +
+                (masked ? 9 + (count + 7) / 8 : 0));   // 9: the section's tag, length and count
+        }
+        for (const auto& [name, field] : snapshot.fields) {
+            if (!field) continue;
+            VectorField3D shell;
+            shell.quantity = field->quantity;
+            shell.unit = field->unit;
+            shell.axisNames = field->axisNames;
+            shell.axisUnits = field->axisUnits;
+            add(detail::encodeVectorFieldChunk(name, shell).size() + field->values.size() * sizeof(Vec3f));
+        }
+        for (const auto& [name, s] : snapshot.sensors) if (s) add(detail::encodeSensorsChunk(name, *s).size());
+        for (const auto& [name, m] : snapshot.meshes) if (m) add(detail::encodeMeshChunk(name, *m).size());
+        for (const auto& [name, a] : snapshot.annotations) if (a) add(detail::encodeAnnotationsChunk(name, *a).size());
+        return bytes;
+    }
+
     /// No bytes when the snapshot is over the format's 4 GiB.
     [[nodiscard]] inline TransportMessage serializeSnapshot(
         const InSituDataStore::Snapshot& snapshot)
@@ -589,7 +624,7 @@ namespace vis
         header.step = static_cast<int32_t>(snapshot.step);
         header.chunkCount = static_cast<uint32_t>(chunks.size());
         header.totalByteLength = totalSize;
-        header.reserved = 0;
+        header.steeringRevision = snapshot.steeringRevision;
         detail::appendRaw(msg.data, header);
 
         for (const auto& chunk : chunks) {
@@ -628,6 +663,7 @@ namespace vis
         InSituDataStore::Snapshot snap;
         snap.time = header.time;
         snap.step = header.step;
+        snap.steeringRevision = header.steeringRevision;
 
         for (const auto& desc : descriptors) {
             if (!detail::fits(desc.dataOffset, desc.dataLength, len)) return std::nullopt;

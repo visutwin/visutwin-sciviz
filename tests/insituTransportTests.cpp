@@ -733,6 +733,159 @@ namespace
         reader.close();
         writer.close();
     }
+
+    /// A simulation of one thread and a receiver, over an already connected pair of transports:
+    /// steering changes are counted, answered with their revision and step, and reach the store.
+    void checkSteering(const std::string& over, const std::shared_ptr<Transport>& simulationSide, TransportReceiver& receiver)
+    {
+        const auto store = receiver.store();
+        std::atomic<bool> running{true};
+        std::thread simulation([&] {
+            TransportAdaptor adaptor(simulationSide);
+            float level = 0.0f;
+            adaptor.rpc().on("setLevel", [&](const json& p) { return json(level = p.at("value").get<float>()); });
+            adaptor.rpc().on("level", [&](const json&) { return json(level); }, rpc::Effect::ReadOnly);
+            for (int step = 1; running.load(); ++step) {
+                adaptor.beginTimestep(step, step);
+                adaptor.publishVolume("level", smallVolume(level));
+                adaptor.endTimestep();
+                std::this_thread::sleep_for(2ms);
+            }
+        });
+        /// The first stored snapshot of at least this revision (or the last one, after 2 s).
+        const auto waitFor = [&](const uint32_t revision) {
+            for (int i = 0; i < 400 && store->liveSteeringRevision() < revision; ++i) std::this_thread::sleep_for(5ms);
+            return store->getLiveSnapshot();
+        };
+
+        for (const char* query : {"status", "listChannels", "listMethods", "level", "requestSnapshot"}) {
+            const auto r = receiver.call(query);
+            check(r.contains("result") && !r.contains("steering"), over + ": " + query + " is no steering change");
+        }
+        check(receiver.call("status")["result"]["steeringRevision"] == 0, over + ": and none has been counted");
+
+        auto r = receiver.call("setLevel", {{"value", 5.0}});
+        check(r["result"] == 5.0 && r["steering"]["revision"] == 1 && r["steering"]["step"].get<int>() >= 1,
+            over + ": a change is answered with its result, revision 1 and the step it was applied at");
+        const int applied = r["steering"]["step"].get<int>();
+        auto snap = waitFor(1);
+        check(snap.steeringRevision == 1 && snap.step >= applied && snap.volumes.at("level")->data[0] == 5.0f,
+            over + ": a snapshot of revision 1 reaches the store, computed with the change");
+        check(store->timestepInfo().steeringRevision == 1, over + ": timestepInfo() has it too");
+
+        r = receiver.call("setLevel", {{"value", "high"}});
+        check(r.contains("error") && !r.contains("steering"), over + ": a change that fails is not counted");
+        receiver.notify("setLevel", {{"value", 6.0}});
+        snap = waitFor(2);
+        check(snap.steeringRevision == 2 && snap.volumes.at("level")->data[0] == 6.0f,
+            over + ": one sent as a notification is, unanswered");
+        r = receiver.call("setFrequency", {{"everyNSteps", 1}});
+        check(r["steering"]["revision"] == 3, over + ": so is a built-in that changes something");
+        check(receiver.call("status")["result"]["steeringRevision"] == 3, over + ": status reports the count");
+        running.store(false);
+        simulation.join();
+    }
+
+    void testSteeringRevision()
+    {
+        std::cout << "\nsteering revisions\n";
+        {
+            // A request answered after the timestep began is not claimed by that timestep's snapshot.
+            const std::string name = "/vtss_rev_" + std::to_string(::getpid());
+            auto w = std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = name, .bufferSize = 4096, .isWriter = true});
+            SharedMemoryTransport r({.name = name});
+            check(w->open() && r.open(), "a region to step through by hand");
+            TransportAdaptor adaptor(w);
+            adaptor.rpc().on("change", [](const json&) { return json(true); });
+            const auto publish = [&](const int step, const bool changeMeanwhile) {
+                adaptor.beginTimestep(step, step);
+                if (changeMeanwhile) {
+                    r.send(TransportMessage::text(R"({"jsonrpc":"2.0","method":"change"})"));
+                    adaptor.pollControl();
+                }
+                adaptor.endTimestep();
+                TransportMessage m;
+                const auto s = r.receive(m) == TransportStatus::Ok ? deserializeSnapshot(m) : std::nullopt;
+                return s ? static_cast<int>(s->steeringRevision) : -1;
+            };
+            check(publish(1, true) == 0 && adaptor.steeringRevision() == 1,
+                "a change answered in the middle of a timestep is counted, but not in that timestep's snapshot");
+            check(publish(2, false) == 1, "the next one carries it");
+        }
+        {
+            auto serverTransport = std::make_shared<NetworkServerTransport>(loopback());
+            serverTransport->listen();
+            TransportReceiver receiver(serverTransport, std::make_shared<InSituDataStore>());
+            auto started = std::async(std::launch::async, [&] { return receiver.start(); });
+            auto client = std::make_shared<NetworkClientTransport>(loopback(serverTransport->boundPort()));
+            check(client->open() && started.get(), "TCP: connected");
+            checkSteering("TCP", client, receiver);
+            receiver.stop();
+        }
+        {
+            const std::string name = "/vtss_steer_" + std::to_string(::getpid());
+            auto w = std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = name, .bufferSize = 1 << 16, .isWriter = true});
+            check(w->open(), "shared memory: the region is there");
+            TransportReceiver receiver(std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = name}),
+                std::make_shared<InSituDataStore>());
+            check(receiver.start(), "shared memory: attached");
+            checkSteering("shared memory", w, receiver);
+            receiver.stop();
+        }
+    }
+
+    void testSharedMemoryCapacity()
+    {
+        std::cout << "\nshared memory: capacity\n";
+        const std::string name = "/vtss_cap_" + std::to_string(::getpid());
+        auto volume = std::make_shared<Volume3D>();
+        volume->resize({256, 256, 256});
+        volume->data.back() = 3.0f;
+        InSituDataStore::Snapshot first;
+        first.volumes["density"] = volume;
+        const size_t needed = serializedSnapshotBytes(first);
+        check(needed > SharedMemoryConfig{}.bufferSize, "a 256^3 float volume does not fit the default buffer");
+
+        const auto publish = [&](TransportAdaptor& adaptor, const int step) {
+            adaptor.beginTimestep(step, step);
+            adaptor.publishVolume("density", volume);
+            adaptor.endTimestep();
+        };
+        {
+            auto w = std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = name, .isWriter = true});
+            check(w->open(), "a region of the default size");
+            TransportAdaptor adaptor(w);
+            publish(adaptor, 1);
+            publish(adaptor, 2);
+            const auto stats = adaptor.stats();
+            check(stats.publishedTimesteps == 0 && stats.sendErrors == 2 &&
+                      stats.lastSendError.find("bufferSize") != std::string::npos &&
+                      stats.lastSendError.find(std::to_string(needed)) != std::string::npos,
+                "its snapshots fail, and the statistics say why, how large they are and what to raise");
+            SharedMemoryTransport r({.name = name});
+            TransportMessage m;
+            check(r.open() && r.send(TransportMessage::text(R"({"jsonrpc":"2.0","id":1,"method":"status"})")) == TransportStatus::Ok,
+                "a viewer asks for the status");
+            adaptor.pollControl();
+            check(r.receive(m) == TransportStatus::Ok &&
+                      json::parse(m.asText())["result"]["lastSendError"] == stats.lastSendError,
+                "and is told the same");
+        }
+        {
+            auto w = std::make_shared<SharedMemoryTransport>(
+                SharedMemoryConfig{.name = name, .bufferSize = needed, .isWriter = true});
+            SharedMemoryTransport r({.name = name});
+            check(w->open() && r.open(), "a region of serializedSnapshotBytes()");
+            TransportAdaptor adaptor(w);
+            publish(adaptor, 1);
+            TransportMessage m;
+            check(adaptor.stats().publishedTimesteps == 1 && adaptor.stats().lastSendError.empty() &&
+                      r.receive(m) == TransportStatus::Ok && m.size() == needed,
+                "takes it, to the byte");
+            const auto snap = deserializeSnapshot(m);
+            check(snap && snap->volumes.at("density")->data.back() == 3.0f, "and it arrives whole");
+        }
+    }
 }
 
 int main()
@@ -747,5 +900,7 @@ int main()
     testReceiverRestart();
     testSharedMemory();
     testSharedMemoryHostile();
+    testSteeringRevision();
+    testSharedMemoryCapacity();
     return finish("insitu-transport");
 }

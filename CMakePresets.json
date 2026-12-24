@@ -63,6 +63,16 @@
       "cacheVariables": {
         "VISUTWIN_VIZ_ENGINE": "OFF"
       }
+    },
+    {
+      "name": "core-release",
+      "inherits": "core",
+      "displayName": "Engine-free targets only, Release",
+      "description": "As core, optimized and in a directory of its own: what the benchmarks run from",
+      "binaryDir": "${sourceDir}/build-core-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -85,6 +95,10 @@
     {
       "name": "core",
       "configurePreset": "core"
+    },
+    {
+      "name": "core-release",
+      "configurePreset": "core-release"
     }
   ],
   "testPresets": [

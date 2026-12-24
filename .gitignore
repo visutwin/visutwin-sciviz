@@ -3,6 +3,7 @@
 build
 build-install
 build-core
+build-core-release
 build-standalone
 build-standalone-vulkan
 build-vulkan-local

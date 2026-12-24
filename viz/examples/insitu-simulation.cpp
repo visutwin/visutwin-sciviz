@@ -7,8 +7,10 @@
 // viewer's JSON-RPC between steps. Start the viewer first for TCP, this first for shared memory.
 //
 //   visutwin-insitu-simulation [--tcp [host:]port | --shm /name] [--token secret] [--every N] [--steps N]
+//                             [--grid N] [--buffer MiB]
 //
-// Defaults: --tcp 127.0.0.1:9876, every step, until Ctrl-C or the viewer goes.
+// Defaults: --tcp 127.0.0.1:9876, every step, until Ctrl-C or the viewer goes, a 48^3 density. The
+// shared-memory buffers are sized for the grid; --buffer sets them by hand.
 //
 // Beside the adaptor's own methods (pause, resume, setFrequency, status, ...) it answers
 //   setOrbitSpeed {value}   radians per time unit the blob goes round (default 0.8)
@@ -49,12 +51,14 @@ namespace
         std::string token;
         int every = 1;
         long steps = -1;   // -1: until stopped
+        int grid = 48;     // density samples along each axis
+        size_t bufferMiB = 0;   // 0: from the data
     };
 
     [[noreturn]] void usage(const char* why)
     {
         std::fprintf(stderr, "%s\nusage: visutwin-insitu-simulation [--tcp [host:]port | --shm /name] [--token secret] "
-                             "[--every N] [--steps N]\n", why);
+                             "[--every N] [--steps N] [--grid N] [--buffer MiB]\n", why);
         std::exit(2);
     }
 
@@ -83,6 +87,13 @@ namespace
                 o.every = std::max(1, std::atoi(value().c_str()));
             } else if (arg == "--steps") {
                 o.steps = std::atol(value().c_str());
+            } else if (arg == "--grid") {
+                o.grid = std::atoi(value().c_str());
+                if (o.grid < 2 || o.grid > 1024) usage("--grid needs a number from 2 to 1024");
+            } else if (arg == "--buffer") {
+                const long mib = std::atol(value().c_str());
+                if (mib < 1 || mib > 4096) usage("--buffer needs MiB, from 1 to 4096");
+                o.bufferMiB = static_cast<size_t>(mib);
             } else {
                 usage(("unknown option " + arg).c_str());
             }
@@ -113,7 +124,15 @@ int main(const int argc, char** argv)
     std::shared_ptr<vis::Transport> transport;
     if (options.shm) {
         // The simulation creates the region; the viewer attaches to it.
-        transport = std::make_shared<vis::SharedMemoryTransport>(vis::SharedMemoryConfig{.name = options.shmName, .isWriter = true});
+        size_t bufferSize = options.bufferMiB << 20;
+        if (bufferSize == 0) {
+            vis::InSituDataStore::Snapshot first;
+            first.volumes["density"] = vis::example::blob::density(0.0, 0.0, 1.0f, options.grid);
+            first.fields["velocity"] = vis::example::blob::velocity(0.0);
+            bufferSize = vis::serializedSnapshotBytes(first) + (1 << 20);
+        }
+        transport = std::make_shared<vis::SharedMemoryTransport>(
+            vis::SharedMemoryConfig{.name = options.shmName, .bufferSize = bufferSize, .isWriter = true});
         if (!transport->open()) {
             std::fprintf(stderr, "%s\n", transport->lastError().c_str());
             return 1;
@@ -157,7 +176,7 @@ int main(const int argc, char** argv)
             time += dt;
             angle += dt * orbitSpeed;
         }
-        adaptor.publishVolume("density", vis::example::blob::density(time, angle, sharpness));
+        adaptor.publishVolume("density", vis::example::blob::density(time, angle, sharpness, options.grid));
         adaptor.publishField("velocity", vis::example::blob::velocity(angle, orbitSpeed));
         adaptor.endTimestep();
 
@@ -177,6 +196,7 @@ int main(const int argc, char** argv)
         static_cast<unsigned long long>(stats.totalTimesteps), static_cast<unsigned long long>(stats.publishedTimesteps),
         stats.lastMessageBytes, static_cast<unsigned long long>(stats.sendErrors),
         static_cast<unsigned long long>(stats.requestsAnswered));
+    if (!stats.lastSendError.empty()) std::printf("Last send error: %s\n", stats.lastSendError.c_str());
     transport->close();
     return 0;
 }

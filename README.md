@@ -95,6 +95,8 @@ for (int step = 0; step < steps; ++step) {
 }
 ```
 
+A method registered with `rpc().on` counts as a steering change unless it is passed `rpc::Effect::ReadOnly`. The response to a change carries `"steering": {"revision", "step"}`, and every snapshot carries the revision it was computed with (`InSituDataStore::Snapshot::steeringRevision`), so a viewer can tell when its change has arrived. Shared-memory buffers have a fixed size, 64 MiB by default: a 256³ float volume needs more, so set `SharedMemoryConfig::bufferSize` from `serializedSnapshotBytes(snapshot)`. What the coupling costs is measured by [benchmarks/](benchmarks/README.md).
+
 The simulation links `visutwin::viz-insitu` and nothing else. On the visualization side, a `TransportReceiver` populates an `InSituDataStore` that components read identically to in-process data. See `visutwin-insitu-simulation` and `visutwin-insitu-viewer` in `viz/examples/` for a complete two-process runnable demo.
 
 ### Call from C, Julia or Python
@@ -166,6 +168,7 @@ A sibling `../visutwin-engine` checkout's vcpkg tree is found automatically; any
 |---|---|---|
 | `VISUTWIN_VIZ_ENGINE` | `AUTO` | `AUTO` (installed, else fetched), `INSTALLED`, `FETCH` or `OFF` |
 | `VISUTWIN_VIZ_BUILD_EXAMPLES` | `OFF` | Example and demo programs (enabled by the presets) |
+| `VISUTWIN_VIZ_BUILD_BENCHMARKS` | `ON` when top-level | Benchmark programs (engine-free) |
 | `VISUTWIN_VIZ_BUILD_C_API` | `ON` | `visutwin::viz-c`, when the engine is shared |
 | `VISUTWIN_VIZ_WARNINGS_AS_ERRORS` | `OFF` | `-Werror` on SciViz's own sources |
 

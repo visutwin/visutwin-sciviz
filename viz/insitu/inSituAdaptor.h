@@ -104,12 +104,16 @@ namespace vis
             double time = 0.0;
             int step = -1;
             bool inProgress = false;  ///< Between begin/endTimestep.
+            uint32_t steeringRevision = 0;   ///< As Snapshot::steeringRevision.
         };
 
         struct Snapshot
         {
             double time = 0.0;
             int step = -1;
+            /// The last steering change this timestep was computed with (see TransportAdaptor);
+            /// 0: none. Counts from 0 again when the simulation restarts.
+            uint32_t steeringRevision = 0;
 
             std::unordered_map<std::string, std::shared_ptr<Volume3D>> volumes;
             std::unordered_map<std::string, std::shared_ptr<VectorField3D>> fields;
@@ -126,17 +130,19 @@ namespace vis
                 annotations.clear();
                 time = 0.0;
                 step = -1;
+                steeringRevision = 0;
             }
         };
 
         // Simulation thread: write to staging
 
-        void beginTimestep(double time, int step)
+        void beginTimestep(double time, int step, uint32_t steeringRevision = 0)
         {
             std::lock_guard lock(stagingMutex_);
             staging_.clear();
             staging_.time = time;
             staging_.step = step;
+            staging_.steeringRevision = steeringRevision;
             inProgress_.store(true, std::memory_order_release);
         }
 
@@ -232,7 +238,8 @@ namespace vis
             return {
                 live_.time,
                 live_.step,
-                inProgress_.load(std::memory_order_acquire)
+                inProgress_.load(std::memory_order_acquire),
+                live_.steeringRevision
             };
         }
 
@@ -246,6 +253,13 @@ namespace vis
         {
             std::lock_guard lock(liveMutex_);
             return live_.step;
+        }
+
+        /// Of the live snapshot. To pair it with the data, take both from one getLiveSnapshot().
+        [[nodiscard]] uint32_t liveSteeringRevision() const
+        {
+            std::lock_guard lock(liveMutex_);
+            return live_.steeringRevision;
         }
 
         [[nodiscard]] uint64_t timestepCount() const

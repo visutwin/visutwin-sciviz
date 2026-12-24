@@ -20,6 +20,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # made for it) does not build thirteen programs it will not run. The presets turn them on.
 option(VISUTWIN_VIZ_BUILD_EXAMPLES "Build the example and demo programs" OFF)
 option(VISUTWIN_VIZ_BUILD_C_API "Build the C API shared library (visutwin_viz_c), over a shared engine" ON)
+option(VISUTWIN_VIZ_BUILD_BENCHMARKS "Build the benchmark programs" ${PROJECT_IS_TOP_LEVEL})
 option(VISUTWIN_VIZ_WARNINGS "Build with -Wall -Wextra" ON)
 option(VISUTWIN_VIZ_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
@@ -75,4 +76,9 @@ if(PROJECT_IS_TOP_LEVEL)
     if(BUILD_TESTING)
         add_subdirectory(tests)
     endif()
+endif()
+
+# ── Benchmarks ──────────────────────────────────────────────────────────
+if(VISUTWIN_VIZ_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()

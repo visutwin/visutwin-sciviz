@@ -5,7 +5,10 @@
 // TransportAdaptor (simulation side) sends published data as one snapshot at endTimestep() and
 // answers JSON-RPC requests at beginTimestep()/pollControl() on the simulation thread, so handlers
 // need no locks. Built-ins: requestSnapshot, pause/resume, setFrequency, status, listChannels,
-// listMethods; add more with adaptor.rpc().on(...).
+// listMethods; add more with adaptor.rpc().on(...), passing rpc::Effect::ReadOnly for queries.
+// Each successful state-changing method advances the steering revision, and its response carries
+// "steering": {"revision", "step"}. A snapshot carries the revision reached when its timestep
+// began, so compute what you publish between beginTimestep() and endTimestep().
 // TransportReceiver (visualization side) receives snapshots into an InSituDataStore on a background
 // thread and does JSON-RPC both ways (call(), notify(), onNotification).
 //
@@ -71,6 +74,7 @@ namespace vis
             uint64_t sendErrors = 0;
             uint64_t requestsAnswered = 0;   ///< JSON-RPC messages handled.
             size_t lastMessageBytes = 0;
+            std::string lastSendError;       ///< Why the last failed snapshot failed; kept after a success.
         };
 
         TransportAdaptor(std::shared_ptr<Transport> transport, PublishFrequency frequency = {})
@@ -86,6 +90,8 @@ namespace vis
             staging_.time = time;
             staging_.step = step;
             pollControl();
+            // Only now: a pollControl() later in this timestep changes what the next one computes.
+            staging_.steeringRevision = steeringRevision_;
         }
 
         void publishVolume(const std::string& name, std::shared_ptr<Volume3D> volume) override
@@ -122,11 +128,13 @@ namespace vis
             msg.kind = MessageKind::Binary;
             stats_.lastMessageBytes = msg.size();
             // Empty: the timestep is over the format's 4 GiB.
-            if (!msg.data.empty() && transport_ && transport_->send(std::move(msg)) == TransportStatus::Ok) {
+            const bool encoded = !msg.data.empty();
+            if (encoded && transport_ && transport_->send(std::move(msg)) == TransportStatus::Ok) {
                 ++stats_.publishedTimesteps;
                 rememberChannels();
             } else {
-                ++stats_.sendErrors;
+                sendFailed(!encoded ? "the timestep is over the snapshot format's 4 GiB"
+                           : transport_ ? transport_->lastError() : "no transport");
             }
             triggerPending_ = false;
         }
@@ -136,6 +144,9 @@ namespace vis
         [[nodiscard]] bool paused() const { return paused_; }
         /// Publish at the next endTimestep(), whatever the policy.
         void triggerPublish() { triggerPending_ = true; }
+
+        /// State-changing methods answered successfully so far (0: none).
+        [[nodiscard]] uint32_t steeringRevision() const { return steeringRevision_; }
 
         /// The methods this side answers: add the simulation's own here.
         [[nodiscard]] rpc::RpcDispatcher& rpc() { return dispatcher_; }
@@ -166,10 +177,14 @@ namespace vis
     private:
         void registerBuiltins()
         {
+            dispatcher_.setOnChange([this] {
+                return rpc::json{{"revision", ++steeringRevision_}, {"step", staging_.step}};
+            });
+            // ReadOnly: it asks for data and leaves the simulation as it is.
             dispatcher_.on("requestSnapshot", [this](const rpc::json&) {
                 triggerPending_ = true;
                 return rpc::json(true);
-            });
+            }, rpc::Effect::ReadOnly);
             dispatcher_.on("pause", [this](const rpc::json&) {
                 paused_ = true;
                 return rpc::json(true);
@@ -193,10 +208,25 @@ namespace vis
                     {"everyNSteps", frequency_.everyNSteps}, {"onDemandOnly", frequency_.onDemandOnly},
                     {"totalTimesteps", stats_.totalTimesteps}, {"publishedTimesteps", stats_.publishedTimesteps},
                     {"skippedTimesteps", stats_.skippedTimesteps}, {"sendErrors", stats_.sendErrors},
-                    {"lastMessageBytes", stats_.lastMessageBytes}};
-            });
-            dispatcher_.on("listChannels", [this](const rpc::json&) { return channels_; });
-            dispatcher_.on("listMethods", [this](const rpc::json&) { return rpc::json(dispatcher_.methods()); });
+                    {"lastMessageBytes", stats_.lastMessageBytes}, {"lastSendError", stats_.lastSendError},
+                    {"steeringRevision", steeringRevision_}};
+            }, rpc::Effect::ReadOnly);
+            dispatcher_.on("listChannels", [this](const rpc::json&) { return channels_; }, rpc::Effect::ReadOnly);
+            dispatcher_.on("listMethods", [this](const rpc::json&) { return rpc::json(dispatcher_.methods()); },
+                rpc::Effect::ReadOnly);
+        }
+
+        /// Counted, kept for status, and printed: when the reason changes, at most five times.
+        void sendFailed(std::string why)
+        {
+            ++stats_.sendErrors;
+            if (why.empty()) why = "the transport is closed";
+            if (why == stats_.lastSendError) return;
+            stats_.lastSendError = std::move(why);
+            if (++sendErrorsPrinted_ <= 5) {
+                std::fprintf(stderr, "[TransportAdaptor] the snapshot of step %d was not sent: %s\n", staging_.step,
+                    stats_.lastSendError.c_str());
+            }
         }
 
         void rememberChannels()
@@ -231,6 +261,8 @@ namespace vis
         InSituDataStore::Snapshot staging_;
         double lastTime_ = 0.0;
         int lastStep_ = 0;
+        uint32_t steeringRevision_ = 0;
+        int sendErrorsPrinted_ = 0;
         rpc::json channels_ = rpc::json::object();
         rpc::RpcDispatcher dispatcher_;
         Stats stats_;
@@ -436,7 +468,7 @@ namespace vis
                 }
                 ++stats_.receivedSnapshots;
             }
-            store_->beginTimestep(snapshot->time, snapshot->step);
+            store_->beginTimestep(snapshot->time, snapshot->step, snapshot->steeringRevision);
             for (auto& [name, v] : snapshot->volumes) store_->publishVolume(name, std::move(v));
             for (auto& [name, f] : snapshot->fields) store_->publishField(name, std::move(f));
             for (auto& [name, s] : snapshot->sensors) store_->publishSensors(name, std::move(s));
