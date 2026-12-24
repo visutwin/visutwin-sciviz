@@ -7,6 +7,7 @@
 // the property table. Fields with a known picture are checked via the drawn mesh's box and
 // reported counts, and each component must rebuild only when its inputs change.
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -1123,6 +1124,21 @@ int main()
                 "no volume, no device or an invalid volume: none");
         }
         check(sharedVolumeTextureCount() == before, "let go of by all, they are freed");
+        {
+            const auto small = uploadVolumeTexture(volume, device);
+            check(small.wait_for(std::chrono::seconds(0)) == std::future_status::ready, "a small volume is uploaded at once");
+            check(uploadVolumeTexture(nullptr, device).get() == nullptr, "no volume: none");
+
+            auto large = std::make_shared<Volume3D>();
+            large->resize({512, 512, 128});
+            large->touch();
+            auto pending = uploadVolumeTexture(large, device);
+            const auto uploaded = pending.get();
+            check(uploaded && uploaded->texture && sharedVolumeTexture(large, device) == uploaded,
+                "a large volume, uploaded in the background, is the texture the components find");
+            check(uploadVolumeTexture(large, device).get() == uploaded, "and is not uploaded again");
+        }
+        check(sharedVolumeTextureCount() == before, "those are freed too");
 
         Entity* a = addEntity(*engine, "SharedSlice");
         Entity* b = addEntity(*engine, "SharedCloud");

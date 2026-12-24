@@ -25,7 +25,7 @@ volume; its step cost is set by the number of sweeps per step, and every step is
 | `overhead` | How much longer is a step than in the uncoupled run (`none`)? The three take turns within each repetition. The final fields are compared by checksum. |
 | `steering` | How long from sending `setSource` until it is applied, until the first snapshot of its revision is received, and until that one is in the store? One request at a time, at a random phase of the step. |
 | `slow` | What does a receiver that sleeps after each snapshot do to the simulation's steps? |
-| `display` | How long from sending `setSource` until a frame showing it is on the screen, and what do updates cost in frame rate? The receiver (`visutwin-insitu-benchmark-viewer`) draws the newest snapshot as a slice with vsync on. |
+| `display` | How long from sending `setSource` until a frame showing it is on the screen, and what do updates cost in frame rate? The receiver (`visutwin-insitu-benchmark-viewer`) draws the newest snapshot as a slice with vsync on. Volumes of 128 MiB and more are uploaded in the background, the previous one drawn meanwhile. |
 
 Over TCP a snapshot is written by a thread of the connection's own, so `send` is only the time to
 queue it, and one still waiting when the next comes is dropped. What the writing thread takes from

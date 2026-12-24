@@ -31,28 +31,24 @@ namespace vis
             visutwin::canvas::GraphicsDevice* device,
             const float missingAs)
         {
-            if (!vol.valid() || !vol.hasMissing()) {
-                return createFrom(vol, device);
-            }
-            std::vector<float> filled = vol.data;
-            for (size_t i = 0; i < filled.size(); ++i) {
-                if (vol.missing[i]) filled[i] = missingAs;
-            }
-            return upload(vol, device, filled.data());
+            auto result = create(vol, device);
+            if (result) result->fill(vol, missingAs);
+            return result;
         }
 
         [[nodiscard]] static std::shared_ptr<VolumeTexture3D> createFrom(
             const Volume3D& vol,
             visutwin::canvas::GraphicsDevice* device)
         {
-            return upload(vol, device, vol.data.data());
+            auto result = create(vol, device);
+            if (result) result->upload(vol.data);
+            return result;
         }
 
-    private:
-        [[nodiscard]] static std::shared_ptr<VolumeTexture3D> upload(
+        /// The texture for the volume, without its samples: fill() follows. Null for an invalid one.
+        [[nodiscard]] static std::shared_ptr<VolumeTexture3D> create(
             const Volume3D& vol,
-            visutwin::canvas::GraphicsDevice* device,
-            const float* samples)
+            visutwin::canvas::GraphicsDevice* device)
         {
             assert(device);
             if (!vol.valid()) {
@@ -75,14 +71,29 @@ namespace vis
             opts.name     = "VolumeTexture3D";
 
             result->texture = std::make_shared<visutwin::canvas::Texture>(device, opts);
-
-            // Volume3D's x-fastest layout matches what replaceRegion expects.
-            const auto* rawBytes = reinterpret_cast<const uint8_t*>(samples);
-            const size_t dataSize = vol.data.size() * sizeof(float);
-            result->texture->setLevelData(0, rawBytes, dataSize);
-            result->texture->upload();
-
             return result;
+        }
+
+        /// Uploads the samples of the volume it was created for, missing ones as `missingAs`.
+        void fill(const Volume3D& vol, const float missingAs)
+        {
+            if (!vol.hasMissing()) {
+                upload(vol.data);
+                return;
+            }
+            std::vector<float> filled = vol.data;
+            for (size_t i = 0; i < filled.size(); ++i) {
+                if (vol.missing[i]) filled[i] = missingAs;
+            }
+            upload(filled);
+        }
+
+    private:
+        void upload(const std::vector<float>& samples)
+        {
+            // Volume3D's x-fastest layout matches what replaceRegion expects.
+            texture->setLevelData(0, reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float));
+            texture->upload();
         }
     };
 

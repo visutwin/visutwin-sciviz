@@ -5,6 +5,7 @@
 #include <mutex>
 #include <vector>
 
+#include "platform/graphics/graphicsDevice.h"
 #include "platform/graphics/texture.h"
 
 namespace vis
@@ -23,6 +24,28 @@ namespace vis
 
         std::mutex gMutex;
         std::vector<Entry> gEntries;
+
+        // Below this an upload costs less than the frame of delay the detour may add.
+        constexpr size_t kBackgroundBytes = size_t{128} << 20;
+
+        std::shared_ptr<VolumeTexture3D> findLocked(const std::shared_ptr<const Volume3D>& volume, const GraphicsDevice* device)
+        {
+            std::erase_if(gEntries, [](const Entry& e) { return e.texture.expired(); });
+            for (const Entry& e : gEntries) {
+                if (e.device == device && e.version == volume->version && e.volume.lock() == volume) {
+                    return e.texture.lock();
+                }
+            }
+            return nullptr;
+        }
+
+        void fill(VolumeTexture3D& texture, const Volume3D& volume)
+        {
+            texture.fill(volume, kVolumeMissingValue);
+            texture.texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture.texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture.texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        }
     }
 
     std::shared_ptr<VolumeTexture3D> sharedVolumeTexture(const std::shared_ptr<const Volume3D>& volume, GraphicsDevice* device)
@@ -31,21 +54,40 @@ namespace vis
             return nullptr;
         }
         std::lock_guard lock(gMutex);
-        std::erase_if(gEntries, [](const Entry& e) { return e.texture.expired(); });
-        for (const Entry& e : gEntries) {
-            if (e.device == device && e.version == volume->version && e.volume.lock() == volume) {
-                return e.texture.lock();
-            }
+        if (auto found = findLocked(volume, device)) {
+            return found;
         }
-        std::shared_ptr<VolumeTexture3D> texture = VolumeTexture3D::createFrom(*volume, device, kVolumeMissingValue);
-        if (!texture || !texture->texture) {
+        auto texture = VolumeTexture3D::create(*volume, device);
+        if (!texture) {
             return nullptr;
         }
-        texture->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-        texture->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-        texture->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        fill(*texture, *volume);
         gEntries.push_back({volume, device, volume->version, texture});
         return texture;
+    }
+
+    std::future<std::shared_ptr<VolumeTexture3D>> uploadVolumeTexture(const std::shared_ptr<const Volume3D>& volume,
+        GraphicsDevice* device)
+    {
+        const bool background = volume && device && volume->valid() && volume->data.size() * sizeof(float) >= kBackgroundBytes &&
+            device->shaderLanguage() == ShaderLanguage::Msl;
+        std::shared_ptr<VolumeTexture3D> texture;
+        if (background) {
+            std::lock_guard lock(gMutex);
+            texture = findLocked(volume, device);
+        }
+        if (!background || texture) {
+            std::promise<std::shared_ptr<VolumeTexture3D>> done;
+            done.set_value(texture ? std::move(texture) : sharedVolumeTexture(volume, device));
+            return done.get_future();
+        }
+        texture = VolumeTexture3D::create(*volume, device);   // here: the device's bookkeeping is not locked
+        return std::async(std::launch::async, [volume, device, version = volume->version, texture = std::move(texture)]() mutable {
+            fill(*texture, *volume);
+            std::lock_guard lock(gMutex);
+            gEntries.push_back({volume, device, version, texture});
+            return std::move(texture);
+        });
     }
 
     size_t sharedVolumeTextureCount()

@@ -12,6 +12,7 @@
 #include "../viz/examples/exampleApp.h"
 #include "insituBenchmarkShared.h"
 #include "presentTimes.h"
+#include "viz/bridge/sharedVolumeTexture.h"
 #include "viz/components/slice.h"
 #include "viz/data/transferFunctionPresets.h"
 
@@ -66,6 +67,8 @@ namespace
         std::vector<Frame> frames;
         std::atomic<uint32_t> drawn{0};   // the last revision handed to the GPU
         uint64_t taken = 0;
+        InSituDataStore::Snapshot coming;   // on its way to the GPU
+        std::future<std::shared_ptr<VolumeTexture3D>> upload;
         app->frameTime();
         const auto drawFrame = [&] {
             app->engine().waitForNextFrame();
@@ -73,12 +76,17 @@ namespace
             Frame frame = frames.empty() ? Frame{} : frames.back();
             frame.marker = -1;
             frame.begin = now();
-            if (const uint64_t count = store.timestepCount(); count != taken) {
+            if (const uint64_t count = store.timestepCount(); count != taken && !upload.valid()) {
                 taken = count;
-                const auto snapshot = store.getLiveSnapshot();
-                slice->setVolume(snapshot.volumes.at("field"));
-                frame.step = snapshot.step;
-                frame.revision = snapshot.steeringRevision;
+                coming = store.getLiveSnapshot();
+                upload = uploadVolumeTexture(coming.volumes.at("field"), app->device().get());
+            }
+            std::shared_ptr<VolumeTexture3D> uploaded;   // until the slice has it
+            if (upload.valid() && upload.wait_for(0s) == std::future_status::ready) {
+                uploaded = upload.get();
+                slice->setVolume(coming.volumes.at("field"));
+                frame.step = coming.step;
+                frame.revision = coming.steeringRevision;
             }
             const bool capture = !run.captures.empty() && !frames.empty() && frame.revision != frames.back().revision;
             const std::string path = capture ? std::format("{}/run{}-revision{}.png", run.captures, run.id, frame.revision) : "";
