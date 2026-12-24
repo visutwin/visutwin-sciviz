@@ -95,7 +95,7 @@ for (int step = 0; step < steps; ++step) {
 }
 ```
 
-A method registered with `rpc().on` counts as a steering change unless it is passed `rpc::Effect::ReadOnly`. The response to a change carries `"steering": {"revision", "step"}`, and every snapshot carries the revision it was computed with (`InSituDataStore::Snapshot::steeringRevision`), so a viewer can tell when its change has arrived. Shared-memory buffers have a fixed size, 64 MiB by default: a 256³ float volume needs more, so set `SharedMemoryConfig::bufferSize` from `serializedSnapshotBytes(snapshot)`. What the coupling costs is measured by [benchmarks/](benchmarks/README.md).
+A method registered with `rpc().on` counts as a steering change unless it is passed `rpc::Effect::ReadOnly`. The response to a change carries `"steering": {"revision", "step"}`, and every snapshot carries the revision it was computed with (`InSituDataStore::Snapshot::steeringRevision`), so a viewer can tell when its change has arrived. A slow viewer does not hold up the simulation: over either transport, a snapshot it has not taken yet is replaced by the next, while JSON-RPC messages are never dropped. Shared-memory buffers have a fixed size, 64 MiB by default: a 256³ float volume needs more, so set `SharedMemoryConfig::bufferSize` from `serializedSnapshotBytes(snapshot)`. What the coupling costs is measured by [benchmarks/](benchmarks/README.md).
 
 The simulation links `visutwin::viz-insitu` and nothing else. On the visualization side, a `TransportReceiver` populates an `InSituDataStore` that components read identically to in-process data. See `visutwin-insitu-simulation` and `visutwin-insitu-viewer` in `viz/examples/` for a complete two-process runnable demo.
 

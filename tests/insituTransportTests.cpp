@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -302,6 +303,105 @@ namespace
         server.close();
         NetworkClientTransport nobody(loopback(port));
         check(!nobody.open() && !nobody.lastError().empty(), "connecting to a closed port fails, with the reason");
+    }
+
+    /// The next message, waiting up to 3 s for it; anything but Ok is the last status seen.
+    TransportStatus next(Transport& t, TransportMessage& m)
+    {
+        auto s = TransportStatus::WouldBlock;
+        for (const auto t0 = std::chrono::steady_clock::now();
+             s == TransportStatus::WouldBlock && std::chrono::steady_clock::now() - t0 < 3s;) {
+            s = t.receive(m);
+            if (s == TransportStatus::WouldBlock) std::this_thread::sleep_for(1ms);
+        }
+        return s;
+    }
+
+    /// 16 MB, more than the kernel buffers hold, marked with a number.
+    TransportMessage bigSnapshot(const uint8_t number)
+    {
+        return {MessageKind::Binary, std::vector<uint8_t>(16 << 20, number)};
+    }
+
+    void testTcpSlowPeer()
+    {
+        std::cout << "\nTCP: a peer that does not keep up\n";
+        NetworkServerTransport viewer(loopback());
+        viewer.listen();
+        const auto connect = [&](NetworkClientTransport& client) {
+            auto accepted = std::async(std::launch::async, [&] { return viewer.waitForReconnect(); });
+            return client.open() && accepted.get();
+        };
+        {
+            NetworkClientTransport simulation(loopback(viewer.boundPort()));
+            check(connect(simulation), "connected; the viewer reads nothing yet");
+            constexpr int count = 8;
+            std::vector<TransportMessage> messages;   // made beforehand: slow in a debug build
+            for (int i = 0; i < count; ++i) messages.push_back(bigSnapshot(static_cast<uint8_t>(i)));
+            const auto t0 = std::chrono::steady_clock::now();
+            bool allOk = true;
+            for (int i = 0; i < count; ++i) {
+                allOk = allOk && simulation.send(std::move(messages[static_cast<size_t>(i)])) == TransportStatus::Ok &&
+                        simulation.send(TransportMessage::text(std::to_string(i))) == TransportStatus::Ok;
+            }
+            check(allOk && std::chrono::steady_clock::now() - t0 < 1s,
+                "8 snapshots of 16 MB and a JSON message after each are sent without waiting for it");
+
+            int snapshots = 0, texts = 0, last = -1;
+            bool whole = true, inOrder = true;
+            TransportMessage m;
+            while (texts < count && next(viewer, m) == TransportStatus::Ok) {
+                if (m.kind == MessageKind::Json) {
+                    inOrder = inOrder && m.asText() == std::to_string(texts++);
+                } else {
+                    ++snapshots;
+                    whole = whole && m.size() == (16u << 20) && m.data.front() == m.data.back();
+                    // Behind the JSON sent before it, and never older than one already seen.
+                    inOrder = inOrder && m.data[0] > last && texts <= m.data[0];
+                    last = m.data[0];
+                }
+            }
+            check(texts == count && inOrder, "every JSON message arrives, in order");
+            check(whole && last == count - 1, "the snapshots that arrive are whole, the newest among them");
+            check(simulation.droppedSnapshots() > 0 && snapshots + simulation.droppedSnapshots() == count,
+                "the others were replaced, and are counted");
+        }
+        {
+            NetworkClientTransport simulation(loopback(viewer.boundPort()));
+            check(connect(simulation), "connected again");
+            simulation.send(bigSnapshot(7));
+            simulation.send(TransportMessage::text("last"));
+            auto closing = std::async(std::launch::async, [&] { simulation.close(); });
+            TransportMessage m;
+            const bool snapshot = next(viewer, m) == TransportStatus::Ok && m.size() == (16u << 20) && m.data.back() == 7;
+            check(snapshot && next(viewer, m) == TransportStatus::Ok && m.asText() == "last",
+                "close() delivers what was queued before it");
+            closing.get();
+            check(next(viewer, m) == TransportStatus::Disconnected, "and then hangs up");
+        }
+        {
+            auto config = loopback(viewer.boundPort());
+            config.ioTimeoutMs = 300;
+            NetworkClientTransport simulation(config);
+            check(connect(simulation), "and again, to a viewer that stays stuck");
+            check(simulation.send(bigSnapshot(1)) == TransportStatus::Ok, "a snapshot is queued");
+            const auto t0 = std::chrono::steady_clock::now();
+            while (simulation.isOpen() && std::chrono::steady_clock::now() - t0 < 3s) std::this_thread::sleep_for(5ms);
+            check(!simulation.isOpen() && simulation.lastError().find("stalled") != std::string::npos,
+                "after ioTimeoutMs the connection counts as lost, with the reason");
+            TransportMessage m;
+            check(simulation.send(bigSnapshot(2)) != TransportStatus::Ok && simulation.receive(m) == TransportStatus::Disconnected,
+                "and nothing more is sent or received");
+        }
+        {
+            NetworkClientTransport simulation(loopback(viewer.boundPort()));
+            check(connect(simulation), "a last time");
+            simulation.send(bigSnapshot(1));
+            const auto t0 = std::chrono::steady_clock::now();
+            simulation.interrupt();
+            simulation.close();
+            check(std::chrono::steady_clock::now() - t0 < 1s, "after interrupt(), close() does not wait for a stuck viewer");
+        }
     }
 
     /// A listening loopback socket for a server written by hand; its port in `port`.
@@ -894,6 +994,7 @@ int main()
     testRpc();
     testTcpHandshake();
     testTcpLimits();
+    testTcpSlowPeer();
     testMalformedJson();
     testLegacyClients();
     testEndToEnd();

@@ -25,6 +25,10 @@ volume; its step cost is set by the number of sweeps per step, and every step is
 | `steering` | How long from sending `setSource` until it is applied, until the first snapshot of its revision is received, and until that one is in the store? One request at a time, at a random phase of the step. |
 | `slow` | What does a receiver that sleeps after each snapshot do to the simulation's steps? |
 
+Over TCP a snapshot is written by a thread of the connection's own, so `send` is only the time to
+queue it, and one still waiting when the next comes is dropped. What the writing thread takes from
+the solver shows in `compute` and `step`.
+
 | File | One row per |
 |---|---|
 | `environment.csv` | fact about the machine, compiler, build type, commit and sources |

@@ -45,6 +45,9 @@ CMakeUserPresets.json
 # Local research and design notes.
 /viz/research/
 
+# Benchmark results, written by benchmarks/run-insitu.sh.
+/benchmarks/results/
+
 # Window state written by tools run from the repository root.
 imgui.ini
 .DS_Store

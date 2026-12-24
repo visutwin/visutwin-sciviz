@@ -10,6 +10,8 @@
 // no SIGPIPE, loopback by default. The token is compared in constant time but sent in clear: use
 // an SSH tunnel or VPN across untrusted networks. A protocol violation drops the connection
 // (receive() reports Error once, then Disconnected).
+// Snapshots are written by a thread of the connection's own, so a slow peer does not hold up the
+// simulation: a snapshot still waiting is replaced by the next. JSON-RPC is never dropped.
 // Protocol 1 ([magic][u32 length], no handshake; e.g. CAST-Twin's Kotlin publisher) is still
 // accepted unless acceptLegacyClients is off or a token is set.
 //
@@ -24,8 +26,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -169,6 +173,124 @@ namespace vis
             return true;
         }
 
+        /// A connected socket, closed when the last user lets go.
+        struct Socket
+        {
+            explicit Socket(const int f) : fd(f) {}
+            Socket(const Socket&) = delete;
+            Socket& operator=(const Socket&) = delete;
+            ~Socket() { ::close(fd); }
+            const int fd;
+            std::mutex writeMutex;   // frames from two threads never interleave
+        };
+
+        /// One protocol-2 frame, whole; false when the peer is gone or stalled.
+        inline bool writeFrame(Socket& socket, const TransportMessage& m, const int timeoutMs)
+        {
+            uint8_t header[kVtsnHeaderBytes];
+            encodeHeader(header, m.kind, m.size());
+            const std::lock_guard lock(socket.writeMutex);
+            return sendAll(socket.fd, header, sizeof(header), timeoutMs) &&
+                   (m.empty() || sendAll(socket.fd, m.data.data(), m.size(), timeoutMs));
+        }
+
+        /// Writes one connection's frames on a thread of its own, in order. At most one snapshot
+        /// waits: a newer one takes its place, behind the JSON queued meanwhile.
+        /// Shut the socket down before destroying it, or the destructor waits for the frame being written.
+        class FrameQueue
+        {
+        public:
+            FrameQueue(std::shared_ptr<Socket> socket, const int timeoutMs)
+                : socket_(std::move(socket)), timeoutMs_(timeoutMs), thread_([this] { run(); }) {}
+            FrameQueue(const FrameQueue&) = delete;
+            FrameQueue& operator=(const FrameQueue&) = delete;
+            ~FrameQueue()
+            {
+                {
+                    const std::lock_guard lock(mutex_);
+                    stop_ = true;
+                }
+                changed_.notify_all();
+                thread_.join();
+            }
+
+            /// Queues a message; false when the connection is lost. `replaced`: a snapshot was dropped for it.
+            bool push(TransportMessage m, bool& replaced)
+            {
+                replaced = false;
+                TransportMessage old;   // freed after the lock is released
+                std::unique_lock lock(mutex_);
+                if (m.kind == MessageKind::Json) {
+                    // JSON is not dropped, so a peer that never reads it has to hold the sender up.
+                    changed_.wait(lock, [&] {
+                        return lost_ || jsonBytes_ == 0 || jsonBytes_ + m.size() <= kMaxQueuedJson;
+                    });
+                }
+                if (lost_) return false;
+                if (m.kind == MessageKind::Json) {
+                    jsonBytes_ += m.size();
+                } else if (const auto it = std::find_if(waiting_.begin(), waiting_.end(),
+                               [](const auto& w) { return w.kind == MessageKind::Binary; }); it != waiting_.end()) {
+                    old = std::move(*it);
+                    waiting_.erase(it);
+                    replaced = true;
+                }
+                waiting_.push_back(std::move(m));
+                changed_.notify_all();
+                return true;
+            }
+
+            /// Waits until everything queued is written, or the connection is lost.
+            void flush()
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, [&] { return lost_ || (waiting_.empty() && !writing_); });
+            }
+
+            [[nodiscard]] bool lost() const
+            {
+                const std::lock_guard lock(mutex_);
+                return lost_;
+            }
+
+        private:
+            static constexpr size_t kMaxQueuedJson = 16u << 20;
+
+            void run()
+            {
+                std::unique_lock lock(mutex_);
+                for (;;) {
+                    changed_.wait(lock, [&] { return stop_ || !waiting_.empty(); });
+                    if (stop_) return;
+                    TransportMessage m = std::move(waiting_.front());
+                    waiting_.pop_front();
+                    writing_ = true;
+                    lock.unlock();
+                    const bool written = writeFrame(*socket_, m, timeoutMs_);
+                    const size_t json = m.kind == MessageKind::Json ? m.size() : 0;
+                    m = {};
+                    lock.lock();
+                    writing_ = false;
+                    jsonBytes_ -= json;
+                    lost_ = !written;
+                    changed_.notify_all();
+                    if (lost_) {
+                        waiting_.clear();
+                        return;
+                    }
+                }
+            }
+
+            const std::shared_ptr<Socket> socket_;
+            const int timeoutMs_;
+            mutable std::mutex mutex_;
+            std::condition_variable changed_;
+            std::deque<TransportMessage> waiting_;
+            size_t jsonBytes_ = 0;   // waiting or being written
+            bool writing_ = false, lost_ = false, stop_ = false;
+            std::thread thread_;     // last: it uses the members above
+        };
+
         /// One connected TCP peer: framing, limits and the handshake.
         class Connection
         {
@@ -199,12 +321,30 @@ namespace vis
             void reset()
             {
                 std::shared_ptr<Socket> old;
+                std::shared_ptr<FrameQueue> queue;
                 {
                     const std::lock_guard lock(socketMutex_);
                     old = std::move(socket_);
+                    queue = std::move(queue_);
                 }
-                if (old) ::shutdown(old->fd, SHUT_RDWR);
+                if (old) ::shutdown(old->fd, SHUT_RDWR);   // before the queue goes: it wakes its thread
             }
+
+            /// Waits until the queued messages are written, or the peer is gone or stalled.
+            void flush() const
+            {
+                if (const auto q = queue()) q->flush();
+            }
+
+            /// The writing thread found the peer gone (or stalled).
+            [[nodiscard]] bool lost() const
+            {
+                const auto q = queue();
+                return q && q->lost();
+            }
+
+            /// Snapshots replaced by a newer one before they were written, over all connections.
+            [[nodiscard]] uint64_t droppedSnapshots() const { return dropped_.load(std::memory_order_relaxed); }
 
             /// Wakes a thread blocked on this connection (it then sees a disconnect).
             void shutdown() const
@@ -238,7 +378,8 @@ namespace vis
                 return false;
             }
 
-            TransportStatus send(const TransportMessage& m, const NetworkConfig& config, std::string& error)
+            /// A snapshot is only queued here, and so is everything after the first one.
+            TransportStatus send(TransportMessage m, const NetworkConfig& config, std::string& error)
             {
                 const auto held = socket();   // keeps the descriptor open across a reset()
                 const int fd = held ? held->fd : -1;
@@ -251,13 +392,20 @@ namespace vis
                             std::to_string(config.maxMessageBytes);
                     return TransportStatus::Error;
                 }
-                if (legacy_.load()) return sendLegacy(fd, m, config, error);
-                uint8_t header[kVtsnHeaderBytes];
-                encodeHeader(header, m.kind, m.size());
-                const std::lock_guard lock(sendMutex_);   // frames from two threads never interleave
-                if (!sendAll(fd, header, sizeof(header), config.ioTimeoutMs) ||
-                    (!m.empty() && !sendAll(fd, m.data.data(), m.size(), config.ioTimeoutMs))) {
-                    error = "peer disconnected while sending";
+                if (legacy_.load()) return sendLegacy(*held, m, config, error);
+                std::shared_ptr<FrameQueue> queue;
+                {
+                    const std::lock_guard lock(socketMutex_);
+                    if (m.kind == MessageKind::Binary && !queue_ && socket_ == held) {
+                        queue_ = std::make_shared<FrameQueue>(held, config.ioTimeoutMs);
+                    }
+                    if (socket_ == held) queue = queue_;
+                }
+                bool replaced = false;
+                const bool sent = queue ? queue->push(std::move(m), replaced) : writeFrame(*held, m, config.ioTimeoutMs);
+                if (replaced) dropped_.fetch_add(1, std::memory_order_relaxed);
+                if (!sent) {
+                    error = kLost;
                     return TransportStatus::Disconnected;
                 }
                 return TransportStatus::Ok;
@@ -315,25 +463,22 @@ namespace vis
                 return TransportStatus::Ok;
             }
 
-        private:
-            /// Owns the descriptor: closed when the last user lets go.
-            struct Socket
-            {
-                explicit Socket(const int f) : fd(f) {}
-                Socket(const Socket&) = delete;
-                Socket& operator=(const Socket&) = delete;
-                ~Socket() { ::close(fd); }
-                const int fd;
-            };
+            static constexpr const char* kLost = "peer disconnected (or stalled) while sending";
 
+        private:
             [[nodiscard]] std::shared_ptr<Socket> socket() const
             {
                 const std::lock_guard lock(socketMutex_);
                 return socket_;
             }
+            [[nodiscard]] std::shared_ptr<FrameQueue> queue() const
+            {
+                const std::lock_guard lock(socketMutex_);
+                return queue_;
+            }
 
             /// Protocol 1: binary only; the three control notifications become 8-byte vtsc messages.
-            TransportStatus sendLegacy(const int fd, const TransportMessage& m, const NetworkConfig& config, std::string& error)
+            TransportStatus sendLegacy(Socket& socket, const TransportMessage& m, const NetworkConfig& config, std::string& error)
             {
                 std::vector<uint8_t> payload;
                 if (m.kind == MessageKind::Json) {
@@ -357,10 +502,10 @@ namespace vis
                 uint8_t header[kLegacyHeaderBytes];
                 putLE(header, kVtsnMagic, 4);
                 putLE(header + 4, payload.size(), 4);
-                const std::lock_guard lock(sendMutex_);
-                if (!sendAll(fd, header, sizeof(header), config.ioTimeoutMs) ||
-                    !sendAll(fd, payload.data(), payload.size(), config.ioTimeoutMs)) {
-                    error = "peer disconnected while sending";
+                const std::lock_guard lock(socket.writeMutex);
+                if (!sendAll(socket.fd, header, sizeof(header), config.ioTimeoutMs) ||
+                    !sendAll(socket.fd, payload.data(), payload.size(), config.ioTimeoutMs)) {
+                    error = kLost;
                     return TransportStatus::Disconnected;
                 }
                 return TransportStatus::Ok;
@@ -393,9 +538,10 @@ namespace vis
             }
 
             mutable std::mutex socketMutex_;
-            std::shared_ptr<Socket> socket_;
+            std::shared_ptr<Socket> socket_;       // both under socketMutex_
+            std::shared_ptr<FrameQueue> queue_;    // from the first snapshot on
             std::atomic<bool> legacy_{false};
-            std::mutex sendMutex_;
+            std::atomic<uint64_t> dropped_{0};
         };
 
         /// Constant time.
@@ -523,8 +669,10 @@ namespace vis
             conn_.shutdown();
         }
 
+        /// Sends what is queued first, for as long as the peer takes it; interrupt() skips that.
         void close() override
         {
+            conn_.flush();
             interrupted_.store(true);
             open_.store(false);
             conn_.reset();
@@ -533,13 +681,13 @@ namespace vis
             listener_.reset();
         }
 
-        [[nodiscard]] bool isOpen() const override { return open_.load(); }
+        [[nodiscard]] bool isOpen() const override { return open_.load() && !conn_.lost(); }
 
         TransportStatus send(TransportMessage message) override
         {
             if (!open_.load()) return TransportStatus::Error;
             std::string why;
-            const auto s = conn_.send(message, config_, why);
+            const auto s = conn_.send(std::move(message), config_, why);
             if (s == TransportStatus::Disconnected) open_.store(false);
             if (!why.empty()) setError(std::move(why));
             return s;
@@ -547,7 +695,7 @@ namespace vis
 
         TransportStatus receive(TransportMessage& out) override
         {
-            if (!open_.load()) return TransportStatus::Disconnected;
+            if (!isOpen()) return TransportStatus::Disconnected;
             std::string why;
             const auto s = conn_.receive(out, config_, why, &interrupted_);
             if (s == TransportStatus::Disconnected || s == TransportStatus::Error) open_.store(false);
@@ -557,9 +705,12 @@ namespace vis
 
         [[nodiscard]] std::string lastError() const override
         {
+            if (conn_.lost()) return detail::Connection::kLost;
             const std::lock_guard lock(errorMutex_);
             return error_;
         }
+        /// Snapshots replaced by a newer one before they were written, because the peer was slow.
+        [[nodiscard]] uint64_t droppedSnapshots() const { return conn_.droppedSnapshots(); }
         [[nodiscard]] const NetworkConfig& config() const { return config_; }
         /// The role the connected client gave in its hello.
         [[nodiscard]] std::string peerRole() const
@@ -728,20 +879,22 @@ namespace vis
             conn_.shutdown();
         }
 
+        /// Sends what is queued first, for as long as the peer takes it; interrupt() skips that.
         void close() override
         {
+            conn_.flush();
             interrupted_.store(true);
             open_.store(false);
             conn_.reset();
         }
 
-        [[nodiscard]] bool isOpen() const override { return open_.load(); }
+        [[nodiscard]] bool isOpen() const override { return open_.load() && !conn_.lost(); }
 
         TransportStatus send(TransportMessage message) override
         {
             if (!open_.load()) return TransportStatus::Error;
             std::string why;
-            const auto s = conn_.send(message, config_, why);
+            const auto s = conn_.send(std::move(message), config_, why);
             if (s == TransportStatus::Disconnected) open_.store(false);
             if (!why.empty()) setError(std::move(why));
             return s;
@@ -749,7 +902,7 @@ namespace vis
 
         TransportStatus receive(TransportMessage& out) override
         {
-            if (!open_.load()) return TransportStatus::Disconnected;
+            if (!isOpen()) return TransportStatus::Disconnected;
             std::string why;
             const auto s = conn_.receive(out, config_, why, &interrupted_);
             if (s == TransportStatus::Disconnected || s == TransportStatus::Error) open_.store(false);
@@ -759,9 +912,12 @@ namespace vis
 
         [[nodiscard]] std::string lastError() const override
         {
+            if (conn_.lost()) return detail::Connection::kLost;
             const std::lock_guard lock(errorMutex_);
             return error_;
         }
+        /// Snapshots replaced by a newer one before they were written, because the peer was slow.
+        [[nodiscard]] uint64_t droppedSnapshots() const { return conn_.droppedSnapshots(); }
         [[nodiscard]] const NetworkConfig& config() const { return config_; }
         [[nodiscard]] std::string peerRole() const
         {

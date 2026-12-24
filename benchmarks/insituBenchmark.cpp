@@ -449,9 +449,10 @@ namespace
         const uint64_t message = volume + 4096;   // with room for the headers
         if (run.transport == "tcp" && message > NetworkConfig{}.maxMessageBytes) return "over the TCP message limit";
         if (run.transport != "none" && message > UINT32_MAX) return "over the snapshot format's 4 GiB";
-        // The solver's two fields; the chunk and the message; the region's two buffers; the
-        // reader's copy, the decoded volume and the one it replaces.
-        const uint64_t copies = run.transport == "none" ? 2 : run.transport == "tcp" ? 7 : 9;
+        // The solver's two fields; the chunk and the message; the region's two buffers, or TCP's
+        // waiting message and the one being written; the reader's copy, the decoded volume and the
+        // one it replaces.
+        const uint64_t copies = run.transport == "none" ? 2 : 9;
         const uint64_t available = availableMemory();
         if (copies * volume > available) {
             return "needs " + std::to_string(copies * volume >> 20) + " MiB of memory; " +

@@ -64,7 +64,8 @@ namespace vis
 
         [[nodiscard]] virtual bool isOpen() const = 0;
 
-        /// Sends a message. May block briefly (TCP); never raises a signal.
+        /// Sends a message; Ok may mean only queued. A snapshot does not wait for a slow peer: one
+        /// it has not taken yet is replaced by the next. Never raises a signal.
         virtual TransportStatus send(TransportMessage message) = 0;
 
         /// Receives the next message without waiting: WouldBlock when there is none.
