@@ -44,9 +44,6 @@ namespace vis
         texture->texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
         texture->texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
         texture->texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-        // Claimed now: the engine syncs its texture table before a draw claims the index, so the
-        // first draw would miss the volume, and data that changes every frame would never show.
-        (void)texture->texture->bindlessIndex();
         gEntries.push_back({volume, device, volume->version, texture});
         return texture;
     }
