@@ -12,7 +12,8 @@ benchmarks/run-insitu.sh
 
 It needs `VCPKG_ROOT`, about 5 GiB of free memory for 512³, and a machine that is plugged in, awake
 (lid open) and otherwise idle. `--quick` only checks that it runs; `--sizes`, `--sweeps`, `--reps`
-and `--scenarios` narrow the plan. To summarize existing files again:
+and `--scenarios` narrow the plan. `--display`, given first, runs the `display` scenario instead: it
+needs macOS and the engine (Metal), and a display that is on. To summarize existing files again:
 `python3 benchmarks/summarize-insitu.py DIR`.
 
 Each run is a new pair of processes, a simulation and a receiver, over shared memory or TCP on
@@ -24,6 +25,7 @@ volume; its step cost is set by the number of sweeps per step, and every step is
 | `overhead` | How much longer is a step than in the uncoupled run (`none`)? The three take turns within each repetition. The final fields are compared by checksum. |
 | `steering` | How long from sending `setSource` until it is applied, until the first snapshot of its revision is received, and until that one is in the store? One request at a time, at a random phase of the step. |
 | `slow` | What does a receiver that sleeps after each snapshot do to the simulation's steps? |
+| `display` | How long from sending `setSource` until a frame showing it is on the screen, and what do updates cost in frame rate? The receiver (`visutwin-insitu-benchmark-viewer`) draws the newest snapshot as a slice with vsync on. |
 
 Over TCP a snapshot is written by a thread of the connection's own, so `send` is only the time to
 queue it, and one still waiting when the next comes is dropped. What the writing thread takes from
@@ -35,7 +37,8 @@ the solver shows in `compute` and `step`.
 | `runs.csv` | run: its settings, status, and snapshots sent, received, dropped (sent but never received) and torn (reads thrown away and tried again) |
 | `steps.csv` | simulation step: answering requests, compute, serialization, send |
 | `snapshots.csv` | snapshot received |
-| `steering.csv` | steering request |
+| `steering.csv` | steering request; `frame_ns`, `submitted_ns` and `presented_ns` are 0 outside `display` |
+| `frames.csv` | frame drawn in `display`: the snapshot it shows, when it was begun, submitted and presented (0: never), and its phase (`still`: simulation paused, `live`: snapshots arriving) |
 
 Times are `steady_clock` nanoseconds, one clock for all processes; each request checks that it was
 sent, applied and answered in that order. The first `warmup` steps of a run are recorded, and left out of
@@ -43,4 +46,11 @@ the summary. A run that does not fit in memory or under the TCP message limit is
 reason. A run during which the machine slept is repeated.
 
 The receiver's 1 ms sleep between polls is part of what is measured, and limits how finely the delay
-of small volumes can be resolved. Nothing here renders: the delay ends in the `InSituDataStore`.
+of small volumes can be resolved. Outside `display` nothing renders: the delay ends in the
+`InSituDataStore`.
+
+`presented_ns` is `MTLDrawable.presentedTime`; the panel's own response is not in it. The window stays
+on top: leave it uncovered, as macOS does not present a covered one. In `display` every request also
+turns a block in the middle of the field black or white. `--check` captures the first frame of each
+revision and fails the run unless the block has the right colour, so the revision a frame is counted
+for is the one its pixels show. Capturing takes time: do not use the times of a checked run.

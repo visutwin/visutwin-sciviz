@@ -107,6 +107,52 @@ def main():
     table(out, ["volume", "sweeps", "transport", "requests", "step", "applied: median / p95 / max", "received: median / p95 / max",
                 "stored: median / p95 / max", "steps", "sent", "received", "dropped", "torn"], body)
 
+    display = sorted(k for k in groups if k[0] == "display")
+    if display:
+        frames = defaultdict(list)
+        for f in rows(folder / "frames.csv"):
+            frames[(f["run"], f["phase"])].append({k: int(v) for k, v in f.items() if k != "phase"})
+
+        out += ["## Steering delay to the screen", "",
+                "From sending the request to: *applied* and *stored*, as above; *submitted*, the first frame that shows its "
+                "revision and reached the screen was handed to the GPU; *presented*, that frame was on the screen, as Metal "
+                "reports it (the panel's own response comes on top). In ms, over all requests of all repetitions.", ""]
+        body = []
+        for key in display:
+            _, n, sweeps, _, transport = key
+            all_requests = [q for r in groups[key] for q in requests[r["run"]]]
+            cells = []
+            for column in ("applied_ns", "stored_ns", "submitted_ns", "presented_ns"):
+                delays = [q[column] - q["sent_ns"] for q in all_requests]
+                cells.append(" / ".join(ms(x) for x in (median(delays), percentile(delays, 95), max(delays))))
+            body.append([f"{n}³", sweeps, transport, len(all_requests), ms(over_runs(groups[key], "total_ns")), *cells])
+        table(out, ["volume", "sweeps", "transport", "requests", "step", "applied: median / p95 / max", "stored: median / p95 / max",
+                    "submitted: median / p95 / max", "presented: median / p95 / max"], body)
+
+        out += ["## Frame rate", "",
+                "*Still*: the simulation is paused and the same volume is drawn. *Live*: snapshots arrive. *Interval* is the time "
+                "between frames reaching the screen, in ms; *frames/s* is their number over the time they took; *updates/s* "
+                "counts those showing a new snapshot; *not shown* are frames drawn that never reached the screen.", ""]
+        body = []
+        for key in display:
+            _, n, sweeps, _, transport = key
+            for phase in ("still", "live"):
+                intervals, updates, lost = [], 0, 0
+                for r in groups[key]:
+                    drawn = frames[(r["run"], phase)]
+                    shown = [f for f in drawn if f["presented_ns"] > 0]
+                    lost += len(drawn) - len(shown)
+                    for a, b in zip(shown, shown[1:]):
+                        intervals.append(b["presented_ns"] - a["presented_ns"])
+                        updates += b["step"] != a["step"]
+                if not intervals:
+                    continue
+                seconds = sum(intervals) / 1e9
+                body.append([f"{n}³", sweeps, transport, phase, len(intervals), f"{len(intervals) / seconds:.1f}", f"{updates / seconds:.1f}",
+                             " / ".join(ms(x) for x in (median(intervals), percentile(intervals, 95), max(intervals))), lost])
+        table(out, ["volume", "sweeps", "transport", "phase", "intervals", "frames/s", "updates/s", "interval: median / p95 / max",
+                    "not shown"], body)
+
     out += ["## Slow receiver", "", "The receiver sleeps after each snapshot. In ms; *max* is the longest single step.", ""]
     body = []
     for key in sorted(k for k in groups if k[0] == "slow"):

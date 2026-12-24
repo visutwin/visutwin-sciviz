@@ -5,15 +5,16 @@
 // snapshot. Every run is a fresh pair of processes, a simulation and a receiver, over the public
 // API (TransportAdaptor, TransportReceiver); this program starts them and writes the CSV files.
 //
-//   visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow]
+//   visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow,display]
+//                             [--viewer PROGRAM] [--check]
 //                             [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...
 //
 // benchmarks/README.md describes the scenarios, the files and how to reproduce the summary.
 //
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -21,8 +22,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
-#include <mutex>
-#include <random>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -33,50 +33,21 @@
 #include <time.h>
 #include <spawn.h>
 #include <sys/statvfs.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
 
-#include "viz/insitu/networkTransport.h"
-#include "viz/insitu/sharedMemoryTransport.h"
-#include "viz/insitu/transportAdaptor.h"
+#include "insituBenchmarkShared.h"
 
 extern char** environ;
 
-using namespace vis;
-using namespace std::chrono_literals;
-using rpc::json;
+using namespace bench;
 
 namespace
 {
-    /// steady_clock reads one system-wide clock on macOS and Linux, so both processes' times
-    /// compare; every steering request checks it (sent <= applied <= answered).
-    int64_t now()
-    {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
-
-    constexpr auto kPatience = 120s;   // for one answer or snapshot
-
-    struct Run
-    {
-        int id = 0, rep = 0;
-        std::string scenario, transport;   // transport: none, shm, tcp
-        int n = 0, sweeps = 0, warmup = 0, steps = 0;
-        int requests = 0;   // steering changes; the simulation then runs until told to stop
-        int delayMs = 0;    // the receiver sleeps this long after each snapshot
-        std::string channel;   // shared-memory name or TCP port
-    };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, rep, scenario, transport, n, sweeps, warmup, steps, requests, delayMs, channel)
-
-    NetworkConfig networkConfig(const Run& run)
-    {
-        return {.port = static_cast<uint16_t>(std::stoi(run.channel))};
-    }
-
     // ── The simulation process ─────────────────────────────────────────
 
     /// Explicit diffusion with a source in the middle, one thread: `sweeps` 7-point sweeps a step.
@@ -97,12 +68,20 @@ namespace
 
         void setSource(const float source) { _source = source; }
 
+        /// From now on a block in the middle holds this value after every step.
+        void setMarker(const float value) { _marker = value; }
+
         void advance(const int sweeps)
         {
             for (int s = 0; s < sweeps; ++s) {
                 sweep(_fields[0]->data.data(), _fields[1]->data.data());
                 std::swap(_fields[0], _fields[1]);
                 _fields[0]->at(_n / 2, _n / 2, _n / 2) += _source;
+            }
+            if (_marker) {
+                for (int k = _n * 3 / 8; k < _n * 5 / 8; ++k)
+                    for (int j = _n * 3 / 8; j < _n * 5 / 8; ++j)
+                        for (int i = _n * 3 / 8; i < _n * 5 / 8; ++i) _fields[0]->at(i, j, k) = *_marker;
             }
             _fields[0]->touch();
         }
@@ -140,24 +119,8 @@ namespace
 
         int _n;
         float _source = 1.0f;
+        std::optional<float> _marker;
         std::shared_ptr<Volume3D> _fields[2];
-    };
-
-    /// Forwards to a transport; the two sides below time what passes.
-    class ForwardingTransport : public Transport
-    {
-    public:
-        explicit ForwardingTransport(std::shared_ptr<Transport> inner) : _inner(std::move(inner)) {}
-        bool open() override { return _inner->open(); }
-        void close() override { _inner->close(); }
-        void interrupt() override { _inner->interrupt(); }
-        [[nodiscard]] bool isOpen() const override { return _inner->isOpen(); }
-        TransportStatus send(TransportMessage message) override { return _inner->send(std::move(message)); }
-        TransportStatus receive(TransportMessage& out) override { return _inner->receive(out); }
-        [[nodiscard]] std::string lastError() const override { return _inner->lastError(); }
-
-    protected:
-        std::shared_ptr<Transport> _inner;
     };
 
     /// Times the sending of snapshots, the release of the message included.
@@ -207,6 +170,7 @@ namespace
             methods.on("setSource", [&](const json& p) {
                 const int64_t applied = now();
                 solver.setSource(p.at("value").get<float>());
+                if (run.scenario == "display") solver.setMarker(2.0f * p.at("marker").get<float>());
                 return json(applied);
             });
             methods.on("bench.ready", [&](const json&) { return json(ready = true); }, rpc::Effect::ReadOnly);
@@ -259,158 +223,14 @@ namespace
 
     // ── The receiver process ───────────────────────────────────────────
 
-    struct Arrival
-    {
-        int step = 0;
-        uint32_t revision = 0;
-        int64_t delivered = 0;   ///< The transport handed the message over.
-        int64_t stored = 0;      ///< It is decoded and in the store.
-    };
-
-    /// Logs each snapshot. TransportReceiver calls receive() again as soon as a snapshot is in the
-    /// store, which marks that moment without polling the store.
-    class TimedReader final : public ForwardingTransport
-    {
-    public:
-        TimedReader(std::shared_ptr<Transport> inner, std::shared_ptr<InSituDataStore> store, const int delayMs)
-            : ForwardingTransport(std::move(inner)), _store(std::move(store)), _delay(delayMs) {}
-
-        TransportStatus receive(TransportMessage& out) override
-        {
-            if (_delivered != 0) {
-                const int64_t stored = now();
-                const auto info = _store->timestepInfo();
-                {
-                    const std::lock_guard lock(_mutex);
-                    _arrivals.push_back({info.step, info.steeringRevision, std::exchange(_delivered, 0), stored});
-                }
-                _changed.notify_all();
-                if (_delay.count() > 0) std::this_thread::sleep_for(_delay);
-            }
-            const auto status = _inner->receive(out);
-            if (status == TransportStatus::Ok && out.kind == MessageKind::Binary) _delivered = now();
-            if (status != TransportStatus::Ok) {
-                const std::lock_guard lock(_mutex);
-                _drained = _done;   // nothing more after "done"
-                _lost = _lost || status != TransportStatus::WouldBlock;
-                _changed.notify_all();
-            }
-            return status;
-        }
-
-        void setDone()
-        {
-            const std::lock_guard lock(_mutex);
-            _done = true;
-        }
-
-        /// Waits until condition(arrivals) holds; false when it does not in time or the peer is gone.
-        template <class Condition>
-        bool wait(Condition&& condition)
-        {
-            std::unique_lock lock(_mutex);
-            _changed.wait_for(lock, kPatience, [&] { return _lost || condition(_arrivals); });
-            return condition(_arrivals);
-        }
-        bool waitDrained()
-        {
-            std::unique_lock lock(_mutex);
-            return _changed.wait_for(lock, kPatience, [&] { return _drained || _lost; }) && _drained;
-        }
-        [[nodiscard]] std::vector<Arrival> arrivals() const
-        {
-            const std::lock_guard lock(_mutex);
-            return _arrivals;
-        }
-
-    private:
-        std::shared_ptr<InSituDataStore> _store;
-        std::chrono::milliseconds _delay;
-        int64_t _delivered = 0;   // the receive thread's own
-        mutable std::mutex _mutex;
-        std::condition_variable _changed;
-        std::vector<Arrival> _arrivals;
-        bool _done = false, _drained = false, _lost = false;
-    };
-
-    json steer(const Run& run, TransportReceiver& receiver, TimedReader& reader)
-    {
-        json rows = json::array();
-        std::mt19937 random(static_cast<uint32_t>(run.id));
-        if (!reader.wait([&](const auto& a) { return a.size() >= 2 && a.back().step >= run.warmup; })) {
-            throw std::runtime_error("no snapshots to steer by");
-        }
-        for (int i = 0; i < run.requests; ++i) {
-            // At a random phase of the step, or requests would lock onto the snapshots' rhythm.
-            const auto seen = reader.arrivals();
-            const auto& a = seen[seen.size() - 2];
-            const auto& b = seen.back();
-            const double stepNs = static_cast<double>(b.stored - a.stored) / std::max(1, b.step - a.step);
-            std::this_thread::sleep_for(std::chrono::nanoseconds(
-                static_cast<int64_t>(stepNs * std::uniform_real_distribution(0.0, 1.0)(random))));
-
-            const int64_t sent = now();
-            const auto response = receiver.call("setSource", {{"value", 1.0 + 0.01 * i}}, kPatience);
-            const int64_t answered = now();
-            if (!response.contains("steering")) throw std::runtime_error("steering failed: " + response.dump());
-            const int64_t applied = response["result"].get<int64_t>();
-            if (applied < sent || applied > answered) throw std::runtime_error("the processes' clocks disagree");
-            const auto revision = response["steering"]["revision"].get<uint32_t>();
-            const auto carries = [revision](const Arrival& x) { return x.revision >= revision; };
-            if (!reader.wait([&](const auto& x) { return !x.empty() && carries(x.back()); })) {
-                throw std::runtime_error("no snapshot carried the change");
-            }
-            const auto all = reader.arrivals();
-            const auto first = std::find_if(all.begin(), all.end(), carries);
-            rows.push_back({i, revision, sent, applied, answered, response["steering"]["step"], first->step,
-                first->delivered, first->stored});
-        }
-        receiver.call("bench.stop", nullptr, kPatience);
-        return rows;
-    }
-
     json receive(const Run& run)
     {
-        const auto store = std::make_shared<InSituDataStore>();
-        std::shared_ptr<SharedMemoryTransport> shm;
-        std::shared_ptr<Transport> inner;
-        if (run.transport == "shm") inner = shm = std::make_shared<SharedMemoryTransport>(SharedMemoryConfig{.name = run.channel});
-        else inner = std::make_shared<NetworkServerTransport>(networkConfig(run));
-        const auto reader = std::make_shared<TimedReader>(inner, store, run.delayMs);
-        TransportReceiver receiver(reader, store);
-        receiver.setOnNotification([&](const std::string& method, const json&) {
-            if (method == "bench.done") reader->setDone();
+        return receiveRun(run, [&](TransportReceiver& receiver, TimedReader& reader, InSituDataStore&) {
+            announceReady(receiver);
+            json steering = run.requests > 0 ? steer(run, receiver, reader, [](uint32_t) {}) : json::array();
+            for (auto& row : steering) row.insert(row.end(), {0, 0, 0});   // nothing is drawn here
+            return json{{"steering", std::move(steering)}};
         });
-        const int64_t deadline = now() + std::chrono::nanoseconds(kPatience).count();
-        while (!receiver.start()) {   // shared memory: until the simulation has made the region
-            if (run.transport == "tcp" || now() > deadline) throw std::runtime_error(inner->lastError());
-            std::this_thread::sleep_for(10ms);
-        }
-        if (!receiver.call("bench.ready", nullptr, kPatience).contains("result")) {
-            throw std::runtime_error("the simulation did not answer");
-        }
-        json steering = run.requests > 0 ? steer(run, receiver, *reader) : json::array();
-        if (!reader->waitDrained()) throw std::runtime_error("the simulation did not finish");
-        const auto stats = receiver.stats();
-        receiver.notify("bench.bye");
-        json arrivals = json::array();
-        for (const auto& a : reader->arrivals()) arrivals.push_back({a.step, a.revision, a.delivered, a.stored});
-        receiver.stop();
-        return {{"received", stats.receivedSnapshots}, {"undecoded", stats.deserializeErrors},
-            {"torn", shm ? shm->tornReads() : 0}, {"arrivals", std::move(arrivals)}, {"steering", std::move(steering)}};
-    }
-
-    int playRole(const std::string& role, const std::string& config, const std::string& resultFile)
-    {
-        json result;
-        try {
-            const Run run = json::parse(config).get<Run>();
-            result = role == "simulation" ? simulate(run) : receive(run);
-        } catch (const std::exception& e) {
-            result = {{"error", role + ": " + e.what()}};
-        }
-        std::ofstream(resultFile) << result.dump();
-        return result.contains("error") ? 1 : 0;
     }
 
     // ── The driver ─────────────────────────────────────────────────────
@@ -452,7 +272,7 @@ namespace
         // The solver's two fields; the chunk and the message; the region's two buffers, or TCP's
         // waiting message and the one being written; the reader's copy, the decoded volume and the
         // one it replaces.
-        const uint64_t copies = run.transport == "none" ? 2 : 9;
+        const uint64_t copies = run.transport == "none" ? 2 : run.scenario == "display" ? 12 : 9;   // and textures
         const uint64_t available = availableMemory();
         if (copies * volume > available) {
             return "needs " + std::to_string(copies * volume >> 20) + " MiB of memory; " +
@@ -491,6 +311,14 @@ namespace
         return ::posix_spawn(&pid, self.c_str(), nullptr, nullptr, argv.data(), environ) == 0 ? pid : -1;
     }
 
+    /// Waits until either has ended, and leaves its status to be collected.
+    pid_t firstToEnd()
+    {
+        siginfo_t ended{};
+        while (::waitid(P_ALL, 0, &ended, WEXITED | WNOWAIT) != 0 && errno == EINTR) {}
+        return ended.si_pid;
+    }
+
     json finishRole(const pid_t pid, const std::string& resultFile)
     {
         int status = 0;
@@ -518,6 +346,8 @@ namespace
         std::string scenarios = "overhead,steering,slow";
         std::vector<int> sizes = {64, 128, 256, 512}, sweeps = {4, 32};
         int reps = 5;
+        std::string viewer;   // the program that draws, for the display scenario
+        bool check = false;   // display: check the pixels, which spoils the times
         std::vector<std::pair<std::string, std::string>> environment;
     };
 
@@ -547,6 +377,11 @@ namespace
                     for (size_t i = 0; wants("steering") && i < 2; ++i) {
                         runs.push_back({.rep = rep, .scenario = "steering", .transport = kinds[1 + (i + static_cast<size_t>(rep)) % 2],
                             .n = n, .sweeps = sweeps, .warmup = warmup, .requests = requests});
+                    }
+                    for (size_t i = 0; wants("display") && i < 2; ++i) {
+                        runs.push_back({.rep = rep, .scenario = "display", .transport = kinds[1 + (i + static_cast<size_t>(rep)) % 2],
+                            .n = n, .sweeps = sweeps, .warmup = warmup, .requests = requests,
+                            .captures = o.check ? std::filesystem::absolute(o.out).string() : ""});
                     }
                 }
                 // Its effect is far above the noise: two sizes and three repetitions are enough.
@@ -590,13 +425,16 @@ namespace
                 << "\nhardware_threads," << std::thread::hardware_concurrency() << '\n';
             for (const auto& [key, value] : o.environment) env << key << ',' << cell(value) << '\n';
         }
+        std::string display;   // as the viewer reports it; goes into environment.csv once known
         std::ofstream runsCsv(dir / "runs.csv"), stepsCsv(dir / "steps.csv"), arrivalsCsv(dir / "snapshots.csv"),
-            steeringCsv(dir / "steering.csv");
+            steeringCsv(dir / "steering.csv"), framesCsv(dir / "frames.csv");
         runsCsv << "run,rep,scenario,transport,n,sweeps,warmup,delay_ms,status,reason,steps,message_bytes,sent,send_errors,"
                    "received,dropped,torn,undecoded,checksum,load_average\n";
         stepsCsv << "run,step,begin_ns,poll_ns,compute_ns,serialize_ns,send_ns,total_ns\n";
         arrivalsCsv << "run,step,revision,delivered_ns,stored_ns\n";
-        steeringCsv << "run,request,revision,sent_ns,applied_ns,answered_ns,applied_step,snapshot_step,delivered_ns,stored_ns\n";
+        steeringCsv << "run,request,revision,sent_ns,applied_ns,answered_ns,applied_step,snapshot_step,delivered_ns,stored_ns,"
+                       "frame_ns,submitted_ns,presented_ns\n";
+        framesCsv << "run,frame,phase,begin_ns,step,revision,submitted_ns,presented_ns\n";
 
         auto runs = plan(o);
         int failures = 0;
@@ -617,12 +455,21 @@ namespace
                 const std::string config = json(run).dump();
                 const std::string simFile = (dir / "simulation.tmp").string(), receiverFile = (dir / "receiver.tmp").string();
                 const bool coupled = run.transport != "none";
-                const pid_t receiver = coupled ? start(self, "receiver", config, receiverFile) : -1;
-                sim = finishRole(start(self, "simulation", config, simFile), simFile);
-                // It would wait for a simulation that failed.
-                if (coupled && receiver > 0 && sim.contains("error")) ::kill(receiver, SIGTERM);
-                if (coupled) seen = finishRole(receiver, receiverFile);
-                reason = sim.value("error", seen.value("error", std::string()));
+                const pid_t receiver = coupled ? start(run.scenario == "display" ? o.viewer : self, "receiver", config, receiverFile) : -1;
+                const pid_t simulation = start(self, "simulation", config, simFile);
+                // Either would wait for the other when that one failed.
+                if (coupled && receiver > 0 && simulation > 0 && firstToEnd() == receiver) {
+                    seen = finishRole(receiver, receiverFile);
+                    if (seen.contains("error")) ::kill(simulation, SIGTERM);
+                    sim = finishRole(simulation, simFile);
+                    reason = seen.value("error", sim.value("error", std::string()));
+                } else {
+                    sim = finishRole(simulation, simFile);
+                    if (receiver > 0 && sim.contains("error")) ::kill(receiver, SIGTERM);
+                    if (coupled) seen = finishRole(receiver, receiverFile);
+                    reason = sim.value("error", seen.value("error", std::string()));
+                }
+                if (run.transport == "shm") ::shm_unlink(run.channel.c_str());   // left by a simulation that was stopped
                 if (reason.empty() && run.requests == 0) {
                     const auto problem = std::to_string(run.n) + "/" + std::to_string(run.sweeps) + "/" + std::to_string(run.warmup + run.steps);
                     const auto checksum = sim["checksum"].get<std::string>();
@@ -653,6 +500,11 @@ namespace
             if (status == "ok") {
                 for (const auto& s : sim["steps"]) rowOf(stepsCsv, run.id, s);
                 if (seen.contains("arrivals")) for (const auto& a : seen["arrivals"]) rowOf(arrivalsCsv, run.id, a);
+                if (seen.contains("frames")) for (const auto& f : seen["frames"]) rowOf(framesCsv, run.id, f);
+                if (display.empty() && seen.contains("display")) {
+                    display = seen["display"].get<std::string>();
+                    std::ofstream(dir / "environment.csv", std::ios::app) << "display," << cell(display) << '\n';
+                }
                 if (seen.contains("steering")) for (const auto& r : seen["steering"]) rowOf(steeringCsv, run.id, r);
             }
             std::printf("[%d/%zu] %s %s %d^3 x%d%s: %s%s%s\n", run.id + 1, runs.size(), run.scenario.c_str(), run.transport.c_str(),
@@ -666,7 +518,8 @@ namespace
 
     [[noreturn]] void usage(const std::string& why)
     {
-        std::fprintf(stderr, "%s\nusage: visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow]\n"
+        std::fprintf(stderr, "%s\nusage: visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow,display]\n"
+                             "       [--viewer PROGRAM] [--check]\n"
                              "       [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...\n", why.c_str());
         std::exit(2);
     }
@@ -674,7 +527,10 @@ namespace
 
 int main(const int argc, char** argv)
 {
-    if (argc == 5 && std::string(argv[1]) == "--role") return playRole(argv[2], argv[3], argv[4]);
+    if (argc == 5 && std::string(argv[1]) == "--role") {
+        const std::string role = argv[2];
+        return playRole(role, argv[3], argv[4], [&](const Run& run) { return role == "simulation" ? simulate(run) : receive(run); });
+    }
 
     Options o;
     for (int i = 1; i < argc; ++i) {
@@ -686,11 +542,16 @@ int main(const int argc, char** argv)
             o.reps = 1;
             continue;
         }
+        if (arg == "--check") {
+            o.check = true;
+            continue;
+        }
         if (i + 1 >= argc) usage("no value after " + arg);
         const std::string value = argv[++i];
         try {
             if (arg == "--out") o.out = value;
             else if (arg == "--scenarios") o.scenarios = value;
+            else if (arg == "--viewer") o.viewer = std::filesystem::absolute(value).string();
             else if (arg == "--sizes") o.sizes = numbers(value);
             else if (arg == "--sweeps") o.sweeps = numbers(value);
             else if (arg == "--reps") o.reps = std::stoi(value);
@@ -702,6 +563,7 @@ int main(const int argc, char** argv)
         }
     }
     if (o.out.empty()) usage("--out is needed");
+    if (o.scenarios.find("display") != std::string::npos && o.viewer.empty()) usage("the display scenario needs --viewer");
     if (o.sizes.empty() || o.sweeps.empty() || std::ranges::min(o.sizes) < 4 || std::ranges::max(o.sizes) > 1024 ||
         std::ranges::min(o.sweeps) < 1) {
         usage("sizes are 4 to 1024, sweeps at least 1");

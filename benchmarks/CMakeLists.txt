@@ -9,6 +9,16 @@ target_link_libraries(visutwin-insitu-benchmark PRIVATE visutwin::viz-insitu)
 target_compile_definitions(visutwin-insitu-benchmark PRIVATE VISUTWIN_BENCHMARK_BUILD_TYPE="$<CONFIG>")
 set_target_properties(visutwin-insitu-benchmark PROPERTIES FOLDER "benchmarks")
 
+# The display scenario's receiver draws, and asks Metal when its frames reached the screen.
+if(APPLE AND VISUTWIN_VIZ_HAS_ENGINE AND VISUTWIN_ENGINE_BACKEND_METAL)
+    add_executable(visutwin-insitu-benchmark-viewer insituDisplayViewer.cpp presentTimes.h presentTimes.mm
+        "${VISUTWIN_VIZ_ROOT_DIR}/viz/examples/metalCppImplementation.cpp")
+    set_source_files_properties(presentTimes.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(visutwin-insitu-benchmark-viewer PRIVATE visutwin::viz visutwin::viz-insitu
+        "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    set_target_properties(visutwin-insitu-benchmark-viewer PROPERTIES FOLDER "benchmarks")
+endif()
+
 # That it runs, over both transports and in two processes; its numbers mean nothing here.
 if(BUILD_TESTING)
     add_test(NAME insitu-benchmark-smoke COMMAND visutwin-insitu-benchmark
