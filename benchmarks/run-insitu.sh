@@ -34,8 +34,11 @@ else
     power=unknown
 fi
 
+failed=0
 $keepAwake build-core-release/benchmarks/visutwin-insitu-benchmark --out "$results" \
     --env "commit=$commit" --env "sources_sha256=$sources" --env "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --env "cpu=$cpu" --env "model=$model" --env "memory_gib=$memory" --env "os=$os" --env "power=$power" "$@"
+    --env "cpu=$cpu" --env "model=$model" --env "memory_gib=$memory" --env "os=$os" --env "power=$power" "$@" || failed=$?
+[ $failed -le 1 ] || exit $failed   # 1: some runs failed; more: it did not run
 python3 benchmarks/summarize-insitu.py "$results"
 echo "$results/summary.md"
+exit $failed   # the summary lists the failed runs

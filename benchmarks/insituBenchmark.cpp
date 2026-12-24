@@ -467,6 +467,20 @@ namespace
         return {};
     }
 
+    /// A loopback port nobody listens on. Below the ephemeral ranges, where a client retrying before
+    /// its server is up could be given the same port and connect to itself.
+    std::string freePort()
+    {
+        constexpr int first = 20000, count = 12000;
+        static int next = static_cast<int>(::getpid()) % count;
+        for (int tried = 0; tried < count; ++tried) {
+            const int port = first + next;
+            next = (next + 1) % count;
+            if (NetworkServerTransport probe({.port = static_cast<uint16_t>(port)}); probe.listen()) return std::to_string(port);
+        }
+        throw std::runtime_error("no free port");
+    }
+
     pid_t start(const std::string& self, const std::string& role, const std::string& config, const std::string& resultFile)
     {
         std::vector<std::string> args = {self, "--role", role, config, resultFile};
@@ -547,10 +561,7 @@ namespace
         }
         for (size_t i = 0; i < runs.size(); ++i) {
             runs[i].id = static_cast<int>(i);
-            const int pid = static_cast<int>(::getpid());
-            runs[i].channel = runs[i].transport == "shm"
-                ? "/vtbench_" + std::to_string(pid) + "_" + std::to_string(i)
-                : std::to_string(20000 + (pid + static_cast<int>(i)) % 20000);
+            if (runs[i].transport == "shm") runs[i].channel = "/vtbench_" + std::to_string(::getpid()) + "_" + std::to_string(i);
         }
         return runs;
     }
@@ -587,13 +598,14 @@ namespace
         arrivalsCsv << "run,step,revision,delivered_ns,stored_ns\n";
         steeringCsv << "run,request,revision,sent_ns,applied_ns,answered_ns,applied_step,snapshot_step,delivered_ns,stored_ns\n";
 
-        const auto runs = plan(o);
+        auto runs = plan(o);
         int failures = 0;
         std::map<std::string, std::string> checksums;   // by problem: runs without steering must agree
         constexpr int kMaxSleeps = 20;
         int sleeps = 0;
         for (size_t index = 0; index < runs.size(); ++index) {
-            const auto& run = runs[index];
+            auto& run = runs[index];
+            if (run.transport == "tcp") run.channel = freePort();   // now: a port free earlier may be taken since
             double load = 0.0;
             ::getloadavg(&load, 1);
             std::string status = "ok", reason = obstacle(run);
