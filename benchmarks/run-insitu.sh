@@ -6,6 +6,7 @@
 #   benchmarks/run-insitu.sh                   the whole plan, without the engine (preset core-release)
 #   benchmarks/run-insitu.sh --quick           a check that it runs
 #   benchmarks/run-insitu.sh --display         the display scenario, with it (preset release; macOS)
+#   benchmarks/run-insitu.sh --solver flow     the multithreaded flow solver; after --display too
 # Other options go to visutwin-insitu-benchmark. RESULTS=dir overrides where the files go.
 
 set -eu
@@ -29,10 +30,11 @@ else
     cmake --build --preset core-release --target visutwin-insitu-benchmark
 fi
 
+case " $* " in *" --solver flow "*) suffix=$kind-flow ;; *) suffix=$kind ;; esac
 commit=$(git describe --always --dirty --abbrev=12)
 # Identifies uncommitted sources, which the commit does not.
 sources=$(cat viz/insitu/*.h benchmarks/*.h benchmarks/*.cpp benchmarks/*.mm | shasum -a 256 | cut -d ' ' -f 1)
-results=${RESULTS:-benchmarks/results/$(date +%Y-%m-%d)-$commit$kind}
+results=${RESULTS:-benchmarks/results/$(date +%Y-%m-%d)-$commit$suffix}
 
 keepAwake=
 if [ "$(uname)" = Darwin ]; then

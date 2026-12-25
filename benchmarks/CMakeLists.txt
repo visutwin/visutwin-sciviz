@@ -24,4 +24,7 @@ if(BUILD_TESTING)
     add_test(NAME insitu-benchmark-smoke COMMAND visutwin-insitu-benchmark
         --quick --out "${CMAKE_CURRENT_BINARY_DIR}/smoke")
     set_tests_properties(insitu-benchmark-smoke PROPERTIES LABELS insitu TIMEOUT 120)
+    add_test(NAME insitu-benchmark-flow-smoke COMMAND visutwin-insitu-benchmark
+        --quick --solver flow --out "${CMAKE_CURRENT_BINARY_DIR}/flow-smoke")
+    set_tests_properties(insitu-benchmark-flow-smoke PROPERTIES LABELS insitu TIMEOUT 120)
 endif()

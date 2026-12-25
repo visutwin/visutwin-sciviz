@@ -48,9 +48,11 @@ namespace bench
         int requests = 0;   // steering changes; the simulation then runs until told to stop
         int delayMs = 0;    // the receiver sleeps this long after each snapshot
         std::string channel;   // shared-memory name or TCP port
+        std::string solver = "diffusion";   // or flow
+        int threads = 0;   // of the flow solver; 0: all
         std::string captures;  // display: where to keep the frames whose pixels are checked; empty: no check
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, rep, scenario, transport, n, sweeps, warmup, steps, requests, delayMs, channel, captures)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, rep, scenario, transport, n, sweeps, warmup, steps, requests, delayMs, channel, solver, threads, captures)
 
     inline NetworkConfig networkConfig(const Run& run)
     {

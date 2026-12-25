@@ -17,8 +17,18 @@ needs macOS and the engine (Metal), and a display that is on. To summarize exist
 `python3 benchmarks/summarize-insitu.py DIR`.
 
 Each run is a new pair of processes, a simulation and a receiver, over shared memory or TCP on
-loopback. The simulation is a deterministic single-threaded 7-point diffusion solver on an n³ float
-volume; its step cost is set by the number of sweeps per step, and every step is published.
+loopback. Every step is published. `--solver` chooses the simulation; both are deterministic, and
+`--sweeps` sets the cost of a step:
+
+- `diffusion` (default): a single-threaded 7-point solver on an n³ float volume.
+- `flow`: air past a sphere, by lattice Boltzmann (D3Q19, two relaxation times) on all cores, or
+  `--threads N`. It publishes the speed; steering changes the inflow and moves the sphere. It competes
+  with the TCP sender and the receiver for cores, as a real simulation does. It needs 153 bytes a cell:
+  about 20 GiB at 512³, on top of the copies.
+
+`tests/latticeBoltzmannTests.cpp` checks the flow solver against exact flows and the published drag of
+a sphere array. It is a realistic load, not a tool for aerodynamics: the sphere is made of whole
+cells, and in this tunnel its drag comes out some 10 to 25 % above the usual correlation.
 
 | Scenario | Question |
 |---|---|

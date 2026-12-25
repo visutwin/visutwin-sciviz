@@ -88,6 +88,9 @@ target_link_libraries(visutwin-viz-time-series-tests PRIVATE visutwin::viz-insit
 visutwin_viz_add_unit_test(visutwin-viz-insitu-concurrency-tests insitu-concurrency
     insituConcurrencyTests.cpp LABELS insitu)
 target_link_libraries(visutwin-viz-insitu-concurrency-tests PRIVATE visutwin::viz-insitu)
+# The in-situ benchmark's flow solver. Optimized in every build: it takes minutes otherwise.
+visutwin_viz_add_unit_test(visutwin-viz-lattice-boltzmann-tests lattice-boltzmann latticeBoltzmannTests.cpp LABELS insitu)
+target_compile_options(visutwin-viz-lattice-boltzmann-tests PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O3>)
 # viz's components on an engine (its null graphics device): when there is one.
 if(TARGET visutwin-viz)
     visutwin_viz_add_unit_test(visutwin-viz-isosurface-component-tests isosurface-component

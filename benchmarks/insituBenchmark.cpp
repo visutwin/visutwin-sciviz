@@ -7,6 +7,7 @@
 //
 //   visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow,display]
 //                             [--viewer PROGRAM] [--check]
+//                             [--solver diffusion|flow] [--threads N]
 //                             [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...
 //
 // benchmarks/README.md describes the scenarios, the files and how to reproduce the summary.
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +43,7 @@
 #endif
 
 #include "insituBenchmarkShared.h"
+#include "latticeBoltzmann.h"
 
 extern char** environ;
 
@@ -50,8 +53,56 @@ namespace
 {
     // ── The simulation process ─────────────────────────────────────────
 
+    class Solver
+    {
+    public:
+        virtual ~Solver() = default;
+
+        /// `value` is about 1; `side` is 0 or 1.
+        virtual void steer(float value, int side) = 0;
+
+        /// From now on a block in the middle holds this value after every step.
+        void setMarker(const float value) { _marker = value; }
+
+        void advance(const int sweeps)
+        {
+            compute(sweeps);
+            const auto f = field();
+            const int n = f->dims[0];
+            if (_marker) {
+                for (int k = n * 3 / 8; k < n * 5 / 8; ++k)
+                    for (int j = n * 3 / 8; j < n * 5 / 8; ++j)
+                        for (int i = n * 3 / 8; i < n * 5 / 8; ++i) f->at(i, j, k) = *_marker;
+            }
+            f->touch();
+        }
+
+        [[nodiscard]] virtual std::shared_ptr<Volume3D> field() const = 0;
+
+        /// FNV-1a over the samples: equal runs end in equal fields.
+        [[nodiscard]] std::string checksum() const
+        {
+            uint64_t h = 14695981039346656037ull;
+            for (const float v : field()->data) {
+                if (!std::isfinite(v)) throw std::runtime_error("the simulation blew up");
+                uint32_t bits = 0;
+                std::memcpy(&bits, &v, sizeof bits);
+                h = (h ^ bits) * 1099511628211ull;
+            }
+            char text[17];
+            std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(h));
+            return text;
+        }
+
+    protected:
+        virtual void compute(int sweeps) = 0;
+
+    private:
+        std::optional<float> _marker;
+    };
+
     /// Explicit diffusion with a source in the middle, one thread: `sweeps` 7-point sweeps a step.
-    class Diffusion
+    class Diffusion final : public Solver
     {
     public:
         explicit Diffusion(const int n) : _n(n)
@@ -66,43 +117,19 @@ namespace
             }
         }
 
-        void setSource(const float source) { _source = source; }
+        void steer(const float value, int) override { _source = value; }
+        [[nodiscard]] std::shared_ptr<Volume3D> field() const override { return _fields[0]; }
 
-        /// From now on a block in the middle holds this value after every step.
-        void setMarker(const float value) { _marker = value; }
-
-        void advance(const int sweeps)
+    private:
+        void compute(const int sweeps) override
         {
             for (int s = 0; s < sweeps; ++s) {
                 sweep(_fields[0]->data.data(), _fields[1]->data.data());
                 std::swap(_fields[0], _fields[1]);
                 _fields[0]->at(_n / 2, _n / 2, _n / 2) += _source;
             }
-            if (_marker) {
-                for (int k = _n * 3 / 8; k < _n * 5 / 8; ++k)
-                    for (int j = _n * 3 / 8; j < _n * 5 / 8; ++j)
-                        for (int i = _n * 3 / 8; i < _n * 5 / 8; ++i) _fields[0]->at(i, j, k) = *_marker;
-            }
-            _fields[0]->touch();
         }
 
-        [[nodiscard]] std::shared_ptr<Volume3D> field() const { return _fields[0]; }
-
-        /// FNV-1a over the samples: equal runs end in equal fields.
-        [[nodiscard]] std::string checksum() const
-        {
-            uint64_t h = 14695981039346656037ull;
-            for (const float v : _fields[0]->data) {
-                uint32_t bits = 0;
-                std::memcpy(&bits, &v, sizeof bits);
-                h = (h ^ bits) * 1099511628211ull;
-            }
-            char text[17];
-            std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(h));
-            return text;
-        }
-
-    private:
         void sweep(const float* __restrict in, float* __restrict out) const
         {
             const ptrdiff_t n = _n, slab = n * n;
@@ -119,7 +146,6 @@ namespace
 
         int _n;
         float _source = 1.0f;
-        std::optional<float> _marker;
         std::shared_ptr<Volume3D> _fields[2];
     };
 
@@ -142,9 +168,58 @@ namespace
         int64_t _sendNs = 0;
     };
 
+    /// Flow past a sphere on all cores, at a Reynolds number of about 100: `sweeps` time steps a
+    /// step, which publishes the speed over the first inflow's.
+    class Flow final : public Solver
+    {
+    public:
+        Flow(const int n, const int threads)
+            : _n(n), _team(threads),
+              _lattice({.nx = n, .ny = n, .nz = n,
+                  .viscosity = std::max(kInflow * n / 5.0f / 100.0f, LatticeBoltzmann::kMinViscosity),
+                  .ends = LatticeBoltzmann::Ends::Tunnel, .inflow = kInflow}, _team)
+        {
+            _speed->resize({n, n, n});
+            place(1);
+        }
+
+        void steer(const float value, const int side) override
+        {
+            _lattice.setInflow(kInflow * value);
+            place(side);
+        }
+        [[nodiscard]] std::shared_ptr<Volume3D> field() const override { return _speed; }
+
+    private:
+        static constexpr float kInflow = 0.05f;
+
+        void place(const int side)
+        {
+            const float n = static_cast<float>(_n);
+            _lattice.setSphere({0.3f * n, (side ? 0.55f : 0.45f) * n, 0.5f * n}, 0.1f * n);
+        }
+        void compute(const int sweeps) override
+        {
+            for (int s = 1; s < sweeps; ++s) _lattice.step();
+            _lattice.step(_speed->data.data(), 1.0f / kInflow);
+        }
+
+        int _n;
+        ThreadTeam _team;
+        LatticeBoltzmann _lattice;
+        std::shared_ptr<Volume3D> _speed = std::make_shared<Volume3D>();
+    };
+
+    std::unique_ptr<Solver> makeSolver(const Run& run)
+    {
+        if (run.solver == "flow") return std::make_unique<Flow>(run.n, run.threads);
+        return std::make_unique<Diffusion>(run.n);
+    }
+
     json simulate(const Run& run)
     {
-        Diffusion solver(run.n);
+        const auto owned = makeSolver(run);
+        Solver& solver = *owned;
         std::shared_ptr<TimedSender> transport;
         std::unique_ptr<TransportAdaptor> adaptor;
         bool ready = false, stop = false, bye = false;
@@ -169,8 +244,9 @@ namespace
             auto& methods = adaptor->rpc();
             methods.on("setSource", [&](const json& p) {
                 const int64_t applied = now();
-                solver.setSource(p.at("value").get<float>());
-                if (run.scenario == "display") solver.setMarker(2.0f * p.at("marker").get<float>());
+                const int side = p.at("marker").get<int>();
+                solver.steer(p.at("value").get<float>(), side);
+                if (run.scenario == "display") solver.setMarker(2.0f * static_cast<float>(side));
                 return json(applied);
             });
             methods.on("bench.ready", [&](const json&) { return json(ready = true); }, rpc::Effect::ReadOnly);
@@ -269,13 +345,14 @@ namespace
         const uint64_t message = volume + 4096;   // with room for the headers
         if (run.transport == "tcp" && message > NetworkConfig{}.maxMessageBytes) return "over the TCP message limit";
         if (run.transport != "none" && message > UINT32_MAX) return "over the snapshot format's 4 GiB";
-        // The solver's two fields; the chunk and the message; the region's two buffers, or TCP's
+        // The diffusion solver's two fields, the flow solver's lattice; the chunk and the message; the region's two buffers, or TCP's
         // waiting message and the one being written; the reader's copy, the decoded volume and the
         // one it replaces.
         const uint64_t copies = run.transport == "none" ? 2 : run.scenario == "display" ? 12 : 9;   // and textures
-        const uint64_t available = availableMemory();
-        if (copies * volume > available) {
-            return "needs " + std::to_string(copies * volume >> 20) + " MiB of memory; " +
+        const uint64_t lattice = run.solver == "flow" ? volume / sizeof(float) * LatticeBoltzmann::kBytesPerCell : 0;
+        const uint64_t needed = copies * volume + lattice, available = availableMemory();
+        if (needed > available) {
+            return "needs " + std::to_string(needed >> 20) + " MiB of memory; " +
                    std::to_string(available >> 20) + " MiB available";
         }
 #ifdef __linux__
@@ -344,8 +421,10 @@ namespace
         std::string out;
         bool quick = false;
         std::string scenarios = "overhead,steering,slow";
-        std::vector<int> sizes = {64, 128, 256, 512}, sweeps = {4, 32};
+        std::vector<int> sizes = {64, 128, 256, 512}, sweeps;   // empty: the solver's own
         int reps = 5;
+        std::string solver = "diffusion";
+        int threads = 0;
         std::string viewer;   // the program that draws, for the display scenario
         bool check = false;   // display: check the pixels, which spoils the times
         std::vector<std::pair<std::string, std::string>> environment;
@@ -396,6 +475,8 @@ namespace
         }
         for (size_t i = 0; i < runs.size(); ++i) {
             runs[i].id = static_cast<int>(i);
+            runs[i].solver = o.solver;
+            runs[i].threads = o.threads;
             if (runs[i].transport == "shm") runs[i].channel = "/vtbench_" + std::to_string(::getpid()) + "_" + std::to_string(i);
         }
         return runs;
@@ -422,7 +503,9 @@ namespace
         {
             std::ofstream env(dir / "environment.csv");
             env << "key,value\ncompiler," << cell(__VERSION__) << "\nbuild_type," << cell(VISUTWIN_BENCHMARK_BUILD_TYPE)
-                << "\nhardware_threads," << std::thread::hardware_concurrency() << '\n';
+                << "\nhardware_threads," << std::thread::hardware_concurrency()
+                << "\nsolver," << o.solver << "\nsolver_threads,"
+                << (o.solver == "flow" ? o.threads ? o.threads : static_cast<int>(std::thread::hardware_concurrency()) : 1) << '\n';
             for (const auto& [key, value] : o.environment) env << key << ',' << cell(value) << '\n';
         }
         std::string display;   // as the viewer reports it; goes into environment.csv once known
@@ -520,6 +603,7 @@ namespace
     {
         std::fprintf(stderr, "%s\nusage: visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow,display]\n"
                              "       [--viewer PROGRAM] [--check]\n"
+                             "       [--solver diffusion|flow] [--threads N]\n"
                              "       [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...\n", why.c_str());
         std::exit(2);
     }
@@ -554,6 +638,8 @@ int main(const int argc, char** argv)
             else if (arg == "--viewer") o.viewer = std::filesystem::absolute(value).string();
             else if (arg == "--sizes") o.sizes = numbers(value);
             else if (arg == "--sweeps") o.sweeps = numbers(value);
+            else if (arg == "--solver") o.solver = value;
+            else if (arg == "--threads") o.threads = std::stoi(value);
             else if (arg == "--reps") o.reps = std::stoi(value);
             else if (arg == "--env" && value.find('=') != std::string::npos) {
                 o.environment.emplace_back(value.substr(0, value.find('=')), value.substr(value.find('=') + 1));
@@ -563,6 +649,9 @@ int main(const int argc, char** argv)
         }
     }
     if (o.out.empty()) usage("--out is needed");
+    if (o.solver != "diffusion" && o.solver != "flow") usage("solvers are diffusion and flow");
+    if (o.threads < 0 || (o.threads > 0 && o.solver != "flow")) usage("--threads is for the flow solver");
+    if (o.sweeps.empty()) o.sweeps = o.solver == "flow" ? std::vector{1, 8} : std::vector{4, 32};
     if (o.scenarios.find("display") != std::string::npos && o.viewer.empty()) usage("the display scenario needs --viewer");
     if (o.sizes.empty() || o.sweeps.empty() || std::ranges::min(o.sizes) < 4 || std::ranges::max(o.sizes) > 1024 ||
         std::ranges::min(o.sweeps) < 1) {
