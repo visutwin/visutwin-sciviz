@@ -354,9 +354,11 @@ int main(const int argc, char** argv)
         sliceLabel->setText(text);
         sliceLabel->setVisible(!text.empty());
     };
+    bool flat = false;   // fitted to a step of one value, as WRF's first often is
     const auto fitColours = [&] {
         auto [low, high] = frame.volume->valueRange();
-        if (!(high > low)) high = low + 1.0f;
+        flat = !(high > low);
+        if (flat) high = low + 1.0f;
         render->setWindowMin(low);
         render->setWindowMax(high);
         slice->setWindowMin(low);
@@ -389,8 +391,8 @@ int main(const int argc, char** argv)
             const float cx = sx * 0.5f * (from.min[0] + from.max[0]), cy = sy * 0.5f * (from.min[1] + from.max[1]),
                         cz = sz * 0.5f * (from.min[2] + from.max[2]);
             boxEntity->setLocalPosition(-cx, -cz, cy);
-            fitColours();
         }
+        if (newField || flat) fitColours();
         const auto& v = fields[variable];
         nameText->setText(v.name + (v.unit.empty() ? "" : " (" + v.unit + ")"));
         aboutText->setText(v.description);

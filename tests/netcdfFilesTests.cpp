@@ -412,6 +412,94 @@ int main()
         check(!readNetcdf(file("nowhere.nc"), {}), "coordinates that place nothing are refused");
     }
 
+    std::cout << "WRF output\n";
+    {
+        const auto write = [&](const std::string& name, const bool geopotential) {
+            const Writer w(name, 0);
+            const int t = w.dim("Time", 2), n = w.dim("DateStrLen", 19), x = w.dim("west_east", 4), y = w.dim("south_north", 3), z = w.dim("bottom_top", 2),
+                      xs = w.dim("west_east_stag", 5), ys = w.dim("south_north_stag", 4), zs = w.dim("bottom_top_stag", 3), soil = w.dim("soil_layers_stag", 2);
+            const int times = w.var("Times", NC_CHAR, {t, n});
+            const int lon = w.var("XLONG", NC_FLOAT, {t, y, x}), lat = w.var("XLAT", NC_FLOAT, {t, y, x}), sine = w.var("SINALPHA", NC_FLOAT, {t, y, x}),
+                      cosine = w.var("COSALPHA", NC_FLOAT, {t, y, x}), depth = w.var("ZS", NC_FLOAT, {t, soil});
+            const int u = w.var("U", NC_FLOAT, {t, z, y, xs}), v = w.var("V", NC_FLOAT, {t, z, ys, x}), up = w.var("W", NC_FLOAT, {t, zs, y, x}),
+                      ground = w.var("TSLB", NC_FLOAT, {t, soil, y, x}), warm = w.var("T2", NC_FLOAT, {t, y, x});
+            const int ph = geopotential ? w.var("PH", NC_FLOAT, {t, zs, y, x}) : -1, phb = geopotential ? w.var("PHB", NC_FLOAT, {t, zs, y, x}) : -1;
+            w.att(warm, "description", "TEMP at 2 M");
+            w.end();
+            const std::string stamps = "2000-02-28_23:30:002000-03-01_00:00:00";
+            ok(nc_put_var_text(w.id, times, stamps.c_str()));
+            std::vector<double> d[10];
+            for (int s = 0; s < 2; ++s) {
+                d[4].insert(d[4].end(), {0.1, 0.4});
+                for (int k = 0; k < 3; ++k) for (int j = 0; j < 4; ++j) for (int i = 0; i < 5; ++i) {
+                    if (k < 2 && j < 3) d[5].push_back(i);                   // U: i - 1/2 + 1/2 at the centres
+                    if (k < 2 && i < 4) d[6].push_back(10 * j);
+                    if (j == 3 || i == 4) continue;
+                    d[7].push_back(100 * k + s);
+                    d[8].push_back(9.81 * 10 * s);                          // PH and PHB: 1000 m apart over a slope
+                    d[9].push_back(9.81 * (1000 * k + 50 * i));
+                    if (k > 0) continue;
+                    d[0].push_back(-90 + i + 0.1 * j);
+                    d[1].push_back(40 + j);
+                    d[2].push_back(0.6);
+                    d[3].push_back(0.8);
+                }
+            }
+            w.put(lon, d[0]);
+            w.put(lat, d[1]);
+            w.put(sine, d[2]);
+            w.put(cosine, d[3]);
+            w.put(depth, d[4]);
+            w.put(u, d[5]);
+            w.put(v, d[6]);
+            w.put(up, d[7]);
+            w.put(ground, numbered(48));
+            w.put(warm, numbered(24));
+            if (geopotential) {
+                w.put(ph, d[8]);
+                w.put(phb, d[9]);
+            }
+        };
+        write("wrf.nc", true);
+        const auto r = readNetcdf(file("wrf.nc"), {.variable = "W", .step = 1});
+        if (check(r && r.value->curvilinearScalars && r.value->curvilinearScalars->dims == Vec3i{4, 3, 2}, "at the cells' centres")) {
+            const auto& g = *r.value->curvilinearScalars;
+            const Vec3f& p = g.positionAt(2, 1, 1);
+            const Vec3d& o = g.domain.origin;
+            check(std::abs(p[0] + o[0] + 87.9) < 1e-4 && std::abs(p[1] + o[1] - 41) < 1e-4 && std::abs(p[2] + o[2] - 1610) < 1e-2,
+                "  longitude, latitude and geopotential height");
+            check(g.valueAt(2, 1, 1) == 151.0f, "  staggered samples averaged");
+            check(r.value->times == std::vector<double>{0.0, 24.5} && r.value->timeUnit == "hours since 2000-02-28 23:30:00", "  times from text, over a leap day");
+        }
+        const auto wind = readNetcdfVectors(file("wrf.nc"), {"U", "V", "W"});
+        if (check(wind && wind.value->curvilinearVectors, "U, V and W together")) {
+            const Vec3f w = wind.value->curvilinearVectors->valueAt(2, 1, 0);   // from (2.5, 15, 50) along the grid
+            check(std::abs(w[0] - (2.5f * 0.8f - 15 * 0.6f)) < 1e-5f && std::abs(w[1] - (15 * 0.8f + 2.5f * 0.6f)) < 1e-5f && w[2] == 50.0f,
+                "  turned to east and north");
+        }
+        const auto ground = readNetcdf(file("wrf.nc"), {.variable = "TSLB"});
+        check(ground && ground.value->curvilinearScalars && ground.value->zDown && std::abs(ground.value->curvilinearScalars->positionAt(0, 0, 1)[2] - 0.4f) < 1e-6f,
+            "soil by its depth, downwards");
+        const auto map = readNetcdf(file("wrf.nc"), {.variable = "T2"});
+        check(map && map.value->volume && map.value->volume->dims[2] == 1 && map.value->axisNames[1] == "XLAT", "a map by longitude and latitude");
+        const auto one = readNetcdf(file("wrf.nc"), {.variable = "U", .at = {{"bottom_top", 1}}});
+        check(one && one.value->volume && one.value->volume->dims[2] == 1, "one level of a staggered variable");
+        const auto upright = readNetcdf(file("wrf.nc"), {.variable = "W", .at = {{"south_north", 1}}});
+        check(upright && upright.value->volume && upright.value->volume->dims == Vec3i{4, 1, 3}, "an upright section stays on sample numbers");
+        const auto raw = readNetcdf(file("wrf.nc"), {.variable = "U", .coordinates = false});
+        check(raw && raw.value->volume && raw.value->volume->dims == Vec3i{5, 3, 2}, "untouched samples when asked for");
+        write("wrf-part.nc", false);
+        const auto part = readNetcdf(file("wrf-part.nc"), {.variable = "U"});
+        check(part && part.value->curvilinearScalars && part.value->curvilinearScalars->domain.max[2] == 1.0f, "level numbers without the geopotential");
+        const auto c = readNetcdfContents(file("wrf.nc"));
+        bool helpers = bool(c);
+        for (size_t i = 0; helpers && i < c.value->variables.size(); ++i) {
+            const auto& v = c.value->variables[i];
+            helpers = v.helper == (v.name == "XLONG" || v.name == "XLAT") && (v.name != "T2" || v.description == "TEMP at 2 M");
+        }
+        check(helpers, "coordinates told from fields, and WRF's descriptions");
+    }
+
     std::cout << "groups, chunks and vectors\n";
     {
         {

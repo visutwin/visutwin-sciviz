@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -788,16 +790,158 @@ namespace vis::io
             Term x, y;
             std::vector<double> levels;          ///< Without a formula.
             std::optional<Levels> formula;
+            std::optional<Term> heights;
+            bool down = false;                   ///< Levels count downwards; a formula tells itself.
+            std::array<bool, 3> staggered{};     ///< Samples stand between these positions.
+            std::optional<Term> sine, cosine;    ///< Of the angle from the grid's y to north.
             std::array<std::string, 3> names, units;   ///< Empty where the dimension's own hold.
 
-            [[nodiscard]] double z(const size_t i, const size_t j, const size_t k) const { return formula ? formula->at(i, j, k) : levels[k]; }
+            [[nodiscard]] double z(const size_t i, const size_t j, const size_t k) const 
+            {
+                return formula ? formula->at(i, j, k) : heights ? heights->at(i, j, k) : levels[k];
+            }
         };
+
+        /// WRF output, which does not follow the CF conventions: XLONG and XLAT, heights from the
+        /// geopotential, soil depths from ZS. All at the cells' centres.
+        std::optional<Columns> wrfColumns(const Variable& v, const Plan& p, const File& file)
+        {
+            constexpr double gravity = 9.81;   // WRF's own
+            Columns out;
+            Plan centres = p;
+            const auto length = [&](const int a) { return centres.dims[size_t(centres.axis[size_t(a)])].length; };
+            /// Turns an axis over `name` or its staggered form into the former.
+            const auto centred = [&](const size_t a, const std::string& name) {
+                Dim& d = centres.dims[size_t(centres.axis[a])];
+                if (d.name == name) return true;
+                Dim c;
+                c.name = name;
+                if (d.name != name + "_stag" || nc_inq_dimid(v.group, name.c_str(), &c.id) != NC_NOERR ||
+                    nc_inq_dimlen(v.group, c.id, &c.length) != NC_NOERR || c.length + 1 != d.length) return false;
+                d = c;
+                out.staggered[a] = true;
+                return true;
+            };
+            if (!centred(0, "west_east") || !centred(1, "south_north") || length(0) < 2 || length(1) < 2) return std::nullopt;
+            const auto read = [&](const char* name, const Plan& plan) {
+                const auto c = nearest(v.group, name);
+                return c ? readTerm(*c, plan, file) : std::nullopt;
+            };
+            const auto flat = [](const std::optional<Term>& t) { return t && t->stride[0] && t->stride[1] && !t->stride[2]; };
+            auto x = read("XLONG", centres), y = read("XLAT", centres);
+            if (!flat(x) || !flat(y)) return std::nullopt;
+            joinLongitudes(x->data, length(0), length(1));   // rows of x: WRF's order
+            out.x = std::move(*x);
+            out.y = std::move(*y);
+            out.names = {"XLONG", "XLAT", ""};
+            out.units = {"degree_east", "degree_north", ""};
+            out.sine = read("SINALPHA", centres);
+            out.cosine = read("COSALPHA", centres);
+            if (!flat(out.sine) || !flat(out.cosine)) out.sine.reset();
+
+            if (centres.axis[2] < 0) {
+                out.levels = {0.0};
+                return out;
+            }
+            const std::string vertical = centres.dims[size_t(centres.axis[2])].name;
+            if (centred(2, "bottom_top") && length(2) > 1) {
+                // The geopotential is that of the levels between the centres.
+                Plan full = centres;
+                Dim& d = full.dims[size_t(full.axis[2])];
+                d.name = "bottom_top_stag";
+                if (nc_inq_dimid(v.group, d.name.c_str(), &d.id) == NC_NOERR && nc_inq_dimlen(v.group, d.id, &d.length) == NC_NOERR &&
+                    d.length == length(2) + 1) {
+                    const auto change = read("PH", full), base = read("PHB", full);
+                    if (change && base && change->stride[2] && base->stride[2]) {
+                        Term z;
+                        z.stride[0] = 1;
+                        z.stride[1] = length(0);
+                        z.stride[2] = length(0) * length(1);
+                        z.data.reserve(z.stride[2] * length(2));
+                        const auto height = [&](const size_t i, const size_t j, const size_t k) { return (change->at(i, j, k) + base->at(i, j, k)) / gravity; };
+                        for (size_t k = 0; k < length(2); ++k) for (size_t j = 0; j < length(1); ++j) {
+                            for (size_t i = 0; i < length(0); ++i) z.data.push_back(0.5 * (height(i, j, k) + height(i, j, k + 1)));
+                        }
+                        out.heights = std::move(z);
+                        out.names[2] = "height";
+                        out.units[2] = "m";
+                        return out;
+                    }
+                }
+            } else if (vertical == "soil_layers_stag") {
+                const auto depth = read("ZS", centres);
+                if (depth && depth->stride[2] && !depth->stride[0] && !depth->stride[1] && std::is_sorted(depth->data.begin(), depth->data.end()) &&
+                    depth->data.front() < depth->data.back()) {
+                    out.levels = depth->data;
+                    out.names[2] = "depth";
+                    out.units[2] = "m";
+                    out.down = true;
+                    return out;
+                }
+            }
+            for (size_t k = 0; k < length(2); ++k) out.levels.push_back(double(k));
+            return out;
+        }
+
+        /// Samples between the positions averaged to them.
+        void centre(const Columns& c, Grid& g, std::vector<float>& values)
+        {
+            const size_t step[3] = {1, size_t(g.dims[0]), size_t(g.dims[0]) * size_t(g.dims[1])};
+            const Vec3i from = g.dims;
+            size_t beyond[3] = {0, 0, 0};
+            for (size_t a = 0; a < 3; ++a) {
+                if (!c.staggered[a]) continue;
+                beyond[a] = step[a];
+                --g.dims[a];
+                g.axes[a].pop_back();
+            }
+            if (from == g.dims) return;
+            size_t n = 0;   // written behind what is read
+            for (size_t k = 0; k < size_t(g.dims[2]); ++k) for (size_t j = 0; j < size_t(g.dims[1]); ++j) for (size_t i = 0; i < size_t(g.dims[0]); ++i) {
+                const size_t at = i + j * step[1] + k * step[2];
+                float sum = 0.0f;
+                for (int corner = 0; corner < 8; ++corner) {
+                    sum += values[at + (corner & 1 ? beyond[0] : 0) + (corner & 2 ? beyond[1] : 0) + (corner & 4 ? beyond[2] : 0)];
+                }
+                values[n++] = sum / 8.0f;
+            }
+            values.resize(n);
+        }
+
+        /// Hours from the first of WRF's times, as 2000-01-24_12:00:00; empty when not so.
+        std::vector<double> wrfTimes(const Variable& v, const Dim& time, std::string& unit)
+        {
+            int id = -1;
+            if (nc_inq_varid(v.group, "Times", &id) != NC_NOERR) return {};
+            const Variable t{v.group, id, "Times"};
+            const auto dims = dimsOf(t);
+            size_t width = 0;
+            if (typeOf(t) != NC_CHAR || dims.size() != 2 || dims[0] != time.id || nc_inq_dimlen(v.group, dims[1], &width) != NC_NOERR ||
+                width < 19 || width > 64) return {};
+            std::string all(time.length * width, ' ');
+            const size_t start[2] = {0, 0}, count[2] = {time.length, width};
+            need(nc_get_vara_text(v.group, id, start, count, all.data()), "variable 'Times'");
+            std::vector<double> out;
+            for (size_t n = 0; n < time.length; ++n) {
+                const std::string s = all.substr(n * width, 19);
+                int y, mo, d, h, mi, sec;
+                if (std::sscanf(s.c_str(), "%4d-%2d-%2d_%2d:%2d:%2d", &y, &mo, &d, &h, &mi, &sec) != 6) return {};
+                const std::chrono::year_month_day day{std::chrono::year(y), std::chrono::month(unsigned(mo)), std::chrono::day(unsigned(d))};
+                if (!day.ok()) return {};
+                out.push_back(double(std::chrono::sys_days(day).time_since_epoch().count()) * 24.0 + h + mi / 60.0 + sec / 3600.0);
+                if (n == 0) unit = "hours since " + s.substr(0, 10) + " " + s.substr(11);
+            }
+            const double first = out.empty() ? 0.0 : out[0];
+            for (double& x : out) x -= first;
+            return out;
+        }
 
         /// Nothing when the dimensions' own coordinates do. May turn the plan's x, y and z round to
         /// the dimensions of the coordinates.
         std::optional<Columns> columnsOf(const Variable& v, Plan& p, const NetcdfSelection& select, const File& file)
         {
             if (!select.coordinates || p.axis[0] < 0 || p.axis[1] < 0) return std::nullopt;
+            if (auto wrf = wrfColumns(v, p, file)) return wrf;
             Columns out;
             const auto own = [&](const size_t a) -> const Dim& { return p.dims[size_t(p.axis[a])]; };
 
@@ -1086,7 +1230,7 @@ namespace vis::io
                     out.axisNames[a] = columns->names[a];
                     out.axisUnits[a] = columns->units[a];
                 }
-                if (columns->formula) out.zDown = columns->formula->pressure;
+                out.zDown = columns->formula ? columns->formula->pressure : columns->down || (out.zDown && !columns->heights);
             }
             if (p.time < 0) {
                 out.times = {0.0};
@@ -1097,6 +1241,8 @@ namespace vis::io
             if (time.coordinate) {
                 out.times = readCoordinate(time, file);
                 out.timeUnit = time.unit;
+            } else if (auto times = wrfTimes(v, time, out.timeUnit); !times.empty()) {
+                out.times = std::move(times);
             } else {
                 out.times.resize(time.length);
                 for (size_t i = 0; i < time.length; ++i) out.times[i] = double(i);
@@ -1131,14 +1277,17 @@ namespace vis::io
                 NetcdfVariable item;
                 item.name = v.name;
                 item.description = text(v.group, v.id, "long_name");
-                if (item.description.empty()) item.description = text(v.group, v.id, "standard_name");
+                for (const char* other : {"standard_name", "description"}) {
+                    if (item.description.empty()) item.description = text(v.group, v.id, other);
+                }
                 item.unit = text(v.group, v.id, "units");
                 for (const Dim& d : p.dims) {
                     item.dims.push_back(d.name);
                     item.shape.push_back(d.length);
                 }
                 item.field = p.error.empty();
-                item.helper = helpers.contains(v.name.substr(v.name.rfind('/') + 1));
+                item.helper = helpers.contains(v.name.substr(v.name.rfind('/') + 1)) ||
+                              ((v.name.starts_with("XLONG") || v.name.starts_with("XLAT")) && item.dims.back().starts_with("west_east"));
                 const size_t axes = size_t(3 - std::count(p.axis.begin(), p.axis.end(), -1));
                 if (item.field && !item.helper && axes > most) {
                     most = axes;
@@ -1218,6 +1367,7 @@ namespace vis::io
             Grid g = gridOf(p, select.coordinates && !columns, file);
             auto samples = readSamples(v, p, g, file);
             if (columns) {
+                centre(*columns, g, samples);
                 if (g.dims[2] > 1) {
                     out.curvilinearScalars = makeCurvilinear<CurvilinearScalarField3D>(*columns, g.dims, std::move(samples));
                     return;
@@ -1280,6 +1430,8 @@ namespace vis::io
                 if (!p.error.empty()) throw Failure(p.error);
                 auto place = columnsOf(v, p, select, file);
                 Grid own = gridOf(p, select.coordinates && !place, file);
+                auto samples = readSamples(v, p, own, file);
+                if (place) centre(*place, own, samples);
                 const bool alike = place.has_value() == columns.has_value() &&
                                    (!place || (place->x.data == columns->x.data && place->y.data == columns->y.data));
                 if (c == 0) {
@@ -1290,8 +1442,16 @@ namespace vis::io
                 } else if (!alike || own.dims != g.dims || !std::equal(own.axes, own.axes + 3, g.axes)) {
                     throw Failure("'" + v.name + "' is not on the grid of '" + first.name + "' (a staggered grid?)");
                 }
-                const auto samples = readSamples(v, p, own, file);
                 for (size_t i = 0; i < samples.size(); ++i) values[i][c] = samples[i];
+            }
+            const bool wind = (components[0] == "U" && components[1] == "V") || (components[0] == "U10" && components[1] == "V10");
+            if (wind && columns && columns->sine) {
+                size_t n = 0;
+                for (size_t k = 0; k < size_t(g.dims[2]); ++k) for (size_t j = 0; j < size_t(g.dims[1]); ++j) for (size_t i = 0; i < size_t(g.dims[0]); ++i) {
+                    const float s = float(columns->sine->at(i, j, 0)), c = float(columns->cosine->at(i, j, 0));
+                    Vec3f& w = values[n++];
+                    w = {w[0] * c - w[1] * s, w[1] * c + w[0] * s, w[2]};
+                }
             }
             for (Vec3f& v : values) {
                 if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) v = {0.0f, 0.0f, 0.0f};

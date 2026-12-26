@@ -88,9 +88,10 @@ namespace vis
             }
             Vec3i d{2, 2, g.dims[2]};
             if (!thickness.empty()) {
-                const auto middle = thickness.begin() + std::ptrdiff_t(thickness.size() / 2);
-                std::nth_element(thickness.begin(), middle, thickness.end());
-                d[2] = std::max(d[2], int(std::min(std::round(double(g.domain.extentZ()) / double(*middle)) + 1.0, 256.0)));
+                // Of ten layers, one may be thinner: the thin ones by the ground matter most.
+                const auto thin = thickness.begin() + std::ptrdiff_t(thickness.size() / 10);
+                std::nth_element(thickness.begin(), thin, thickness.end());
+                d[2] = std::max(d[2], int(std::min(std::round(double(g.domain.extentZ()) / double(*thin)) + 1.0, 256.0)));
             }
             const double ex = g.domain.extentX(), ey = g.domain.extentY();
             if (ex > 0.0 && ey > 0.0) {

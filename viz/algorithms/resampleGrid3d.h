@@ -30,7 +30,7 @@ namespace vis
 
     /// Curvilinear: as many points as the grid has, spaced evenly over its box. A grid of upright
     /// columns (each with one x and y, as ocean and weather models have) is instead as fine in z as
-    /// its median layer, up to 256: its z is often of another unit.
+    /// nine of ten of its layers need, up to 256: its z is often of another unit.
     [[nodiscard]] Vec3i resampleDims(const CurvilinearScalarField3D& grid, size_t maxPoints = kResampleMaxPoints);
     [[nodiscard]] Vec3i resampleDims(const CurvilinearVectorField3D& grid, size_t maxPoints = kResampleMaxPoints);
 
