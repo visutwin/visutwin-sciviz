@@ -12,6 +12,18 @@
     }
   ],
   "features": {
+    "netcdf": {
+      "description": "netcdf-c with netCDF-4 (HDF5), for the NetCDF and HDF5 reader (-DVISUTWIN_VIZ_NETCDF=ON)",
+      "dependencies": [
+        {
+          "name": "netcdf-c",
+          "default-features": false,
+          "features": [
+            "netcdf-4"
+          ]
+        }
+      ]
+    },
     "engine": {
       "description": "The dependencies of visutwin-engine, for building the engine inside this build (-DVISUTWIN_VIZ_ENGINE=FETCH). Not needed with an installed engine, whose dependencies come from the vcpkg tree it was built with. Mirrors visutwin-engine's vcpkg.json with its jolt feature",
       "dependencies": [

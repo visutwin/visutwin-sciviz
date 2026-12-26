@@ -20,7 +20,7 @@ Most scientific visualization libraries treat fields and volumes as a separate r
 
 - **One PBR scene, not a separate vis window.** Volume rendering, isosurfaces, stream tubes, slices, glyphs and unstructured grids are ordinary components on entities. They share depth buffers, shadows, lighting, picking, clipping and post-processing with CAD geometry, terrain and robots.
 - **Zero-GPU in-situ coupling & live steering.** Link `visutwin::viz-insitu` (header-only: standard library, POSIX, JSON) into a running simulation on a cluster or workstation to stream volumes, fields, sensors and meshes over shared memory or TCP — and steer the solver live over JSON-RPC.
-- **Modern GPU stack, no VTK/OpenGL runtime.** C++23 with single-source Slang shaders running natively on Metal and Vulkan, including GPU marching cubes, multi-field raymarching and surface LIC. Reads and writes VTK legacy/XML and gzip NRRD directly with no VTK dependency.
+- **Modern GPU stack, no VTK/OpenGL runtime.** C++23 with single-source Slang shaders running natively on Metal and Vulkan, including GPU marching cubes, multi-field raymarching and surface LIC. Reads and writes VTK legacy/XML and gzip NRRD directly with no VTK dependency, and NetCDF and HDF5 through an optional target.
 - **Modular targets & C API.** Use only what you need — from the engine-free in-situ header or CPU algorithms library up to the full GPU component suite and C API (`<visutwin/viz.h>`) for C, Julia or Python.
 
 ## Architecture
@@ -35,12 +35,13 @@ Most scientific visualization libraries treat fields and volumes as a separate r
                                         └────────────────────────────────────┘
 ```
 
-Four CMake targets, from least dependent to most. Link the one you need; each pulls in the layers above it.
+Five CMake targets, from least dependent to most. Link the one you need; each pulls in the layers it is built on.
 
 | Target | Kind | Depends on | What it provides |
 |---|---|---|---|
 | `visutwin::viz-insitu` | header-only | C++23 stdlib, POSIX, nlohmann-json | In-situ coupling API: publish volumes, fields, sensors and meshes per timestep; shared-memory and TCP transports; JSON-RPC control channel |
 | `visutwin::viz-core` | static | C++23 stdlib | CPU algorithms and I/O: marching cubes, flying edges, contours, cutting planes, integral lines, FTLE, LIC, hyperstreamlines, mesh/cell filters, rectilinear/curvilinear resampling, VTK legacy/XML and gzip NRRD readers & writers |
+| `visutwin::viz-netcdf` | static, optional | `viz-core`, netcdf-c | NetCDF (classic and netCDF-4) and HDF5 reader: CF axes and time steps, packed and missing values |
 | `visutwin::viz` | static | `visutwin-engine` | Scene components (`VolumeRender`, `Isosurface` and `Slice` with optional surface LIC, `Streamlines`, `Pathlines`, `Streaklines`, `Particles`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Probe`, `DerivedField` for Q/λ₂/FTLE, `TimeSeriesSource`, `DataSetSource`, `OriginPlacement`, `UnstructuredGrid`, `ColorLegend`, `VolumeAxes`) and GPU bridges |
 | `visutwin::viz-c` | shared | shared `visutwin-engine` | C API (`<visutwin/viz.h>`, `vtv_*`): the same components and data from C, Julia or Python |
 
@@ -170,6 +171,7 @@ A sibling `../visutwin-engine` checkout's vcpkg tree is found automatically; any
 | `VISUTWIN_VIZ_BUILD_EXAMPLES` | `OFF` | Example and demo programs (enabled by the presets) |
 | `VISUTWIN_VIZ_BUILD_BENCHMARKS` | `ON` when top-level | Benchmark programs (engine-free) |
 | `VISUTWIN_VIZ_BUILD_C_API` | `ON` | `visutwin::viz-c`, when the engine is shared |
+| `VISUTWIN_VIZ_NETCDF` | `OFF` | `visutwin::viz-netcdf`; needs netcdf-c (`brew install netcdf`, `apt install libnetcdf-dev`, or the vcpkg feature `netcdf`) |
 | `VISUTWIN_VIZ_WARNINGS_AS_ERRORS` | `OFF` | `-Werror` on SciViz's own sources |
 
 </details>

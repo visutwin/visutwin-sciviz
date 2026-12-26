@@ -5,10 +5,12 @@
 #
 #   visutwin::viz-insitu   header-only: the in-situ coupling API (standard library, POSIX, nlohmann-json)
 #   visutwin::viz-core     static: the CPU algorithms and file formats (standard library only)
+#   visutwin::viz-netcdf   static, optional: the NetCDF and HDF5 reader (viz-core, netcdf-c)
 #   visutwin::viz          static: the components and bridges, on visutwin-engine
 #   visutwin::viz-c        shared: the C API (capi/), over a shared engine
 #
-# The first two are always built; the last two when there is an engine (VISUTWIN_VIZ_ENGINE).
+# The first two are always built; viz-netcdf with VISUTWIN_VIZ_NETCDF; the last two when there is
+# an engine (VISUTWIN_VIZ_ENGINE).
 
 # ── In-situ coupling API (header-only, no renderer dependency) ─────────
 #
@@ -64,6 +66,19 @@ target_include_directories(visutwin-viz-core
         $<INSTALL_INTERFACE:${VISUTWIN_VIZ_INSTALL_INCLUDE_DIR}>)
 target_link_libraries(visutwin-viz-core PUBLIC Threads::Threads)
 
+# ── NetCDF and HDF5 files (optional) ───────────────────────────────────
+#
+# Apart from the core, which has no dependencies.
+if(VISUTWIN_VIZ_NETCDF)
+    find_package(netCDF CONFIG REQUIRED)
+    add_library(visutwin-viz-netcdf STATIC ${CMAKE_CURRENT_SOURCE_DIR}/io/netcdfFiles.cpp)
+    add_library(visutwin::viz-netcdf ALIAS visutwin-viz-netcdf)
+    set_target_properties(visutwin-viz-netcdf PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        EXPORT_NAME viz-netcdf)
+    target_link_libraries(visutwin-viz-netcdf PUBLIC visutwin-viz-core PRIVATE netCDF::netcdf)
+endif()
+
 # ── The engine side: components and bridges ────────────────────────────
 if(VISUTWIN_VIZ_HAS_ENGINE)
     add_library(visutwin-viz STATIC
@@ -117,7 +132,7 @@ endif()
 
 # ── Install and export ─────────────────────────────────────────────────
 #
-# Two export sets, so that find_package(VisuTwinViz) serves both kinds of consumer:
+# Export sets, so that find_package(VisuTwinViz) serves each kind of consumer:
 #
 #   VisuTwinVizCoreTargets   viz-insitu, viz-core: no engine, no GPU stack. What a simulation
 #                            coupling to viz needs, found without visutwin-engine installed.
@@ -131,6 +146,16 @@ install(EXPORT VisuTwinVizCoreTargets
     FILE VisuTwinVizCoreTargets.cmake
     NAMESPACE visutwin::
     DESTINATION "${VISUTWIN_VIZ_INSTALL_CMAKE_DIR}")
+
+# An export set of its own: only this one makes a consumer find netCDF.
+if(TARGET visutwin-viz-netcdf)
+    install(TARGETS visutwin-viz-netcdf EXPORT VisuTwinVizNetcdfTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(EXPORT VisuTwinVizNetcdfTargets
+        FILE VisuTwinVizNetcdfTargets.cmake
+        NAMESPACE visutwin::
+        DESTINATION "${VISUTWIN_VIZ_INSTALL_CMAKE_DIR}")
+endif()
 
 # The headers, as "viz/..." below the include root: everything but the programs. Those of
 # bridge/ and components/, and the few elsewhere that include the engine, are for visutwin::viz.

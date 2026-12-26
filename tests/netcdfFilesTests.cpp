@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 26.12.2026
+//
+// The NetCDF and HDF5 reader, on files netcdf-c writes here: axes and time by the CF conventions,
+// packed and missing values, uneven and reversed coordinates, and files that must fail cleanly.
+// A plain HDF5 file, which netcdf-c does not write, comes from support/plainHdf5Fixture.h.
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <netcdf.h>
+
+#include "support/check.h"
+#include "support/plainHdf5Fixture.h"
+#include "viz/algorithms/resampleGrid3d.h"
+#include "viz/io/netcdfFiles.h"
+
+using namespace vis;
+using namespace vis::io;
+using namespace vis::test;
+
+namespace
+{
+    std::filesystem::path dir;
+
+    std::string file(const std::string& name) { return (dir / name).string(); }
+
+    bool has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+    void ok(const int status)
+    {
+        if (status == NC_NOERR) return;
+        std::cerr << "netcdf-c: " << nc_strerror(status) << '\n';
+        std::exit(2);
+    }
+
+    /// A file being written; closed at the end of its scope.
+    struct Writer
+    {
+        int id = -1;
+
+        explicit Writer(const std::string& name, const int mode = NC_NETCDF4) { ok(nc_create(file(name).c_str(), NC_CLOBBER | mode, &id)); }
+        ~Writer() { ok(nc_close(id)); }
+
+        int dim(const char* name, const size_t n) const
+        {
+            int d;
+            ok(nc_def_dim(id, name, n, &d));
+            return d;
+        }
+        int var(const char* name, const nc_type type, const std::vector<int>& dims, const int group = -1) const
+        {
+            int v;
+            ok(nc_def_var(group < 0 ? id : group, name, type, int(dims.size()), dims.data(), &v));
+            return v;
+        }
+        void att(const int v, const char* name, const std::string& value) const { ok(nc_put_att_text(id, v, name, value.size(), value.c_str())); }
+        void att(const int v, const char* name, const nc_type type, const std::vector<double>& x) const
+        {
+            ok(nc_put_att_double(id, v, name, type, x.size(), x.data()));
+        }
+        void end() const { ok(nc_enddef(id)); }
+        void put(const int v, const std::vector<double>& x) const { ok(nc_put_var_double(id, v, x.data())); }
+    };
+
+    std::vector<double> numbered(const size_t n)
+    {
+        std::vector<double> out(n);
+        for (size_t i = 0; i < n; ++i) out[i] = double(i);
+        return out;
+    }
+
+    /// time 2, depth 3, lat 4 (falling), lon 5; the value is t*1000 + z*100 + y*10 + x in file order.
+    void writeOcean(const std::string& name, const int mode)
+    {
+        const Writer w(name, mode);
+        const int t = w.dim("time", NC_UNLIMITED), z = w.dim("depth", 3), y = w.dim("lat", 4), x = w.dim("lon", 5);
+        const int vt = w.var("time", NC_DOUBLE, {t}), vz = w.var("depth", NC_FLOAT, {z}), vy = w.var("lat", NC_FLOAT, {y}),
+                  vx = w.var("lon", NC_FLOAT, {x}), v = w.var("temp", NC_FLOAT, {t, z, y, x});
+        w.att(vt, "units", "hours since 2026-01-01");
+        w.att(vz, "units", "m");
+        w.att(vz, "positive", "down");
+        w.att(vy, "units", "degrees_north");
+        w.att(vx, "units", "degrees_east");
+        w.att(v, "units", "K");
+        w.att(v, "long_name", "sea water temperature");
+        w.end();
+        const size_t start[4] = {0, 0, 0, 0}, count[4] = {2, 3, 4, 5};
+        const std::vector<double> times{6.0, 12.0};
+        ok(nc_put_vara_double(w.id, vt, start, count, times.data()));
+        w.put(vz, {0, 10, 20});
+        w.put(vy, {60, 58, 56, 54});
+        w.put(vx, {20, 21, 22, 23, 24});
+        std::vector<double> data;
+        for (int a = 0; a < 2; ++a) for (int b = 0; b < 3; ++b) for (int c = 0; c < 4; ++c) for (int d = 0; d < 5; ++d) {
+            data.push_back(a * 1000 + b * 100 + c * 10 + d);
+        }
+        ok(nc_put_vara_double(w.id, v, start, count, data.data()));
+    }
+
+    void testOcean(const std::string& name, const int mode)
+    {
+        std::cout << name << '\n';
+        writeOcean(name, mode);
+        const auto r = readNetcdf(file(name), {.step = 1});
+        if (!check(r && r.value->volume, "the field is found without a name" + (r ? std::string{} : ": " + r.error))) return;
+        const NetcdfData& d = *r.value;
+        const Volume3D& v = *d.volume;
+        check(d.variable == "temp" && v.dims == Vec3i{5, 4, 3}, "x, y, z from the coordinates' units");
+        check(v.domain.min == Vec3f{20, 54, 0} && v.domain.max == Vec3f{24, 60, 20}, "the box is the coordinates'");
+        check(v.at(1, 0, 2) == 1231.0f && v.at(4, 3, 0) == 1004.0f, "a falling latitude is turned with its samples");
+        check(d.times == std::vector<double>{6.0, 12.0} && d.timeUnit == "hours since 2026-01-01", "every step's time");
+        check(d.unit == "K" && v.unit == "K" && v.quantity == "temp" && v.axisUnits[2] == "m" && v.axisNames[0] == "lon" && d.zDown,
+            "units, names and the depth's direction");
+        const auto late = readNetcdf(file(name), {.step = 2});
+        check(!late && has(late.error, "no step 2"), "a step past the end is refused");
+        const auto counted = readNetcdf(file(name), {.coordinates = false});
+        check(counted && counted.value->volume->domain.max == Vec3f{4, 3, 2} && counted.value->volume->at(0, 0, 0) == 0.0f,
+            "sample numbers in place of coordinates");
+        const auto map = readNetcdf(file(name), {.at = {{"depth", 2}}});
+        check(map && map.value->volume->dims == Vec3i{5, 4, 1} && map.value->volume->at(0, 3, 0) == 200.0f, "one depth is a map");
+    }
+}
+
+int main()
+{
+    std::cout << std::unitbuf;
+    dir = std::filesystem::temp_directory_path() / ("visutwin-viz-netcdf-" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(dir);
+
+    testOcean("classic.nc", 0);
+    testOcean("offset64.nc", NC_64BIT_OFFSET);
+    testOcean("data64.nc", NC_64BIT_DATA);
+    testOcean("netcdf4.nc", NC_NETCDF4);
+
+    std::cout << "contents\n";
+    {
+        const auto c = readNetcdfContents(file("netcdf4.nc"));
+        check(c && c.value->variables.size() == 5 && c.value->defaultVariable == "temp", "every variable is listed");
+        const auto& v = c.value->variables.back();
+        check(v.name == "temp" && v.description == "sea water temperature" && v.unit == "K" && v.field, "with its description");
+        check(v.dims == std::vector<std::string>{"time", "depth", "lat", "lon"} && v.shape == std::vector<size_t>{2, 3, 4, 5}, "and shape");
+        check(!c.value->variables.front().field, "a coordinate is no field");
+    }
+
+    std::cout << "stored values\n";
+    {
+        {
+            const Writer w("packed.nc");
+            const int y = w.dim("y", 2), x = w.dim("x", 4);
+            const int s = w.var("packed", NC_SHORT, {y, x});
+            w.att(s, "_FillValue", NC_SHORT, {-999});
+            w.att(s, "scale_factor", NC_DOUBLE, {0.5});
+            w.att(s, "add_offset", NC_DOUBLE, {100});
+            w.att(s, "valid_range", NC_SHORT, {-500, 500});
+            const int b = w.var("unsigned", NC_BYTE, {y, x});
+            w.att(b, "_Unsigned", "true");
+            w.att(b, "_FillValue", NC_BYTE, {-1});
+            const int f = w.var("sentinel", NC_FLOAT, {y, x});
+            w.att(f, "missing_value", NC_DOUBLE, {1e20});
+            const int d = w.var("unwritten", NC_FLOAT, {y, x});
+            (void)d;
+            const int n = w.var("whole", NC_FLOAT, {y, x});
+            w.end();
+            w.put(s, {0, 2, -999, 400, 600, -4, 1, 500});
+            w.put(b, {0, 1, 127, -128, -2, -1, 5, 6});
+            const float odd[8] = {1, 2, 1e20f, 4, NAN, 6, 7, INFINITY};
+            ok(nc_put_var_float(w.id, f, odd));
+            w.put(n, numbered(8));
+        }
+        const auto read = [](const char* name) { return readNetcdf(file("packed.nc"), {.variable = name}); };
+        const auto s = read("packed");
+        check(s && s.value->volume->at(0, 0, 0) == 100.0f && s.value->volume->at(3, 0, 0) == 300.0f && s.value->volume->at(1, 1, 0) == 98.0f,
+            "scale and offset are applied");
+        check(s && s.value->volume->isMissing(2) && s.value->volume->isMissing(4) && !s.value->volume->isMissing(7),
+            "fill values and those outside the valid range are missing");
+        const auto b = read("unsigned");
+        check(b && b.value->volume->at(3, 0, 0) == 128.0f && b.value->volume->at(0, 1, 0) == 254.0f && b.value->volume->isMissing(5),
+            "signed bytes that hold unsigned ones");
+        const auto f = read("sentinel");
+        check(f && f.value->volume->isMissing(2) && f.value->volume->isMissing(4) && f.value->volume->isMissing(7) &&
+              !f.value->volume->isMissing(6), "a double 1e20 marks float samples; NaN and infinity are missing");
+        const auto d = read("unwritten");
+        check(d && d.value->volume->isMissing(0) && d.value->volume->isMissing(7), "what was never written is missing");
+        const auto n = read("whole");
+        check(n && !n.value->volume->hasMissing(), "and nothing else is");
+    }
+
+    std::cout << "axes\n";
+    {
+        {
+            const Writer w("axes.nc");
+            const int x = w.dim("x", 4), y = w.dim("y", 3), z = w.dim("z", 2), g = w.dim("gauss", 5), l = w.dim("lon", 4),
+                      m = w.dim("member", 2), one = w.dim("one", 1), e = w.dim("easting", 4), n = w.dim("northing", 3), bad = w.dim("bad", 4),
+                      far = w.dim("far", 4);
+            const int vx = w.var("x", NC_DOUBLE, {x}), vg = w.var("gauss", NC_DOUBLE, {g}), vl = w.var("lon", NC_DOUBLE, {l}),
+                      ve = w.var("easting", NC_DOUBLE, {e}), vn = w.var("northing", NC_DOUBLE, {n}), vb = w.var("bad", NC_DOUBLE, {bad}),
+                      vf = w.var("far", NC_DOUBLE, {far});
+            w.att(vg, "axis", "Y");
+            w.att(vl, "units", "degrees_east");
+            const int swapped = w.var("swapped", NC_FLOAT, {x, y, z}), uneven = w.var("uneven", NC_FLOAT, {z, y, x}),
+                      gauss = w.var("gaussian", NC_FLOAT, {g, l}), members = w.var("members", NC_FLOAT, {m, one, z, y, l}),
+                      map = w.var("map", NC_DOUBLE, {n, e}), badly = w.var("badly", NC_FLOAT, {y, bad}),
+                      survey = w.var("survey", NC_FLOAT, {z, y, far});
+            w.end();
+            w.put(vx, {0, 1, 3, 7});
+            w.put(vg, {-4, -1, 0, 1, 4});
+            w.put(vl, {179, 180, -179, -178});
+            w.put(ve, {500000.0, 500000.5, 500001.0, 500001.5});
+            w.put(vn, {6300000.0, 6300000.5, 6300001.0});
+            w.put(vb, {0, 2, 1, 3});
+            w.put(vf, {6300000.0, 6300000.1, 6300000.7, 6300001.5});
+            w.put(survey, numbered(24));
+            w.put(swapped, numbered(24));
+            w.put(uneven, numbered(24));
+            w.put(gauss, {-4, -4, -4, -4, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, 4, 4, 4, 4});
+            w.put(members, numbered(48));
+            w.put(map, numbered(12));
+            w.put(badly, numbered(12));
+        }
+        const auto read = [](const NetcdfSelection& s) { return readNetcdf(file("axes.nc"), s); };
+        const auto u = read({.variable = "uneven"});
+        check(u && !u.value->volume && u.value->rectilinearScalars && u.value->rectilinearScalars->valid() &&
+              u.value->rectilinearScalars->xCoords == std::vector<float>{0, 1, 3, 7} && u.value->rectilinearScalars->at(3, 2, 1) == 23.0f,
+            "uneven coordinates give a rectilinear grid");
+        const auto resampled = u ? resampleToVolume(*u.value->rectilinearScalars) : nullptr;
+        check(resampled && near(resampled->sampleTrilinear({5, 0, 0}), 2.5f, 1e-4f), "which the library resamples");
+        const auto s = read({.variable = "swapped", .coordinates = false});
+        check(s && s.value->volume->dims == Vec3i{4, 3, 2} && s.value->volume->at(1, 0, 0) == 6.0f && s.value->volume->at(0, 0, 1) == 1.0f,
+            "dimensions stored in another order are put right");
+        const auto g = read({.variable = "gaussian"});
+        check(g && g.value->volume && g.value->volume->valid() && g.value->volume->dims[2] == 1 &&
+              near(g.value->volume->sampleTrilinear({180, 2.5f, 0}), 2.5f, 1e-4f), "an uneven map is resampled to an even one");
+        check(g && g.value->volume->domain.min[0] == 179.0f && g.value->volume->domain.max[0] == 182.0f, "longitudes run on past the date line");
+        const auto many = read({.variable = "members"});
+        check(!many && has(many.error, "pick an index") && has(many.error, "member = 2"), "a fourth axis has to be picked, and is named");
+        const auto second = read({.variable = "members", .at = {{"member", 1}}});
+        check(second && second.value->volume->dims == Vec3i{4, 3, 2} && second.value->volume->at(0, 0, 0) == 24.0f, "and then is read");
+        check(!read({.variable = "members", .at = {{"member", 2}}}) && !read({.variable = "members", .at = {{"nothing", 0}}}),
+            "an index or a dimension that is not there is refused");
+        const auto m = read({.variable = "map"});
+        check(m && m.value->volume->domain.origin == Vec3d{500000.0, 6300000.0, 0.0} && near(m.value->volume->domain.max[0], 1.5f, 1e-6f),
+            "coordinates in the millions keep their precision");
+        const auto f = read({.variable = "survey"});
+        check(f && f.value->rectilinearScalars && near(f.value->rectilinearScalars->xCoords[2], 0.7f, 1e-6f), "and uneven ones there stay uneven");
+        const auto b = read({.variable = "badly"});
+        check(!b && has(b.error, "'bad'") && read({.variable = "badly", .coordinates = false}), "disordered coordinates are refused, or left out");
+    }
+
+    std::cout << "groups, chunks and vectors\n";
+    {
+        {
+            const Writer w("groups.nc");
+            const int z = w.dim("z", 7), y = w.dim("y", 6), x = w.dim("x", 5), c = w.dim("component", 3), odd = w.dim("x_stag", 6);
+            int flow;
+            ok(nc_def_grp(w.id, "flow", &flow));
+            const int p = w.var("p", NC_DOUBLE, {z, y, x}, flow);
+            const size_t chunks[3] = {3, 4, 2};
+            ok(nc_def_var_chunking(flow, p, NC_CHUNKED, chunks));
+            ok(nc_def_var_deflate(flow, p, 1, 1, 6));
+            const int a = w.var("u", NC_FLOAT, {z, y, x}), b = w.var("v", NC_FLOAT, {z, y, x}), k = w.var("w", NC_FLOAT, {z, y, x}),
+                      t = w.var("u_stag", NC_FLOAT, {z, y, odd}), all = w.var("velocity", NC_FLOAT, {z, y, x, c});
+            w.end();
+            const auto n = numbered(210);
+            ok(nc_put_var_double(flow, p, n.data()));
+            w.put(a, n);
+            std::vector<double> twice = n, thrice = n, joined;
+            for (size_t i = 0; i < n.size(); ++i) {
+                twice[i] *= 2;
+                thrice[i] *= 3;
+                joined.insert(joined.end(), {n[i], twice[i], thrice[i]});
+            }
+            twice[9] = NC_FILL_FLOAT;
+            w.put(b, twice);
+            w.put(k, thrice);
+            w.put(t, numbered(252));
+            w.put(all, joined);
+        }
+        const auto p = readNetcdf(file("groups.nc"), {.variable = "/flow/p"});
+        bool same = p && p.value->volume && p.value->volume->data.size() == 210;
+        for (size_t i = 0; same && i < 210; ++i) same = p.value->volume->data[i] == float(i);
+        check(same, "a compressed variable in a group, every sample");
+        const auto v = readNetcdfVectors(file("groups.nc"), {"u", "v", "w"});
+        check(v && v.value->vectorField && v.value->vectorField->at(1, 2, 3) == Vec3f{101, 202, 303}, "three variables make a vector field");
+        check(v && v.value->vectorField->values[9] == Vec3f{0, 0, 0}, "zero where a component is missing");
+        const auto flat = readNetcdfVectors(file("groups.nc"), {"u", "v", ""});
+        check(flat && flat.value->vectorField->at(1, 2, 3) == Vec3f{101, 202, 0}, "two of them, with no z");
+        const auto one = readNetcdfVectors(file("groups.nc"), {"velocity", "", ""});
+        check(one && one.value->vectorField->at(1, 2, 3) == Vec3f{101, 202, 303}, "and so does one variable of three components");
+        const auto staggered = readNetcdfVectors(file("groups.nc"), {"u", "u_stag", ""});
+        check(!staggered && has(staggered.error, "staggered"), "components on different grids are refused");
+        check(!readNetcdfVectors(file("groups.nc"), {"u", "", ""}), "a scalar alone is no vector");
+    }
+
+    std::cout << "plain HDF5\n";
+    {
+        std::ofstream(file("plain.h5"), std::ios::binary).write(reinterpret_cast<const char*>(kPlainHdf5), std::streamsize(sizeof kPlainHdf5));
+        const auto c = readNetcdfContents(file("plain.h5"));
+        check(c && c.value->variables.size() == 2 && c.value->defaultVariable == "scan/ct", "its datasets are listed" + (c ? std::string{} : ": " + c.error));
+        const auto v = readNetcdf(file("plain.h5"));
+        check(v && v.value->volume->dims == Vec3i{4, 4, 4} && v.value->volume->at(1, 2, 3) == 57.0f && v.value->volume->axisNames[0].empty(),
+            "without named dimensions, the last is x");
+        check(v && v.value->volume->at(3, 3, 3) == 65535.0f && !v.value->volume->hasMissing(), "65535 is a sample there, not a fill value");
+        const auto f = readNetcdfVectors(file("plain.h5"), {"velocity", "", ""});
+        check(f && f.value->vectorField->dims == Vec3i{4, 3, 2} && f.value->vectorField->at(1, 0, 0) == Vec3f{3, 4, 5}, "vectors, too");
+    }
+
+    std::cout << "hostile and broken files\n";
+    {
+        {
+            const Writer w("sparse.nc");
+            const int z = w.dim("z", 1200), y = w.dim("y", 1200), x = w.dim("x", 1200), h = w.dim("h", size_t{1} << 40);
+            const int v = w.var("v", NC_FLOAT, {z, y, x});
+            const size_t chunks[3] = {64, 64, 64};
+            ok(nc_def_var_chunking(w.id, v, NC_CHUNKED, chunks));
+            const int e = w.var("endless", NC_FLOAT, {h, y});
+            const int l = w.dim("lon", size_t{1} << 30), two = w.dim("two", 2);
+            w.var("lon", NC_DOUBLE, {l});
+            w.var("wide", NC_BYTE, {two, l});
+            const size_t few[2] = {64, 64};
+            ok(nc_def_var_chunking(w.id, e, NC_CHUNKED, few));
+        }
+        const auto v = readNetcdf(file("sparse.nc"), {.variable = "v"});
+        check(!v && has(v.error, "far more data"), "a few bytes that claim 1200^3 samples are refused");
+        const auto e = readNetcdf(file("sparse.nc"), {.variable = "endless"});
+        check(!e && has(e.error, "2^31"), "and so are 2^40 rows");
+        const auto l = readNetcdf(file("sparse.nc"), {.variable = "wide"});
+        check(!l && has(l.error, "'lon' declares"), "and 2^30 coordinates");
+
+        check(!readNetcdf(file("nothing.nc")) && !readNetcdf("https://127.0.0.1:9/x.nc") && !readNetcdf(dir.string()),
+            "no file, an address and a folder are refused");
+        std::ofstream(file("text.nc")) << "this is not a NetCDF file";
+        check(!readNetcdf(file("text.nc")), "and so is text");
+        const auto none = readNetcdf(file("classic.nc"), {.variable = "salt"});
+        check(!none && has(none.error, "'salt'") && has(none.error, "classic.nc"), "an error names the variable and the file");
+        check(!readNetcdf(file("classic.nc"), {.variable = "lat"}), "one axis is no field");
+        {
+            const Writer w("words.nc");
+            const int a = w.dim("a", 3), b = w.dim("b", 3);
+            w.var("names", NC_CHAR, {a, b});
+        }
+        check(!readNetcdf(file("words.nc")) && !readNetcdf(file("words.nc"), {.variable = "names"}), "nor is text in a variable");
+
+        // A count of 2^31 - 1 dimensions, which netcdf-c takes at its word.
+        std::fstream dims(file("offset64.nc"), std::ios::in | std::ios::out | std::ios::binary);
+        dims.seekp(12).write("\x7f\xff\xff\xff", 4);
+        dims.close();
+        const auto many = readNetcdfContents(file("offset64.nc"));
+        check(!many && has(many.error, "damaged header"), "a classic header that claims more than the file holds is refused");
+
+        // Cut short and damaged anywhere: an error or some data, no crash.
+        std::mt19937 random(7);
+        int refused = 0;
+        for (const char* name : {"classic.nc", "groups.nc", "packed.nc"}) {
+            std::ifstream in(file(name), std::ios::binary);
+            const std::string bytes{std::istreambuf_iterator<char>(in), {}};
+            for (int i = 0; i < 150; ++i) {
+                std::string broken = bytes;
+                if (i % 3 == 0) broken.resize(random() % bytes.size());
+                else for (int k = 0; k < 8; ++k) broken[random() % std::min<size_t>(broken.size(), i % 3 == 1 ? 4096 : broken.size())] = char(random());
+                std::ofstream(file("broken.nc"), std::ios::binary) << broken;
+                if (!readNetcdfContents(file("broken.nc"))) ++refused;
+                (void)readNetcdf(file("broken.nc"));
+            }
+        }
+        check(refused > 0, "450 damaged files: refused or read, without a crash");
+    }
+
+    std::filesystem::remove_all(dir);
+    return finish("netcdf-files");
+}

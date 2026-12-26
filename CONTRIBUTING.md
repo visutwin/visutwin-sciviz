@@ -21,7 +21,7 @@ visutwin-sciviz/
 │   ├── types/         # Grids, fields, line sets (header-only, engine-free)
 │   ├── algorithms/    # Extractors, tracers, filters (engine-free; the larger ones compiled into viz-core)
 │   ├── generators/    # Procedural fields, tube meshes
-│   ├── io/            # VTK legacy and XML, raw volume files
+│   ├── io/            # VTK legacy and XML, raw volume files, NetCDF and HDF5 (optional target)
 │   ├── insitu/        # The in-situ coupling API and its transports (header-only, engine-free)
 │   ├── temporal/      # Timestep cache, interpolation, statistics
 │   ├── data/          # Colour maps, transfer functions, selection, axis ticks

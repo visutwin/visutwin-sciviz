@@ -57,6 +57,11 @@ The VTK XML reader (viz/io/vtkXml.h) reads the file formats VTK defines. Its
 inflater follows the structure of Mark Adler's puff.c, zlib's reference
 decoder (zlib licence); the code is written anew.
 
+The NetCDF and HDF5 reader (viz/io/netcdfFiles.h) follows the Climate and
+Forecast (CF) metadata conventions (https://cfconventions.org) and checks
+classic headers by the format specification of Unidata's netCDF. It is built
+only on request and then links netcdf-c, which is not included here.
+
 The tornado and Lorenz vector-field generators in
 viz/generators/vectorFieldGenerators3d.h port the field equations of Inviwo's
 tornadogenerator.cpp and lorenzsystem.cpp (https://inviwo.org,

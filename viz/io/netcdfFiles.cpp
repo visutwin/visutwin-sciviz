@@ -1,0 +1,921 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 26.12.2026
+//
+#include "netcdfFiles.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <mutex>
+#include <optional>
+#include <new>
+#include <set>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+#include <netcdf.h>
+
+#include "../algorithms/resampleGrid3d.h"
+
+namespace vis::io
+{
+    namespace
+    {
+        constexpr size_t kMaxSamples = size_t{1} << 31;     // as the other volume readers
+        constexpr size_t kMaxSteps = size_t{1} << 24;
+        constexpr size_t kMaxVariables = 100'000;
+        constexpr size_t kMaxText = size_t{1} << 16;
+        constexpr size_t kSlabSamples = size_t{1} << 22;    // read at a time, in doubles
+        constexpr size_t kMaxSlabSamples = size_t{1} << 27;
+        constexpr size_t kUnquestionedSamples = size_t{1} << 26;
+        constexpr double kMaxCompression = 4096.0;
+        constexpr int kMaxGroupDepth = 32;
+        constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+        std::mutex libraryMutex;
+
+        struct Failure : std::runtime_error
+        {
+            using std::runtime_error::runtime_error;
+        };
+
+        void need(const int status, const std::string& doing)
+        {
+            if (status != NC_NOERR) throw Failure(doing + ": " + nc_strerror(status));
+        }
+
+        /// Walks a classic file's header: netcdf-c crashes on counts too large to allocate.
+        /// Any other file passes.
+        class ClassicHeader
+        {
+        public:
+            ClassicHeader(const std::string& path, const uintmax_t bytes) : _in(path, std::ios::binary), _left(bytes) {}
+
+            [[nodiscard]] bool plausible()
+            {
+                char magic[4] = {};
+                if (!_in.read(magic, 4) || magic[0] != 'C' || magic[1] != 'D' || magic[2] != 'F') return true;
+                const int version = magic[3];
+                if (version != 1 && version != 2 && version != 5) return true;   // refused by the library
+                _left -= 4;
+                _wide = version == 5;
+                number(_wide);   // the record count
+                const uint64_t dims = list(10);
+                for (uint64_t i = 0; i < dims && _good; ++i) {
+                    name();
+                    number(_wide);
+                }
+                attributes();
+                const uint64_t vars = list(11);
+                for (uint64_t i = 0; i < vars && _good; ++i) {
+                    name();
+                    const uint64_t rank = count(_wide ? 8 : 4);
+                    for (uint64_t d = 0; d < rank && _good; ++d) _good = number(_wide) < dims && _good;
+                    attributes();
+                    number(false);            // type
+                    number(_wide);            // size
+                    number(version != 1);     // offset
+                }
+                return _good;
+            }
+
+        private:
+            uint64_t number(const bool wide)
+            {
+                unsigned char b[8] = {};
+                const unsigned n = wide ? 8 : 4;
+                if (!_good || _left < n || !_in.read(reinterpret_cast<char*>(b), n)) {
+                    _good = false;
+                    return 0;
+                }
+                _left -= n;
+                uint64_t v = 0;
+                for (unsigned i = 0; i < n; ++i) v = v << 8 | b[i];
+                return v;
+            }
+
+            /// A count of items that take at least `each` bytes, so no more than fit the file.
+            uint64_t count(const uint64_t each)
+            {
+                const uint64_t n = number(_wide);
+                if (n > _left / each) _good = false;
+                return _good ? n : 0;
+            }
+
+            uint64_t list(const uint64_t tag)
+            {
+                const uint64_t found = number(false), n = count(8);
+                if (found != tag && (found != 0 || n != 0)) _good = false;
+                return _good ? n : 0;
+            }
+
+            void skip(const uint64_t n)
+            {
+                const uint64_t padded = (n + 3) / 4 * 4;
+                if (!_good || padded > _left || !_in.seekg(std::streamoff(padded), std::ios::cur)) {
+                    _good = false;
+                    return;
+                }
+                _left -= padded;
+            }
+
+            void name() { skip(count(1)); }
+
+            void attributes()
+            {
+                static constexpr uint64_t sizes[] = {0, 1, 1, 2, 4, 4, 8, 1, 2, 4, 8, 8};   // by nc_type
+                const uint64_t n = list(12);
+                for (uint64_t i = 0; i < n && _good; ++i) {
+                    name();
+                    const uint64_t type = number(false);
+                    if (type < 1 || type > 11) _good = false;
+                    if (_good) skip(count(sizes[type]) * sizes[type]);
+                }
+            }
+
+            std::ifstream _in;
+            uint64_t _left;
+            bool _wide = false, _good = true;
+        };
+
+        class File
+        {
+        public:
+            explicit File(const std::string& path)
+            {
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(path, ec)) throw Failure("cannot read " + path);
+                bytes = std::filesystem::file_size(path, ec);
+                if (ec) throw Failure("cannot read " + path);
+                if (!ClassicHeader(path, bytes).plausible()) throw Failure("cannot open " + path + ": a damaged header");
+                // Absolute, so that the library cannot take the name for a URL and go online.
+                need(nc_open(std::filesystem::absolute(path).string().c_str(), NC_NOWRITE, &id), "cannot open " + path);
+            }
+            ~File() { nc_close(id); }
+            File(const File&) = delete;
+            File& operator=(const File&) = delete;
+
+            int id = -1;
+            uintmax_t bytes = 0;
+        };
+
+        struct Variable
+        {
+            int group = -1, id = -1;
+            std::string name;
+        };
+
+        std::string text(const int group, const int var, const char* name)
+        {
+            nc_type type = NC_NAT;
+            size_t length = 0;
+            if (nc_inq_att(group, var, name, &type, &length) != NC_NOERR || length == 0 || length > kMaxText) return {};
+            std::string out;
+            if (type == NC_CHAR) {
+                out.resize(length);
+                if (nc_get_att_text(group, var, name, out.data()) != NC_NOERR) return {};
+            } else if (type == NC_STRING) {
+                std::vector<char*> strings(length, nullptr);
+                if (nc_get_att_string(group, var, name, strings.data()) != NC_NOERR) return {};
+                if (strings[0]) out = strings[0];
+                nc_free_string(length, strings.data());
+            }
+            out.resize(std::min(out.size(), out.find('\0')));
+            return std::string(trim(out));
+        }
+
+        /// Empty when the attribute is missing or no list of numbers.
+        std::vector<double> numbers(const int group, const int var, const char* name)
+        {
+            nc_type type = NC_NAT;
+            size_t length = 0;
+            if (nc_inq_att(group, var, name, &type, &length) != NC_NOERR || length == 0 || length > 1024 ||
+                type == NC_CHAR || type >= NC_STRING) {
+                return {};
+            }
+            std::vector<double> out(length);
+            if (nc_get_att_double(group, var, name, out.data()) != NC_NOERR) return {};
+            return out;
+        }
+
+        std::string lower(std::string s)
+        {
+            for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        }
+
+        nc_type typeOf(const Variable& v)
+        {
+            nc_type type = NC_NAT;
+            need(nc_inq_vartype(v.group, v.id, &type), "variable '" + v.name + "'");
+            return type;
+        }
+
+        bool numeric(const nc_type type) { return type > NC_NAT && type != NC_CHAR && type < NC_STRING; }
+
+        std::vector<int> dimsOf(const Variable& v)
+        {
+            int count = 0;
+            need(nc_inq_varndims(v.group, v.id, &count), "variable '" + v.name + "'");
+            std::vector<int> ids(static_cast<size_t>(count));
+            if (count > 0) need(nc_inq_vardimid(v.group, v.id, ids.data()), "variable '" + v.name + "'");
+            return ids;
+        }
+
+        void collect(const int group, const std::string& prefix, const int depth, std::vector<Variable>& out)
+        {
+            int count = 0;
+            need(nc_inq_varids(group, &count, nullptr), "cannot list the variables");
+            std::vector<int> ids(static_cast<size_t>(count));
+            if (count > 0) need(nc_inq_varids(group, nullptr, ids.data()), "cannot list the variables");
+            char name[NC_MAX_NAME + 1] = {};
+            for (const int id : ids) {
+                need(nc_inq_varname(group, id, name), "cannot list the variables");
+                if (out.size() >= kMaxVariables) throw Failure("more than " + std::to_string(kMaxVariables) + " variables");
+                out.push_back({group, id, prefix + name});
+            }
+            need(nc_inq_grps(group, &count, nullptr), "cannot list the groups");
+            if (count == 0) return;
+            if (depth >= kMaxGroupDepth) throw Failure("groups are nested too deeply");
+            ids.assign(static_cast<size_t>(count), 0);
+            need(nc_inq_grps(group, nullptr, ids.data()), "cannot list the groups");
+            for (const int id : ids) {
+                need(nc_inq_grpname(id, name), "cannot list the groups");
+                collect(id, prefix + name + "/", depth + 1, out);
+            }
+        }
+
+        std::vector<Variable> variablesOf(const File& file)
+        {
+            std::vector<Variable> out;
+            collect(file.id, "", 0, out);
+            return out;
+        }
+
+        // ── Values ──────────────────────────────────────────────────────
+
+        /// From stored to physical values, by the variable's attributes. Missing is NaN.
+        class Unpacker
+        {
+        public:
+            Unpacker(const Variable& v, const int fileId) : _float(typeOf(v) == NC_FLOAT)
+            {
+                const nc_type type = typeOf(v);
+                if (lower(text(v.group, v.id, "_Unsigned")) == "true") {
+                    _wrap = type == NC_BYTE ? 256.0 : type == NC_SHORT ? 65536.0 : type == NC_INT ? 4294967296.0 : 0.0;
+                }
+                const auto fill = numbers(v.group, v.id, "_FillValue");
+                _missing = numbers(v.group, v.id, "missing_value");
+                _missing.insert(_missing.end(), fill.begin(), fill.end());
+                if (fill.empty()) {
+                    if (const auto value = defaultFill(type, fileId)) _missing.push_back(*value);
+                }
+                for (double& m : _missing) m = stored(m);
+
+                if (const auto range = numbers(v.group, v.id, "valid_range"); range.size() == 2) {
+                    _low = stored(range[0]);
+                    _high = stored(range[1]);
+                } else {
+                    if (const auto low = numbers(v.group, v.id, "valid_min"); low.size() == 1) _low = stored(low[0]);
+                    if (const auto high = numbers(v.group, v.id, "valid_max"); high.size() == 1) _high = stored(high[0]);
+                }
+                if (const auto scale = numbers(v.group, v.id, "scale_factor"); scale.size() == 1) _scale = scale[0];
+                if (const auto offset = numbers(v.group, v.id, "add_offset"); offset.size() == 1) _offset = offset[0];
+            }
+
+            [[nodiscard]] double operator()(double value) const
+            {
+                value = stored(value);
+                if (!(value >= _low && value <= _high)) return kNaN;
+                for (const double m : _missing) if (value == m) return kNaN;
+                return value * _scale + _offset;
+            }
+
+        private:
+            /// An attribute may be a double beside float data: both as floats, or 1e20 matches nothing.
+            [[nodiscard]] double stored(const double value) const
+            {
+                if (_wrap > 0.0 && value < 0.0) return value + _wrap;
+                return _float ? double(float(value)) : value;
+            }
+
+            /// What the netCDF library leaves where nothing was written. Not in plain HDF5 files,
+            /// where 65535 is a sample like any other.
+            static std::optional<double> defaultFill(const nc_type type, const int fileId)
+            {
+                if (type == NC_FLOAT) return NC_FILL_FLOAT;
+                if (type == NC_DOUBLE) return NC_FILL_DOUBLE;
+                int format = 0;
+                size_t length = 0;
+                nc_type attribute = NC_NAT;
+                const bool classic = nc_inq_format(fileId, &format) == NC_NOERR &&
+                                     format != NC_FORMAT_NETCDF4 && format != NC_FORMAT_NETCDF4_CLASSIC;
+                if (!classic && nc_inq_att(fileId, NC_GLOBAL, "_NCProperties", &attribute, &length) != NC_NOERR) return std::nullopt;
+                switch (type) {   // bytes have none by convention
+                case NC_SHORT: return double(NC_FILL_SHORT);
+                case NC_USHORT: return double(NC_FILL_USHORT);
+                case NC_INT: return double(NC_FILL_INT);
+                case NC_UINT: return double(NC_FILL_UINT);
+                case NC_INT64: return double(NC_FILL_INT64);
+                case NC_UINT64: return double(NC_FILL_UINT64);
+                default: return std::nullopt;
+                }
+            }
+
+            bool _float;
+            double _wrap = 0.0;   // 2^bits for signed integers that hold unsigned ones
+            std::vector<double> _missing;
+            double _low = -std::numeric_limits<double>::infinity(), _high = std::numeric_limits<double>::infinity();
+            double _scale = 1.0, _offset = 0.0;
+        };
+
+        // ── Dimensions ──────────────────────────────────────────────────
+
+        enum class Role : uint8_t { None, X, Y, Z, Time };
+
+        struct Dim
+        {
+            int id = -1;
+            std::string name;
+            size_t length = 0;
+            std::optional<Variable> coordinate;
+            Role role = Role::None;
+            std::string unit;
+        };
+
+        bool oneOf(const std::string& s, const std::initializer_list<const char*> names)
+        {
+            return std::any_of(names.begin(), names.end(), [&](const char* n) { return s == n; });
+        }
+
+        Role roleOf(const Dim& dim)
+        {
+            if (dim.coordinate) {
+                const auto att = [&](const char* name) { return lower(text(dim.coordinate->group, dim.coordinate->id, name)); };
+                const std::string axis = att("axis"), standard = att("standard_name"), unit = lower(dim.unit);
+                if (axis == "x") return Role::X;
+                if (axis == "y") return Role::Y;
+                if (axis == "z") return Role::Z;
+                if (axis == "t") return Role::Time;
+                if (oneOf(standard, {"longitude", "grid_longitude", "projection_x_coordinate"})) return Role::X;
+                if (oneOf(standard, {"latitude", "grid_latitude", "projection_y_coordinate"})) return Role::Y;
+                if (standard == "time" || unit.find(" since ") != std::string::npos) return Role::Time;
+                if (oneOf(unit, {"degrees_east", "degree_east", "degrees_e", "degree_e"})) return Role::X;
+                if (oneOf(unit, {"degrees_north", "degree_north", "degrees_n", "degree_n"})) return Role::Y;
+                if (!att("positive").empty() || oneOf(unit, {"pa", "hpa", "mbar", "millibar", "millibars"})) return Role::Z;
+            }
+            std::string name = lower(dim.name);
+            if (name.ends_with("_stag")) name.resize(name.size() - 5);
+            while (name.size() > 1 && (std::isdigit(static_cast<unsigned char>(name.back())) || name.back() == '_')) name.pop_back();
+            if (oneOf(name, {"x", "lon", "longitude", "west_east", "nx", "xc", "easting"})) return Role::X;
+            if (oneOf(name, {"y", "lat", "latitude", "south_north", "ny", "yc", "northing"})) return Role::Y;
+            if (oneOf(name, {"z", "lev", "level", "levels", "plev", "pressure", "depth", "height", "altitude", "bottom_top", "nz", "zc"}))
+                return Role::Z;
+            if (oneOf(name, {"t", "time", "nt"})) return Role::Time;
+            return Role::None;
+        }
+
+        /// The one-dimensional variable named as the dimension, from the variable's group upwards.
+        std::optional<Variable> coordinateOf(int group, const int dim, const std::string& name)
+        {
+            for (int depth = 0; depth <= kMaxGroupDepth; ++depth) {
+                Variable v{group, -1, name};
+                if (nc_inq_varid(group, name.c_str(), &v.id) == NC_NOERR) {
+                    const auto ids = dimsOf(v);
+                    if (ids.size() == 1 && ids[0] == dim && numeric(typeOf(v))) return v;
+                }
+                if (nc_inq_grp_parent(group, &group) != NC_NOERR) break;
+            }
+            return std::nullopt;
+        }
+
+        std::vector<Dim> describeDims(const Variable& v)
+        {
+            std::vector<Dim> out;
+            for (const int id : dimsOf(v)) {
+                Dim d;
+                d.id = id;
+                char name[NC_MAX_NAME + 1] = {};
+                need(nc_inq_dim(v.group, id, name, &d.length), "a dimension of '" + v.name + "'");
+                d.name = name;
+                d.coordinate = coordinateOf(v.group, id, d.name);
+                if (d.coordinate) d.unit = text(d.coordinate->group, d.coordinate->id, "units");
+                d.role = roleOf(d);
+                out.push_back(std::move(d));
+            }
+            return out;
+        }
+
+        /// How a variable's dimensions make a field: at most three along axes, the rest at one index.
+        struct Plan
+        {
+            std::vector<Dim> dims;
+            std::vector<size_t> index;                   ///< Of the dimensions not along an axis.
+            std::array<int, 3> axis{-1, -1, -1};         ///< The dimension along x, y and z.
+            int time = -1;
+            std::string error;
+
+            [[nodiscard]] int axisOf(const int dim) const
+            {
+                for (int a = 0; a < 3; ++a) if (axis[size_t(a)] == dim) return a;
+                return -1;
+            }
+        };
+
+        std::string dimList(const std::vector<Dim>& dims)
+        {
+            std::string out;
+            for (const Dim& d : dims) out += (out.empty() ? "" : ", ") + d.name + " = " + std::to_string(d.length);
+            return "(" + out + ")";
+        }
+
+        /// `component`: a dimension of vector components, and the one to read.
+        Plan planOf(const Variable& v, const NetcdfSelection& select, const std::optional<std::pair<int, size_t>>& component = {})
+        {
+            Plan p;
+            p.dims = describeDims(v);
+            p.index.assign(p.dims.size(), 0);
+            const std::string what = "variable '" + v.name + "' " + dimList(p.dims);
+
+            for (const auto& [name, index] : select.at) {
+                if (std::none_of(p.dims.begin(), p.dims.end(), [&](const Dim& d) { return d.name == name; })) {
+                    p.error = what + " has no dimension '" + name + "'";
+                    return p;
+                }
+            }
+            std::vector<int> spatial;
+            for (int i = 0; i < int(p.dims.size()); ++i) {
+                const Dim& d = p.dims[size_t(i)];
+                if (d.length == 0) {
+                    p.error = what + " is empty";
+                    return p;
+                }
+                if (component && component->first == i) {
+                    p.index[size_t(i)] = component->second;
+                } else if (const auto at = select.at.find(d.name); at != select.at.end()) {
+                    p.index[size_t(i)] = at->second;
+                    if (at->second >= d.length) {
+                        p.error = what + " has no index " + std::to_string(at->second) + " along '" + d.name + "'";
+                        return p;
+                    }
+                } else if (d.role == Role::Time && p.time < 0) {
+                    p.time = i;
+                    p.index[size_t(i)] = select.step;
+                } else {
+                    spatial.push_back(i);
+                }
+            }
+            const size_t steps = p.time < 0 ? 1 : p.dims[size_t(p.time)].length;
+            if (select.step >= steps) {
+                p.error = what + " has " + std::to_string(steps) + " step(s), no step " + std::to_string(select.step);
+                return p;
+            }
+            // More than three: those of one sample say nothing, first the ones with no role.
+            for (const bool any : {false, true}) {
+                for (auto it = spatial.begin(); it != spatial.end() && spatial.size() > 3;) {
+                    const Dim& d = p.dims[size_t(*it)];
+                    it = d.length == 1 && (any || d.role == Role::None) ? spatial.erase(it) : it + 1;
+                }
+            }
+            if (spatial.size() < 2) {
+                p.error = what + " is not a field of two or three axes";
+                return p;
+            }
+            if (spatial.size() > 3) {
+                p.error = what + " has more than three axes: pick an index along the others";
+                return p;
+            }
+            std::vector<int> unplaced;
+            for (const int i : spatial) {
+                const Role role = p.dims[size_t(i)].role;
+                const int a = role == Role::X ? 0 : role == Role::Y ? 1 : role == Role::Z ? 2 : -1;
+                if (a >= 0 && p.axis[size_t(a)] < 0) p.axis[size_t(a)] = i;
+                else unplaced.push_back(i);
+            }
+            for (auto it = unplaced.rbegin(); it != unplaced.rend(); ++it) {
+                *std::find(p.axis.begin(), p.axis.end(), -1) = *it;
+            }
+            return p;
+        }
+
+        // ── Reading ─────────────────────────────────────────────────────
+
+        /// The chunk sizes, empty when not chunked. Throws when the file cannot hold `samples`:
+        /// HDF5 leaves unwritten data out, so a small file can declare any size.
+        std::vector<size_t> checkedChunks(const Variable& v, const size_t samples, const File& file)
+        {
+            int storage = NC_CONTIGUOUS;
+            std::vector<size_t> chunks(dimsOf(v).size(), 1);
+            if (nc_inq_var_chunking(v.group, v.id, &storage, chunks.data()) != NC_NOERR) storage = NC_CONTIGUOUS;
+            size_t sampleBytes = 1;
+            need(nc_inq_type(v.group, typeOf(v), nullptr, &sampleBytes), "variable '" + v.name + "'");
+            const double most = double(file.bytes) * (storage == NC_CHUNKED ? kMaxCompression : 1.0);
+            if (samples > kUnquestionedSamples && (storage == NC_CHUNKED || storage == NC_CONTIGUOUS) &&
+                double(samples) * double(sampleBytes) > most) {
+                throw Failure("variable '" + v.name + "' declares far more data than the file holds");
+            }
+            if (storage != NC_CHUNKED) chunks.clear();
+            return chunks;
+        }
+
+        std::vector<double> readCoordinate(const Dim& dim, const File& file)
+        {
+            const Variable& v = *dim.coordinate;
+            (void)checkedChunks(v, dim.length, file);
+            std::vector<double> out(dim.length);
+            const size_t start = 0;
+            need(nc_get_vara_double(v.group, v.id, &start, &dim.length, out.data()), "coordinates '" + v.name + "'");
+            const Unpacker unpack(v, file.id);
+            for (double& x : out) x = unpack(x);
+            return out;
+        }
+
+        struct Grid
+        {
+            Vec3i dims{1, 1, 1};
+            std::vector<double> axes[3];              ///< Ascending.
+            std::array<bool, 3> flipped{};
+            bool even = true;
+
+            [[nodiscard]] size_t count() const { return size_t(dims[0]) * size_t(dims[1]) * size_t(dims[2]); }
+        };
+
+        /// Every step the same to a thousandth, or for `floats` to their rounding.
+        bool evenlySpaced(const std::vector<double>& c, const bool floats)
+        {
+            if (c.size() < 2) return true;
+            const double step = (c.back() - c.front()) / double(c.size() - 1);
+            const double rounding = floats ? 1.2e-7 * std::max(std::abs(c.front()), std::abs(c.back())) : 0.0;
+            for (size_t i = 0; i < c.size(); ++i) {
+                if (std::abs(c[i] - (c.front() + step * double(i))) > std::max(1.0e-3 * step, rounding)) return false;
+            }
+            return true;
+        }
+
+        Grid gridOf(const Plan& p, const bool coordinates, const File& file)
+        {
+            Grid g;
+            long long n[3] = {1, 1, 1};
+            for (size_t a = 0; a < 3; ++a) {
+                if (p.axis[a] < 0) continue;
+                const size_t length = p.dims[size_t(p.axis[a])].length;
+                if (length > size_t(std::numeric_limits<int>::max())) throw Failure("the variable is over 2^31 samples");
+                n[a] = static_cast<long long>(length);
+            }
+            if (!product(n[0], n[1], n[2], kMaxSamples)) throw Failure("the variable is over 2^31 samples");
+            for (size_t a = 0; a < 3; ++a) {
+                g.dims[a] = int(n[a]);
+                auto& c = g.axes[a];
+                const Dim* dim = p.axis[a] < 0 ? nullptr : &p.dims[size_t(p.axis[a])];
+                if (!dim || !dim->coordinate || !coordinates) {
+                    c.resize(size_t(n[a]));
+                    for (size_t i = 0; i < c.size(); ++i) c[i] = double(i);
+                    continue;
+                }
+                c = readCoordinate(*dim, file);
+                // Longitudes that pass the date line start again from the other side.
+                if (dim->role == Role::X && lower(dim->unit).starts_with("degree")) {
+                    for (size_t i = 1; i < c.size(); ++i) {
+                        if (c[i - 1] - c[i] > 180.0 && c[i] + 360.0 > c[i - 1]) c[i] += 360.0;
+                    }
+                }
+                if (c.size() > 1 && c.front() > c.back()) {
+                    std::reverse(c.begin(), c.end());
+                    g.flipped[a] = true;
+                }
+                bool ascending = std::isfinite(c.front());
+                for (size_t i = 1; i < c.size(); ++i) ascending = ascending && std::isfinite(c[i]) && c[i] > c[i - 1];
+                if (!ascending) {
+                    throw Failure("the coordinates '" + dim->name + "' neither rise nor fall throughout: read with coordinates = false");
+                }
+                g.even = g.even && evenlySpaced(c, typeOf(*dim->coordinate) == NC_FLOAT);
+            }
+            return g;
+        }
+
+        /// The samples, x fastest; missing ones NaN.
+        std::vector<float> readSamples(const Variable& v, const Plan& p, const Grid& g, const File& file)
+        {
+            const auto chunks = checkedChunks(v, g.count(), file);
+            const size_t stride[3] = {1, size_t(g.dims[0]), size_t(g.dims[0]) * size_t(g.dims[1])};
+            std::vector<size_t> start = p.index, count(p.dims.size(), 1);
+            std::vector<int> along;   // the file's order, slowest first
+            for (int i = 0; i < int(p.dims.size()); ++i) {
+                if (p.axisOf(i) < 0) continue;
+                along.push_back(i);
+                count[size_t(i)] = p.dims[size_t(i)].length;
+            }
+            const size_t slow = size_t(along[0]), layers = count[slow], layer = g.count() / layers;
+
+            // Whole chunks at a time: a compressed one is otherwise inflated again for every layer.
+            const size_t chunk = chunks.empty() ? 1 : std::clamp<size_t>(chunks[slow], 1, layers);
+            const size_t thick = std::min({layers, chunk * std::max<size_t>(1, kSlabSamples / layer / chunk),
+                std::max<size_t>(1, kMaxSlabSamples / layer)});
+
+            const Unpacker unpack(v, file.id);
+            std::vector<double> slab(thick * layer);
+            std::vector<float> out(g.count());
+            const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
+                const size_t a = size_t(p.axisOf(along[k]));
+                return (g.flipped[a] ? size_t(g.dims[a]) - 1 - i : i) * stride[a];
+            };
+            const bool three = along.size() == 3;
+            const size_t rows = three ? count[size_t(along[1])] : 1, last = along.size() - 1, columns = count[size_t(along[last])];
+            for (size_t first = 0; first < layers; first += thick) {
+                start[slow] = first;
+                count[slow] = std::min(thick, layers - first);
+                need(nc_get_vara_double(v.group, v.id, start.data(), count.data(), slab.data()), "variable '" + v.name + "'");
+                const double* in = slab.data();
+                for (size_t i = 0; i < count[slow]; ++i) {
+                    for (size_t j = 0; j < rows; ++j) {
+                        const size_t base = place(0, first + i) + (three ? place(1, j) : 0);
+                        for (size_t k = 0; k < columns; ++k) out[base + place(last, k)] = float(unpack(*in++));
+                    }
+                }
+            }
+            return out;
+        }
+
+        // ── Results ─────────────────────────────────────────────────────
+
+        template <class Rectilinear, class Value>
+        std::shared_ptr<Rectilinear> makeRectilinear(const Grid& g, std::vector<Value> values)
+        {
+            auto r = std::make_shared<Rectilinear>();
+            std::vector<float>* axes[3] = {&r->xCoords, &r->yCoords, &r->zCoords};
+            r->domain.origin = localAxes(g.axes, axes);
+            r->values = std::move(values);
+            r->updateDomain();
+            r->version = Volume3D::nextVersion();
+            return r;
+        }
+
+        /// A map one sample deep is no rectilinear grid: resampled between two copies of itself.
+        template <class Rectilinear, class Value, class Resample>
+        auto resampleFlat(Grid& g, const std::vector<Value>& values, const Resample& resample)
+        {
+            std::vector<Value> twice(values);
+            size_t flat = 0;
+            while (g.dims[flat] != 1) ++flat;
+            Grid deep = g;
+            deep.axes[flat].push_back(deep.axes[flat][0] + 1.0);
+            // Interleaved along x or y, appended along z.
+            if (flat == 2) {
+                twice.insert(twice.end(), values.begin(), values.end());
+            } else {
+                const size_t run = flat == 0 ? 1 : size_t(g.dims[0]);
+                twice.clear();
+                for (size_t i = 0; i < values.size(); i += run) {
+                    for (int copy = 0; copy < 2; ++copy) {
+                        twice.insert(twice.end(), values.begin() + std::ptrdiff_t(i), values.begin() + std::ptrdiff_t(i + run));
+                    }
+                }
+            }
+            const auto r = makeRectilinear<Rectilinear>(deep, std::move(twice));
+            Vec3i dims = resampleDims(*r);
+            dims[flat] = 2;
+            const auto field = resample(*r, dims);
+            if (!field) throw Failure("the uneven grid could not be resampled");
+            // One layer of the two.
+            const Domain3D& d = field->domain;
+            std::vector<Value> one;
+            const size_t stride = flat == 0 ? 1 : flat == 1 ? size_t(dims[0]) : size_t(dims[0]) * size_t(dims[1]);
+            const auto& all = [&]() -> const std::vector<Value>& {
+                if constexpr (std::is_same_v<Value, float>) return field->data;
+                else return field->values;
+            }();
+            for (size_t i = 0; i < all.size(); ++i) if ((i / stride) % 2 == 0) one.push_back(all[i]);
+            dims[flat] = 1;
+            for (size_t a = 0; a < 3; ++a) {
+                if (a == flat) continue;
+                const double lo = d.origin[a] + double(d.min[a]), hi = d.origin[a] + double(d.max[a]);
+                g.axes[a].resize(size_t(dims[a]));
+                for (size_t i = 0; i < g.axes[a].size(); ++i) g.axes[a][i] = lo + (hi - lo) * double(i) / double(std::max(dims[a] - 1, 1));
+            }
+            g.dims = dims;
+            return one;
+        }
+
+        Domain3D evenDomain(const Grid& g)
+        {
+            Vec3d first{}, step{};
+            double sum = 0.0;
+            int known = 0;
+            for (size_t a = 0; a < 3; ++a) {
+                first[a] = g.axes[a].front();
+                if (g.dims[a] < 2) continue;
+                step[a] = (g.axes[a].back() - first[a]) / double(g.dims[a] - 1);
+                sum += step[a];
+                ++known;
+            }
+            // One sample deep: as thick as the others are apart.
+            for (size_t a = 0; a < 3; ++a) if (g.dims[a] < 2) step[a] = known ? sum / known : 1.0;
+            return gridDomain(first, step, g.dims);
+        }
+
+        void describe(NetcdfData& out, const Variable& v, const Plan& p, const NetcdfSelection& select, const File& file)
+        {
+            out.variable = v.name;
+            out.unit = text(v.group, v.id, "units");
+            for (size_t a = 0; a < 3; ++a) {
+                if (p.axis[a] < 0) continue;
+                const Dim& d = p.dims[size_t(p.axis[a])];
+                if (!d.name.starts_with("phony_dim_")) out.axisNames[a] = d.name;
+                if (select.coordinates) out.axisUnits[a] = d.unit;
+                if (a == 2 && d.coordinate) out.zDown = lower(text(d.coordinate->group, d.coordinate->id, "positive")) == "down";
+            }
+            if (p.time < 0) {
+                out.times = {0.0};
+                return;
+            }
+            const Dim& time = p.dims[size_t(p.time)];
+            if (time.length > kMaxSteps) throw Failure("more than " + std::to_string(kMaxSteps) + " time steps");
+            if (time.coordinate) {
+                out.times = readCoordinate(time, file);
+                out.timeUnit = time.unit;
+            } else {
+                out.times.resize(time.length);
+                for (size_t i = 0; i < time.length; ++i) out.times[i] = double(i);
+            }
+        }
+
+        Variable find(const std::vector<Variable>& variables, std::string name)
+        {
+            if (name.starts_with('/')) name.erase(0, 1);
+            const auto it = std::find_if(variables.begin(), variables.end(), [&](const Variable& v) { return v.name == name; });
+            if (it == variables.end()) throw Failure("there is no variable '" + name + "'");
+            if (!numeric(typeOf(*it))) throw Failure("variable '" + name + "' does not hold numbers");
+            return *it;
+        }
+
+        NetcdfContents contentsOf(const std::vector<Variable>& variables)
+        {
+            NetcdfContents out;
+            std::set<std::string> helpers;   // coordinates and cell bounds
+            for (const Variable& v : variables) {
+                for (const char* name : {"coordinates", "bounds", "climatology"}) {
+                    std::string list = text(v.group, v.id, name) + " ";
+                    for (size_t at = 0, end; (end = list.find(' ', at)) != std::string::npos; at = end + 1) {
+                        helpers.insert(list.substr(at, end - at));
+                    }
+                }
+            }
+            size_t most = 0;
+            for (const Variable& v : variables) {
+                if (!numeric(typeOf(v))) continue;
+                const Plan p = planOf(v, {});
+                NetcdfVariable item;
+                item.name = v.name;
+                item.description = text(v.group, v.id, "long_name");
+                if (item.description.empty()) item.description = text(v.group, v.id, "standard_name");
+                item.unit = text(v.group, v.id, "units");
+                for (const Dim& d : p.dims) {
+                    item.dims.push_back(d.name);
+                    item.shape.push_back(d.length);
+                }
+                item.field = p.error.empty();
+                const size_t axes = size_t(3 - std::count(p.axis.begin(), p.axis.end(), -1));
+                if (item.field && axes > most && !helpers.contains(v.name.substr(v.name.rfind('/') + 1))) {
+                    most = axes;
+                    out.defaultVariable = v.name;
+                }
+                out.variables.push_back(std::move(item));
+            }
+            return out;
+        }
+
+        template <class T, class Read>
+        Result<T> guarded(const std::string& path, const Read& read)
+        {
+            const std::lock_guard lock(libraryMutex);
+            try {
+                const File file(path);
+                auto out = std::make_shared<T>();
+                read(file, *out);
+                return {out, {}};
+            } catch (const Failure& e) {
+                const std::string why = e.what();
+                return Result<T>::fail(why.find(path) == std::string::npos ? path + ": " + why : why);
+            } catch (const std::bad_alloc&) {
+                return Result<T>::fail(path + ": not enough memory");
+            } catch (const std::exception& e) {
+                return Result<T>::fail(path + ": " + e.what());
+            }
+        }
+    }
+
+    Result<NetcdfContents> readNetcdfContents(const std::string& path)
+    {
+        return guarded<NetcdfContents>(path, [](const File& file, NetcdfContents& out) { out = contentsOf(variablesOf(file)); });
+    }
+
+    Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
+    {
+        return guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
+            const auto variables = variablesOf(file);
+            std::string name = select.variable;
+            if (name.empty()) name = contentsOf(variables).defaultVariable;
+            if (name.empty()) throw Failure("there is no variable of two or three axes");
+            const Variable v = find(variables, name);
+            const Plan p = planOf(v, select);
+            if (!p.error.empty()) throw Failure(p.error);
+            describe(out, v, p, select, file);
+
+            Grid g = gridOf(p, select.coordinates, file);
+            auto samples = readSamples(v, p, g, file);
+            if (!g.even) {
+                if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
+                    out.rectilinearScalars = makeRectilinear<RectilinearScalarField3D>(g, std::move(samples));
+                    return;
+                }
+                samples = resampleFlat<RectilinearScalarField3D>(g, samples,
+                    [](const RectilinearScalarField3D& r, const Vec3i dims) { return resampleToVolume(r, dims); });
+            }
+            auto volume = std::make_shared<Volume3D>();
+            volume->dims = g.dims;
+            volume->domain = evenDomain(g);
+            for (size_t a = 0; a < 3; ++a) {
+                volume->spacing[a] = (volume->domain.max[a] - volume->domain.min[a]) / float(std::max(g.dims[a] - 1, 1));
+            }
+            volume->data = std::move(samples);
+            volume->quantity = v.name;
+            volume->unit = out.unit;
+            volume->axisNames = out.axisNames;
+            volume->axisUnits = out.axisUnits;
+            volume->markMissing([](const float x) { return !std::isfinite(x); });
+            out.volume = std::move(volume);
+        });
+    }
+
+    Result<NetcdfData> readNetcdfVectors(const std::string& path, const std::array<std::string, 3>& components,
+        const NetcdfSelection& select)
+    {
+        return guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
+            const auto variables = variablesOf(file);
+            if (components[0].empty()) throw Failure("no variable is named for the x component");
+            const bool one = components[1].empty() && components[2].empty();
+            if (!one && components[1].empty()) throw Failure("no variable is named for the y component");
+            const Variable first = find(variables, components[0]);
+
+            std::optional<int> componentDim;
+            if (one) {
+                // Usually the last dimension, else the first that qualifies.
+                const auto dims = describeDims(first);
+                const auto fits = [&](const size_t i) {
+                    return dims[i].length == 3 && dims[i].role == Role::None && !select.at.contains(dims[i].name);
+                };
+                if (!dims.empty() && fits(dims.size() - 1)) componentDim = int(dims.size()) - 1;
+                for (size_t i = 0; i < dims.size() && !componentDim; ++i) if (fits(i)) componentDim = int(i);
+                if (!componentDim) throw Failure("variable '" + first.name + "' " + dimList(dims) + " has no dimension of three components");
+            }
+
+            Grid g;
+            std::vector<Vec3f> values;
+            for (size_t c = 0; c < 3; ++c) {
+                if (!one && components[c].empty()) continue;
+                const Variable v = one ? first : find(variables, components[c]);
+                const Plan p = planOf(v, select, one ? std::optional(std::pair{*componentDim, c}) : std::nullopt);
+                if (!p.error.empty()) throw Failure(p.error);
+                Grid own = gridOf(p, select.coordinates, file);
+                if (c == 0) {
+                    describe(out, v, p, select, file);
+                    g = own;
+                    values.assign(g.count(), Vec3f{0.0f, 0.0f, 0.0f});
+                } else if (own.dims != g.dims || !std::equal(own.axes, own.axes + 3, g.axes)) {
+                    throw Failure("'" + v.name + "' is not on the grid of '" + first.name + "' (a staggered grid?)");
+                }
+                const auto samples = readSamples(v, p, own, file);
+                for (size_t i = 0; i < samples.size(); ++i) values[i][c] = samples[i];
+            }
+            for (Vec3f& v : values) {
+                if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) v = {0.0f, 0.0f, 0.0f};
+            }
+
+            if (!g.even) {
+                if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
+                    out.rectilinearVectors = makeRectilinear<RectilinearVectorField3D>(g, std::move(values));
+                    return;
+                }
+                values = resampleFlat<RectilinearVectorField3D>(g, values,
+                    [](const RectilinearVectorField3D& r, const Vec3i dims) { return resampleToVectorField(r, dims); });
+            }
+            auto field = std::make_shared<VectorField3D>();
+            field->dims = g.dims;
+            field->domain = evenDomain(g);
+            field->values = std::move(values);
+            field->quantity = one ? first.name : components[0] + "," + components[1] + (components[2].empty() ? "" : "," + components[2]);
+            field->unit = out.unit;
+            field->axisNames = out.axisNames;
+            field->axisUnits = out.axisUnits;
+            field->touch();
+            out.vectorField = std::move(field);
+        });
+    }
+}

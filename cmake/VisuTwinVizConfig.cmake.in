@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2025-2026 Arnis Lektauers
 #
-# find_package(VisuTwinViz [COMPONENTS insitu core viz capi])
+# find_package(VisuTwinViz [COMPONENTS insitu core netcdf viz capi])
 #
 #   insitu   visutwin::viz-insitu   header-only in-situ coupling API       (always)
 #   core     visutwin::viz-core     CPU algorithms and file formats          (always)
+#   netcdf   visutwin::viz-netcdf   NetCDF and HDF5 reader, over netcdf-c     (if built)
 #   viz      visutwin::viz          components and bridges on visutwin-engine
 #   capi     visutwin::viz-c        the C API, over a shared visutwin-engine
 #
@@ -20,6 +21,14 @@ find_dependency(Threads)
 include("${CMAKE_CURRENT_LIST_DIR}/VisuTwinVizCoreTargets.cmake")
 set(VisuTwinViz_insitu_FOUND TRUE)
 set(VisuTwinViz_core_FOUND TRUE)
+
+# Only when asked for: other consumers have no netCDF to find.
+set(VisuTwinViz_netcdf_FOUND FALSE)
+if(@VISUTWIN_VIZ_NETCDF@ AND "netcdf" IN_LIST VisuTwinViz_FIND_COMPONENTS)
+    find_dependency(netCDF CONFIG)
+    include("${CMAKE_CURRENT_LIST_DIR}/VisuTwinVizNetcdfTargets.cmake")
+    set(VisuTwinViz_netcdf_FOUND TRUE)
+endif()
 
 set(VisuTwinViz_viz_FOUND FALSE)
 set(VisuTwinViz_capi_FOUND FALSE)

@@ -70,6 +70,12 @@ else()
     message(STATUS "Eigen not found: the eigensolver cross-check (eigen-cross-check) is left out")
 endif()
 visutwin_viz_add_unit_test(visutwin-viz-file-formats-tests file-formats fileFormatsTests.cpp)
+if(TARGET visutwin-viz-netcdf)
+    # netcdf-c itself writes the test files.
+    find_package(netCDF CONFIG REQUIRED)
+    visutwin_viz_add_unit_test(visutwin-viz-netcdf-files-tests netcdf-files netcdfFilesTests.cpp)
+    target_link_libraries(visutwin-viz-netcdf-files-tests PRIVATE visutwin-viz-netcdf netCDF::netcdf)
+endif()
 visutwin_viz_add_unit_test(visutwin-viz-snapshot-serialization-tests snapshot-serialization
     snapshotSerializationTests.cpp LABELS insitu)
 # The transports and their JSON-RPC control channel (loopback TCP, POSIX shared memory).

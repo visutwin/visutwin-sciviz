@@ -21,6 +21,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 option(VISUTWIN_VIZ_BUILD_EXAMPLES "Build the example and demo programs" OFF)
 option(VISUTWIN_VIZ_BUILD_C_API "Build the C API shared library (visutwin_viz_c), over a shared engine" ON)
 option(VISUTWIN_VIZ_BUILD_BENCHMARKS "Build the benchmark programs" ${PROJECT_IS_TOP_LEVEL})
+option(VISUTWIN_VIZ_NETCDF "Build visutwin::viz-netcdf, the NetCDF and HDF5 reader (needs netcdf-c)" OFF)
 option(VISUTWIN_VIZ_WARNINGS "Build with -Wall -Wextra" ON)
 option(VISUTWIN_VIZ_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 

@@ -4,7 +4,8 @@
 #
 #   core          The engine-free targets (visutwin::viz-insitu, visutwin::viz-core) and their
 #                 unit tests on Linux with GCC 14, warnings as errors. No engine, no vcpkg, no
-#                 GPU stack: nlohmann-json from the distribution is the only dependency. This is
+#                 GPU stack: nlohmann-json from the distribution is the only dependency, and
+#                 netcdf-c that of the optional visutwin::viz-netcdf. This is
 #                 what a simulation that couples to viz builds, so it is checked on its own.
 #   sanitizers    The same engine-free targets and tests under AddressSanitizer and
 #                 UndefinedBehaviorSanitizer: the readers and the in-situ wire format take
@@ -66,11 +67,11 @@ jobs:
       - name: Install build tools and nlohmann-json
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev ccache
+          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev libnetcdf-dev ccache
       - name: Configure
         run: >
           cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Debug
-          -DVISUTWIN_VIZ_ENGINE=OFF -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON
+          -DVISUTWIN_VIZ_ENGINE=OFF -DVISUTWIN_VIZ_NETCDF=ON -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build-core
