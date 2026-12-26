@@ -9,6 +9,7 @@
 //                             [--viewer PROGRAM] [--check]
 //                             [--solver diffusion|flow] [--threads N]
 //                             [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...
+//                             [--catalyst PROGRAM --paraview DIR]
 //
 // benchmarks/README.md describes the scenarios, the files and how to reproduce the summary.
 //
@@ -42,8 +43,8 @@
 #include <mach/mach.h>
 #endif
 
+#include "benchmarkSolvers.h"
 #include "insituBenchmarkShared.h"
-#include "latticeBoltzmann.h"
 
 extern char** environ;
 
@@ -52,102 +53,6 @@ using namespace bench;
 namespace
 {
     // ── The simulation process ─────────────────────────────────────────
-
-    class Solver
-    {
-    public:
-        virtual ~Solver() = default;
-
-        /// `value` is about 1; `side` is 0 or 1.
-        virtual void steer(float value, int side) = 0;
-
-        /// From now on a block in the middle holds this value after every step.
-        void setMarker(const float value) { _marker = value; }
-
-        void advance(const int sweeps)
-        {
-            compute(sweeps);
-            const auto f = field();
-            const int n = f->dims[0];
-            if (_marker) {
-                for (int k = n * 3 / 8; k < n * 5 / 8; ++k)
-                    for (int j = n * 3 / 8; j < n * 5 / 8; ++j)
-                        for (int i = n * 3 / 8; i < n * 5 / 8; ++i) f->at(i, j, k) = *_marker;
-            }
-            f->touch();
-        }
-
-        [[nodiscard]] virtual std::shared_ptr<Volume3D> field() const = 0;
-
-        /// FNV-1a over the samples: equal runs end in equal fields.
-        [[nodiscard]] std::string checksum() const
-        {
-            uint64_t h = 14695981039346656037ull;
-            for (const float v : field()->data) {
-                if (!std::isfinite(v)) throw std::runtime_error("the simulation blew up");
-                uint32_t bits = 0;
-                std::memcpy(&bits, &v, sizeof bits);
-                h = (h ^ bits) * 1099511628211ull;
-            }
-            char text[17];
-            std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(h));
-            return text;
-        }
-
-    protected:
-        virtual void compute(int sweeps) = 0;
-
-    private:
-        std::optional<float> _marker;
-    };
-
-    /// Explicit diffusion with a source in the middle, one thread: `sweeps` 7-point sweeps a step.
-    class Diffusion final : public Solver
-    {
-    public:
-        explicit Diffusion(const int n) : _n(n)
-        {
-            for (auto& field : _fields) {
-                field = std::make_shared<Volume3D>();
-                field->resize({n, n, n});
-            }
-            // Away from zero, so that no sample becomes a (slow) denormal.
-            for (size_t i = 0; i < _fields[0]->data.size(); ++i) {
-                _fields[0]->data[i] = _fields[1]->data[i] = 1.0f + 0.001f * static_cast<float>(i * 2654435761u % 1000);
-            }
-        }
-
-        void steer(const float value, int) override { _source = value; }
-        [[nodiscard]] std::shared_ptr<Volume3D> field() const override { return _fields[0]; }
-
-    private:
-        void compute(const int sweeps) override
-        {
-            for (int s = 0; s < sweeps; ++s) {
-                sweep(_fields[0]->data.data(), _fields[1]->data.data());
-                std::swap(_fields[0], _fields[1]);
-                _fields[0]->at(_n / 2, _n / 2, _n / 2) += _source;
-            }
-        }
-
-        void sweep(const float* __restrict in, float* __restrict out) const
-        {
-            const ptrdiff_t n = _n, slab = n * n;
-            for (ptrdiff_t k = 1; k < n - 1; ++k) {
-                for (ptrdiff_t j = 1; j < n - 1; ++j) {
-                    const ptrdiff_t row = k * slab + j * n;
-                    for (ptrdiff_t c = row + 1; c < row + n - 1; ++c) {
-                        out[c] = in[c] + 0.1f * (in[c - 1] + in[c + 1] + in[c - n] + in[c + n] + in[c - slab] +
-                                                 in[c + slab] - 6.0f * in[c]);
-                    }
-                }
-            }
-        }
-
-        int _n;
-        float _source = 1.0f;
-        std::shared_ptr<Volume3D> _fields[2];
-    };
 
     /// Times the sending of snapshots, the release of the message included.
     class TimedSender final : public ForwardingTransport
@@ -167,54 +72,6 @@ namespace
     private:
         int64_t _sendNs = 0;
     };
-
-    /// Flow past a sphere on all cores, at a Reynolds number of about 100: `sweeps` time steps a
-    /// step, which publishes the speed over the first inflow's.
-    class Flow final : public Solver
-    {
-    public:
-        Flow(const int n, const int threads)
-            : _n(n), _team(threads),
-              _lattice({.nx = n, .ny = n, .nz = n,
-                  .viscosity = std::max(kInflow * n / 5.0f / 100.0f, LatticeBoltzmann::kMinViscosity),
-                  .ends = LatticeBoltzmann::Ends::Tunnel, .inflow = kInflow}, _team)
-        {
-            _speed->resize({n, n, n});
-            place(1);
-        }
-
-        void steer(const float value, const int side) override
-        {
-            _lattice.setInflow(kInflow * value);
-            place(side);
-        }
-        [[nodiscard]] std::shared_ptr<Volume3D> field() const override { return _speed; }
-
-    private:
-        static constexpr float kInflow = 0.05f;
-
-        void place(const int side)
-        {
-            const float n = static_cast<float>(_n);
-            _lattice.setSphere({0.3f * n, (side ? 0.55f : 0.45f) * n, 0.5f * n}, 0.1f * n);
-        }
-        void compute(const int sweeps) override
-        {
-            for (int s = 1; s < sweeps; ++s) _lattice.step();
-            _lattice.step(_speed->data.data(), 1.0f / kInflow);
-        }
-
-        int _n;
-        ThreadTeam _team;
-        LatticeBoltzmann _lattice;
-        std::shared_ptr<Volume3D> _speed = std::make_shared<Volume3D>();
-    };
-
-    std::unique_ptr<Solver> makeSolver(const Run& run)
-    {
-        if (run.solver == "flow") return std::make_unique<Flow>(run.n, run.threads);
-        return std::make_unique<Diffusion>(run.n);
-    }
 
     json simulate(const Run& run)
     {
@@ -378,14 +235,14 @@ namespace
         throw std::runtime_error("no free port");
     }
 
-    pid_t start(const std::string& self, const std::string& role, const std::string& config, const std::string& resultFile)
+    pid_t start(std::vector<std::string> args, const std::string& role, const std::string& config, const std::string& resultFile)
     {
-        std::vector<std::string> args = {self, "--role", role, config, resultFile};
+        args.insert(args.end(), {"--role", role, config, resultFile});
         std::vector<char*> argv;
         for (auto& a : args) argv.push_back(a.data());
         argv.push_back(nullptr);
         pid_t pid = -1;
-        return ::posix_spawn(&pid, self.c_str(), nullptr, nullptr, argv.data(), environ) == 0 ? pid : -1;
+        return ::posix_spawn(&pid, argv.front(), nullptr, nullptr, argv.data(), environ) == 0 ? pid : -1;
     }
 
     /// Waits until either has ended, and leaves its status to be collected.
@@ -408,6 +265,18 @@ namespace
         return result;
     }
 
+    /// Catalyst has no answer to a request: its simulation notes when it applied each.
+    bool joinSteering(json& seen, const json& sim)
+    {
+        for (auto& row : seen["steering"]) {
+            const auto applied = std::ranges::find_if(sim["applied"], [&](const json& a) { return a[0] == row[1]; });
+            if (applied == sim["applied"].end() || (*applied)[1] < row[2] || (*applied)[1] > row[8]) return false;
+            row[3] = (*applied)[1];
+            row[5] = (*applied)[2];
+        }
+        return true;
+    }
+
     std::vector<int> numbers(const std::string& list)
     {
         std::vector<int> out;
@@ -426,7 +295,8 @@ namespace
         std::string solver = "diffusion";
         int threads = 0;
         std::string viewer;   // the program that draws, for the display scenario
-        bool check = false;   // display: check the pixels, which spoils the times
+        bool check = false;   // display, Catalyst: check what arrives, which spoils the times
+        std::string catalyst, paraview;   // the simulation coupled by Catalyst, and where ParaView is
         std::vector<std::pair<std::string, std::string>> environment;
     };
 
@@ -441,7 +311,14 @@ namespace
     std::vector<Run> plan(const Options& o)
     {
         std::vector<Run> runs;
-        const std::vector<std::string> kinds = {"none", "shm", "tcp"};
+        std::vector<std::string> kinds = {"none", "shm", "tcp"}, steered = {"shm", "tcp"}, slow = steered, drawn;
+        if (!o.viewer.empty()) drawn = {"shm", "tcp"};
+        if (!o.catalyst.empty()) {
+            kinds.insert(kinds.end(), {"catalyst", "catalyst-slice"});
+            steered.insert(steered.end(), {"catalyst", "catalyst-early", "catalyst-slice"});
+            slow.emplace_back("catalyst");
+            drawn.insert(drawn.end(), {"catalyst", "catalyst-slice"});
+        }
         const auto wants = [&](const char* s) { return o.scenarios.find(s) != std::string::npos; };
         for (int rep = 0; rep < o.reps; ++rep) {
             for (const int n : o.sizes) {
@@ -453,20 +330,19 @@ namespace
                         runs.push_back({.rep = rep, .scenario = "overhead", .transport = kinds[(i + static_cast<size_t>(rep)) % kinds.size()],
                             .n = n, .sweeps = sweeps, .warmup = warmup, .steps = steps});
                     }
-                    for (size_t i = 0; wants("steering") && i < 2; ++i) {
-                        runs.push_back({.rep = rep, .scenario = "steering", .transport = kinds[1 + (i + static_cast<size_t>(rep)) % 2],
+                    for (size_t i = 0; wants("steering") && i < steered.size(); ++i) {
+                        runs.push_back({.rep = rep, .scenario = "steering", .transport = steered[(i + static_cast<size_t>(rep)) % steered.size()],
                             .n = n, .sweeps = sweeps, .warmup = warmup, .requests = requests});
                     }
-                    for (size_t i = 0; wants("display") && i < 2; ++i) {
-                        runs.push_back({.rep = rep, .scenario = "display", .transport = kinds[1 + (i + static_cast<size_t>(rep)) % 2],
-                            .n = n, .sweeps = sweeps, .warmup = warmup, .requests = requests,
-                            .captures = o.check ? std::filesystem::absolute(o.out).string() : ""});
+                    for (size_t i = 0; wants("display") && i < drawn.size(); ++i) {
+                        runs.push_back({.rep = rep, .scenario = "display", .transport = drawn[(i + static_cast<size_t>(rep)) % drawn.size()],
+                            .n = n, .sweeps = sweeps, .warmup = warmup, .requests = requests});
                     }
                 }
                 // Its effect is far above the noise: two sizes and three repetitions are enough.
                 if (!wants("slow") || rep >= 3 || (!o.quick && n != 128 && n != 256)) continue;
                 for (const int delay : o.quick ? std::vector{20} : std::vector{0, 100, 400}) {
-                    for (const char* kind : {"shm", "tcp"}) {
+                    for (const auto& kind : slow) {
                         runs.push_back({.rep = rep, .scenario = "slow", .transport = kind, .n = n, .sweeps = o.sweeps.front(),
                             .warmup = warmup, .steps = delay >= 400 ? 10 : 30, .delayMs = delay});
                     }
@@ -477,6 +353,8 @@ namespace
             runs[i].id = static_cast<int>(i);
             runs[i].solver = o.solver;
             runs[i].threads = o.threads;
+            runs[i].paraview = o.paraview;
+            if (o.check) runs[i].captures = std::filesystem::absolute(o.out).string();
             if (runs[i].transport == "shm") runs[i].channel = "/vtbench_" + std::to_string(::getpid()) + "_" + std::to_string(i);
         }
         return runs;
@@ -526,7 +404,8 @@ namespace
         int sleeps = 0;
         for (size_t index = 0; index < runs.size(); ++index) {
             auto& run = runs[index];
-            if (run.transport == "tcp") run.channel = freePort();   // now: a port free earlier may be taken since
+            const bool catalyst = run.transport.starts_with("catalyst");
+            if (run.transport == "tcp" || catalyst) run.channel = freePort();   // now: a port free earlier may be taken since
             double load = 0.0;
             ::getloadavg(&load, 1);
             std::string status = "ok", reason = obstacle(run);
@@ -538,8 +417,11 @@ namespace
                 const std::string config = json(run).dump();
                 const std::string simFile = (dir / "simulation.tmp").string(), receiverFile = (dir / "receiver.tmp").string();
                 const bool coupled = run.transport != "none";
-                const pid_t receiver = coupled ? start(run.scenario == "display" ? o.viewer : self, "receiver", config, receiverFile) : -1;
-                const pid_t simulation = start(self, "simulation", config, simFile);
+                const std::vector<std::string> viewer = catalyst
+                    ? std::vector<std::string>{o.paraview + "/bin/pvpython", "--force-offscreen-rendering", VISUTWIN_BENCHMARK_DIR "/catalyst/viewer.py"}
+                    : std::vector{run.scenario == "display" ? o.viewer : self};
+                const pid_t receiver = coupled ? start(viewer, "receiver", config, receiverFile) : -1;
+                const pid_t simulation = start({catalyst ? o.catalyst : self}, "simulation", config, simFile);
                 // Either would wait for the other when that one failed.
                 if (coupled && receiver > 0 && simulation > 0 && firstToEnd() == receiver) {
                     seen = finishRole(receiver, receiverFile);
@@ -553,6 +435,7 @@ namespace
                     reason = sim.value("error", seen.value("error", std::string()));
                 }
                 if (run.transport == "shm") ::shm_unlink(run.channel.c_str());   // left by a simulation that was stopped
+                if (reason.empty() && catalyst && !joinSteering(seen, sim)) reason = "a change was applied before it was sent, or never";
                 if (reason.empty() && run.requests == 0) {
                     const auto problem = std::to_string(run.n) + "/" + std::to_string(run.sweeps) + "/" + std::to_string(run.warmup + run.steps);
                     const auto checksum = sim["checksum"].get<std::string>();
@@ -604,7 +487,8 @@ namespace
         std::fprintf(stderr, "%s\nusage: visutwin-insitu-benchmark --out DIR [--quick] [--scenarios overhead,steering,slow,display]\n"
                              "       [--viewer PROGRAM] [--check]\n"
                              "       [--solver diffusion|flow] [--threads N]\n"
-                             "       [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...\n", why.c_str());
+                             "       [--sizes 64,128] [--sweeps 4,32] [--reps N] [--env key=value]...\n"
+                             "       [--catalyst PROGRAM --paraview DIR]\n", why.c_str());
         std::exit(2);
     }
 }
@@ -636,6 +520,8 @@ int main(const int argc, char** argv)
             if (arg == "--out") o.out = value;
             else if (arg == "--scenarios") o.scenarios = value;
             else if (arg == "--viewer") o.viewer = std::filesystem::absolute(value).string();
+            else if (arg == "--catalyst") o.catalyst = std::filesystem::absolute(value).string();
+            else if (arg == "--paraview") o.paraview = std::filesystem::absolute(value).string();
             else if (arg == "--sizes") o.sizes = numbers(value);
             else if (arg == "--sweeps") o.sweeps = numbers(value);
             else if (arg == "--solver") o.solver = value;
@@ -652,7 +538,10 @@ int main(const int argc, char** argv)
     if (o.solver != "diffusion" && o.solver != "flow") usage("solvers are diffusion and flow");
     if (o.threads < 0 || (o.threads > 0 && o.solver != "flow")) usage("--threads is for the flow solver");
     if (o.sweeps.empty()) o.sweeps = o.solver == "flow" ? std::vector{1, 8} : std::vector{4, 32};
-    if (o.scenarios.find("display") != std::string::npos && o.viewer.empty()) usage("the display scenario needs --viewer");
+    if (o.scenarios.find("display") != std::string::npos && o.viewer.empty() && o.catalyst.empty()) {
+        usage("the display scenario needs --viewer or --catalyst");
+    }
+    if (o.catalyst.empty() != o.paraview.empty()) usage("--catalyst and --paraview go together");
     if (o.sizes.empty() || o.sweeps.empty() || std::ranges::min(o.sizes) < 4 || std::ranges::max(o.sizes) > 1024 ||
         std::ranges::min(o.sweeps) < 1) {
         usage("sizes are 4 to 1024, sweeps at least 1");

@@ -33,7 +33,7 @@ fi
 case " $* " in *" --solver flow "*) suffix=$kind-flow ;; *) suffix=$kind ;; esac
 commit=$(git describe --always --dirty --abbrev=12)
 # Identifies uncommitted sources, which the commit does not.
-sources=$(cat viz/insitu/*.h benchmarks/*.h benchmarks/*.cpp benchmarks/*.mm | shasum -a 256 | cut -d ' ' -f 1)
+sources=$(cat viz/insitu/*.h benchmarks/*.h benchmarks/*.cpp benchmarks/*.mm benchmarks/catalyst/* | shasum -a 256 | cut -d ' ' -f 1)
 results=${RESULTS:-benchmarks/results/$(date +%Y-%m-%d)-$commit$suffix}
 
 keepAwake=

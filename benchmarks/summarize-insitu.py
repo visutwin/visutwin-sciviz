@@ -116,15 +116,16 @@ def main():
         out += ["## Steering delay to the screen", "",
                 "From sending the request to: *applied* and *stored*, as above; *submitted*, the first frame that shows its "
                 "revision and reached the screen was handed to the GPU; *presented*, that frame was on the screen, as Metal "
-                "reports it (the panel's own response comes on top). In ms, over all requests of all repetitions.", ""]
+                "reports it (the panel's own response comes on top). With Catalyst, *submitted* is when ParaView had finished "
+                "drawing that frame, off screen. In ms, over all requests of all repetitions.", ""]
         body = []
         for key in display:
             _, n, sweeps, _, transport = key
             all_requests = [q for r in groups[key] for q in requests[r["run"]]]
             cells = []
             for column in ("applied_ns", "stored_ns", "submitted_ns", "presented_ns"):
-                delays = [q[column] - q["sent_ns"] for q in all_requests]
-                cells.append(" / ".join(ms(x) for x in (median(delays), percentile(delays, 95), max(delays))))
+                delays = [q[column] - q["sent_ns"] for q in all_requests if q[column] > 0]
+                cells.append(" / ".join(ms(x) for x in (median(delays), percentile(delays, 95), max(delays))) if delays else "")
             body.append([f"{n}³", sweeps, transport, len(all_requests), ms(over_runs(groups[key], "total_ns")), *cells])
         table(out, ["volume", "sweeps", "transport", "requests", "step", "applied: median / p95 / max", "stored: median / p95 / max",
                     "submitted: median / p95 / max", "presented: median / p95 / max"], body)

@@ -1,0 +1,16 @@
+<ServerManagerConfiguration>
+  <ProxyGroup name="sources">
+    <SourceProxy class="vtkSteeringDataGenerator" name="BenchmarkSteering">
+      <IntVectorProperty name="PartitionType" command="SetPartitionType" number_of_elements="1" default_values="4" panel_visibility="never"/>
+      <IntVectorProperty name="FieldAssociation" command="SetFieldAssociation" number_of_elements="1" default_values="0" panel_visibility="never"/>
+      <DoubleVectorProperty name="Request" command="SetTuple3Double" use_index="1" clean_command="Clear" initial_string="coords" number_of_elements_per_command="3" repeat_command="1"/>
+      <IntVectorProperty name="Control" command="SetTuple1Int" clean_command="Clear" use_index="1" initial_string="control" number_of_elements_per_command="1" repeat_command="1"/>
+      <Hints>
+        <CatalystInitializePropertiesWithMesh mesh="steerable">
+          <Property name="Request" association="point" array="coords"/>
+          <Property name="Control" association="point" array="control"/>
+        </CatalystInitializePropertiesWithMesh>
+      </Hints>
+    </SourceProxy>
+  </ProxyGroup>
+</ServerManagerConfiguration>

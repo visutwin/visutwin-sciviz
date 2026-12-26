@@ -64,3 +64,33 @@ on top: leave it uncovered, as macOS does not present a covered one. In `display
 turns a block in the middle of the field black or white. `--check` captures the first frame of each
 revision and fails the run unless the block has the right colour, so the revision a frame is counted
 for is the one its pixels show. Capturing takes time: do not use the times of a checked run.
+
+### Compared with ParaView Catalyst
+
+`catalyst/` couples the same simulations by ParaView Catalyst 2 and its live link, on Linux. It needs
+an unpacked ParaView binary (tried with 6.0.1, MPI, Linux) and the Catalyst library built from source
+(2.0.0; the binary has no headers); with the latter on `CMAKE_PREFIX_PATH` the program
+`visutwin-insitu-benchmark-catalyst` is built, and these options add it to the plan:
+
+```bash
+visutwin-insitu-benchmark --out DIR --solver flow --sizes 64,128,256 \
+    --catalyst build/benchmarks/visutwin-insitu-benchmark-catalyst --paraview PARAVIEW_DIR
+```
+
+| Transport | What it does |
+|---|---|
+| `catalyst` | The whole volume goes to the viewer, as with `shm` and `tcp`. |
+| `catalyst-slice` | The simulation cuts a slice, and only that goes to the viewer. |
+| `catalyst-early` | As `catalyst`, but the viewer hands over a change at once. ParaView itself does so after the next step's data. Steering only. |
+
+What to know when reading the numbers:
+
+- At each step the simulation waits for the viewer's answer, so `send` includes the viewer. The
+  viewer here polls without a pause; the ParaView application polls every 100 ms.
+- Catalyst does not say which change a step contains. The simulation adds the number of the last
+  request to the data itself.
+- *received* and *stored* are one moment, when ParaView announces the new data. *poll* is the time to
+  read the parameters back.
+- `display` draws off screen, and *submitted* is when that frame was finished. It is not on a screen,
+  so it does not compare with *presented* on macOS.
+- `--check` also compares the last volume or slice that arrived with the simulation's.
