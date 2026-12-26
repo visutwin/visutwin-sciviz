@@ -233,11 +233,21 @@ namespace vis
                                [](const auto& w) { return w.kind == MessageKind::Binary; }); it != waiting_.end()) {
                     old = std::move(*it);
                     waiting_.erase(it);
+                    keep(old);
                     replaced = true;
                 }
                 waiting_.push_back(std::move(m));
                 changed_.notify_all();
                 return true;
+            }
+
+            [[nodiscard]] std::vector<uint8_t> reuseBuffer()
+            {
+                const std::lock_guard lock(mutex_);
+                if (spares_.empty()) return {};
+                auto buffer = std::move(spares_.back());
+                spares_.pop_back();
+                return buffer;
             }
 
             /// Waits until everything queued is written, or the connection is lost.
@@ -255,6 +265,12 @@ namespace vis
 
         private:
             static constexpr size_t kMaxQueuedJson = 16u << 20;
+            static constexpr size_t kMaxSpares = 2;   // a third is being filled, waiting or written
+
+            void keep(TransportMessage& m)
+            {
+                if (m.kind == MessageKind::Binary && spares_.size() < kMaxSpares) spares_.push_back(std::move(m.data));
+            }
 
             void run()
             {
@@ -268,8 +284,9 @@ namespace vis
                     lock.unlock();
                     const bool written = writeFrame(*socket_, m, timeoutMs_);
                     const size_t json = m.kind == MessageKind::Json ? m.size() : 0;
-                    m = {};
+                    if (json > 0) m = {};
                     lock.lock();
+                    keep(m);
                     writing_ = false;
                     jsonBytes_ -= json;
                     lost_ = !written;
@@ -286,6 +303,7 @@ namespace vis
             mutable std::mutex mutex_;
             std::condition_variable changed_;
             std::deque<TransportMessage> waiting_;
+            std::vector<std::vector<uint8_t>> spares_;   // of snapshots written or replaced
             size_t jsonBytes_ = 0;   // waiting or being written
             bool writing_ = false, lost_ = false, stop_ = false;
             std::thread thread_;     // last: it uses the members above
@@ -461,6 +479,12 @@ namespace vis
                     return TransportStatus::Disconnected;
                 }
                 return TransportStatus::Ok;
+            }
+
+            [[nodiscard]] std::vector<uint8_t> reuseBuffer()
+            {
+                const auto held = queue();
+                return held ? held->reuseBuffer() : std::vector<uint8_t>{};
             }
 
             static constexpr const char* kLost = "peer disconnected (or stalled) while sending";
@@ -693,6 +717,8 @@ namespace vis
             return s;
         }
 
+        [[nodiscard]] std::vector<uint8_t> reuseBuffer() override { return conn_.reuseBuffer(); }
+
         TransportStatus receive(TransportMessage& out) override
         {
             if (!isOpen()) return TransportStatus::Disconnected;
@@ -899,6 +925,8 @@ namespace vis
             if (!why.empty()) setError(std::move(why));
             return s;
         }
+
+        [[nodiscard]] std::vector<uint8_t> reuseBuffer() override { return conn_.reuseBuffer(); }
 
         TransportStatus receive(TransportMessage& out) override
         {

@@ -124,7 +124,7 @@ namespace vis
                 ++stats_.skippedTimesteps;
                 return;
             }
-            auto msg = serializeSnapshot(staging_);
+            auto msg = serializeSnapshot(staging_, transport_ ? transport_->reuseBuffer() : std::vector<uint8_t>{});
             msg.kind = MessageKind::Binary;
             stats_.lastMessageBytes = msg.size();
             // Empty: the timestep is over the format's 4 GiB.
@@ -383,8 +383,8 @@ namespace vis
 
         void receiveLoop()
         {
+            TransportMessage msg;   // out here, to keep its memory
             while (running_.load()) {
-                TransportMessage msg;
                 const auto status = transport_->receive(msg);
                 if (status == TransportStatus::WouldBlock) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -456,7 +456,7 @@ namespace vis
 
         void handleSnapshot(const TransportMessage& msg)
         {
-            auto snapshot = deserializeSnapshot(msg);
+            auto snapshot = deserializeSnapshot(msg, memory_);
             {
                 const std::lock_guard lock(statsMutex_);
                 stats_.bytesReceived += msg.size();
@@ -489,6 +489,7 @@ namespace vis
 
         std::shared_ptr<Transport> transport_;
         std::shared_ptr<InSituDataStore> store_;
+        const std::shared_ptr<SnapshotMemory> memory_ = std::make_shared<SnapshotMemory>();
         std::thread thread_;
         std::atomic<bool> running_{false};
         std::atomic<int64_t> nextId_{1};

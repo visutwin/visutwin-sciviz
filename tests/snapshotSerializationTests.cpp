@@ -339,6 +339,45 @@ int main()
             "a chunk shortened in the directory does not read on into the next one");
     }
 
+    std::cout << "\nreused memory\n";
+    {
+        InSituDataStore::Snapshot snap;
+        snap.step = 3;
+        auto vol = std::make_shared<Volume3D>();
+        vol->resize({8, 8, 8});
+        for (size_t i = 0; i < vol->data.size(); ++i) vol->data[i] = static_cast<float>(i);
+        snap.volumes["v"] = vol;
+        auto mesh = std::make_shared<SimMesh>();
+        mesh->positions = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+        mesh->indices = {0, 1, 2};
+        snap.meshes["m"] = mesh;
+        const auto fresh = serializeSnapshot(snap);
+        std::vector<uint8_t> used(2 * fresh.size(), 0xff);
+        const auto* memory = used.data();
+        const auto again = serializeSnapshot(snap, std::move(used));
+        check(again.data == fresh.data, "a used buffer gives the same bytes as a new one");
+        check(again.data.data() == memory, "in the same memory");
+        check(serializeSnapshot(snap, std::vector<uint8_t>(10, 0xff)).data == fresh.data, "a buffer that is too small grows");
+        check(serializedSnapshotBytes(snap) == fresh.size(), "the size is known beforehand");
+
+        auto pool = std::make_shared<SnapshotMemory>();
+        auto first = deserializeSnapshot(fresh, pool);
+        auto held = first->volumes["v"];
+        const auto* samples = held->data.data();
+        first.reset();
+        vol->data[0] = -1.0f;
+        const auto changed = serializeSnapshot(snap);
+        auto second = deserializeSnapshot(changed, pool);
+        check(second->volumes["v"]->data.data() != samples && held->data[0] == 0.0f, "a received volume that is held is left alone");
+        held.reset();
+        auto third = deserializeSnapshot(changed, pool);
+        check(third->volumes["v"]->data.data() == samples && third->volumes["v"]->data == vol->data,
+            "once nobody holds it, the next one takes its memory");
+        pool.reset();
+        second.reset();
+        check(third->volumes["v"]->data == vol->data, "a volume outlives the memory it came from");
+    }
+
     std::cout << "\nchunks that lie about their contents\n";
     {
         const auto msg = validMessage();

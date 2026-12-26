@@ -24,6 +24,7 @@
 #include <new>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -129,8 +130,11 @@ namespace vis
             seq.store(s + 2, std::memory_order_release);             // even again: complete
             control_->activeBuffer.store(target, std::memory_order_release);
             control_->writerSeq.fetch_add(1, std::memory_order_acq_rel);
+            spare_ = std::move(message.data);
             return TransportStatus::Ok;
         }
+
+        [[nodiscard]] std::vector<uint8_t> reuseBuffer() override { return std::exchange(spare_, {}); }
 
         /// Writer: next JSON message from the reader. Reader: next JSON message, else the latest
         /// untaken snapshot. WouldBlock when there is nothing or the snapshot copy was torn.
@@ -340,6 +344,7 @@ namespace vis
         size_t bufferCapacity_ = 0;    ///< As checked at open.
         size_t mailboxCapacity_ = 0;
         std::atomic<uint64_t> tornReads_{0};
+        std::vector<uint8_t> spare_;   ///< The last snapshot's memory; the writer thread's own.
         mutable std::mutex errorMutex_;
         std::string error_;
     };

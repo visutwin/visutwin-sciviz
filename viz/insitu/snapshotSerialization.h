@@ -6,12 +6,16 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "inSituAdaptor.h"
@@ -64,8 +68,62 @@ namespace vis
 
     #pragma pack(pop)
 
+    /// Memory of received volumes and fields that nobody holds any more, for the next ones: a large
+    /// new buffer costs more than filling it. Pass one to every deserializeSnapshot() of a stream.
+    class SnapshotMemory
+    {
+    public:
+        /// Buffers of one element type, from any thread.
+        template <class T>
+        class Pool
+        {
+        public:
+            /// Keeps at most this many unused ones: what one snapshot needs.
+            void setLimit(const size_t limit)
+            {
+                const std::lock_guard lock(mutex_);
+                limit_ = limit;
+                if (unused_.size() > limit_) unused_.resize(limit_);
+            }
+            [[nodiscard]] std::vector<T> take(const size_t count)
+            {
+                const std::lock_guard lock(mutex_);
+                const auto it = std::find_if(unused_.begin(), unused_.end(), [&](const auto& b) { return b.capacity() >= count; });
+                if (it == unused_.end()) return {};
+                auto buffer = std::move(*it);
+                unused_.erase(it);
+                return buffer;
+            }
+            void give(std::vector<T> buffer)
+            {
+                const std::lock_guard lock(mutex_);
+                if (buffer.capacity() > 0 && unused_.size() < limit_) unused_.push_back(std::move(buffer));
+            }
+
+        private:
+            std::mutex mutex_;
+            std::vector<std::vector<T>> unused_;
+            size_t limit_ = 0;
+        };
+
+        Pool<float> samples;
+        Pool<Vec3f> vectors;
+    };
+
     namespace detail
     {
+        /// A Data whose buffer goes back to the pool with its last owner, if the pool still exists.
+        template <class Data, class T>
+        std::shared_ptr<Data> makePooled(const std::shared_ptr<SnapshotMemory>& memory,
+            SnapshotMemory::Pool<T> SnapshotMemory::* pool, std::vector<T> Data::* buffer)
+        {
+            if (!memory) return std::make_shared<Data>();
+            return std::shared_ptr<Data>(new Data, [weak = std::weak_ptr(memory), pool, buffer](Data* data) {
+                if (const auto held = weak.lock()) ((*held).*pool).give(std::move(data->*buffer));
+                delete data;
+            });
+        }
+
         template <typename T>
         inline void appendRaw(std::vector<uint8_t>& buf, const T& value)
         {
@@ -240,12 +298,9 @@ namespace vis
             return true;
         }
 
-        inline std::vector<uint8_t> encodeVolumeChunk(
-            const std::string& name, const Volume3D& vol)
+        inline void encodeVolumeChunk(
+            std::vector<uint8_t>& buf, const std::string& name, const Volume3D& vol)
         {
-            std::vector<uint8_t> buf;
-            buf.reserve(4 + name.size() + 76 + vol.data.size() * sizeof(float));
-
             appendString(buf, name);
             appendRaw(buf, vol.dims[0]); appendRaw(buf, vol.dims[1]); appendRaw(buf, vol.dims[2]);
             appendRaw(buf, vol.spacing[0]); appendRaw(buf, vol.spacing[1]); appendRaw(buf, vol.spacing[2]);
@@ -259,14 +314,13 @@ namespace vis
             appendAxes(buf, vol.axisNames, vol.axisUnits);
             // A mask that does not match the sample count is useless to a receiver.
             if (vol.missing.size() == vol.data.size()) appendMissing(buf, vol.missing);
-            return buf;
         }
 
         inline std::shared_ptr<Volume3D> decodeVolumeChunk(
             const uint8_t* data, size_t len, size_t& offset,
-            const std::string& /*name already read*/)
+            const std::string& /*name already read*/, const std::shared_ptr<SnapshotMemory>& memory = nullptr)
         {
-            auto vol = std::make_shared<Volume3D>();
+            auto vol = makePooled(memory, &SnapshotMemory::samples, &Volume3D::data);
             if (!readRaw(data, len, offset, vol->dims[0])) return nullptr;
             if (!readRaw(data, len, offset, vol->dims[1])) return nullptr;
             if (!readRaw(data, len, offset, vol->dims[2])) return nullptr;
@@ -286,17 +340,15 @@ namespace vis
             if (!readRaw(data, len, offset, count)) return nullptr;
             if (!dimsHold(vol->dims, count)) return nullptr;
             if (!hasElements(len, offset, count, sizeof(float))) return nullptr;
+            if (memory) vol->data = memory->samples.take(count);
             vol->data.resize(count);
             if (!readSpan(data, len, offset, vol->data.data(), count)) return nullptr;
             return vol;
         }
 
-        inline std::vector<uint8_t> encodeVectorFieldChunk(
-            const std::string& name, const VectorField3D& field)
+        inline void encodeVectorFieldChunk(
+            std::vector<uint8_t>& buf, const std::string& name, const VectorField3D& field)
         {
-            std::vector<uint8_t> buf;
-            buf.reserve(4 + name.size() + 64 + field.values.size() * sizeof(Vec3f));
-
             appendString(buf, name);
             appendRaw(buf, field.dims[0]); appendRaw(buf, field.dims[1]); appendRaw(buf, field.dims[2]);
             appendRaw(buf, field.domain.min[0]); appendRaw(buf, field.domain.min[1]); appendRaw(buf, field.domain.min[2]);
@@ -307,13 +359,12 @@ namespace vis
             appendSpan(buf, field.values.data(), field.values.size());
             appendQuantity(buf, field.quantity, field.unit);
             appendAxes(buf, field.axisNames, field.axisUnits);
-            return buf;
         }
 
         inline std::shared_ptr<VectorField3D> decodeVectorFieldChunk(
-            const uint8_t* data, size_t len, size_t& offset)
+            const uint8_t* data, size_t len, size_t& offset, const std::shared_ptr<SnapshotMemory>& memory = nullptr)
         {
-            auto field = std::make_shared<VectorField3D>();
+            auto field = makePooled(memory, &SnapshotMemory::vectors, &VectorField3D::values);
             if (!readRaw(data, len, offset, field->dims[0])) return nullptr;
             if (!readRaw(data, len, offset, field->dims[1])) return nullptr;
             if (!readRaw(data, len, offset, field->dims[2])) return nullptr;
@@ -330,15 +381,15 @@ namespace vis
             if (!readRaw(data, len, offset, count)) return nullptr;
             if (!dimsHold(field->dims, count)) return nullptr;
             if (!hasElements(len, offset, count, sizeof(Vec3f))) return nullptr;
+            if (memory) field->values = memory->vectors.take(count);
             field->values.resize(count);
             if (!readSpan(data, len, offset, field->values.data(), count)) return nullptr;
             return field;
         }
 
-        inline std::vector<uint8_t> encodeSensorsChunk(
-            const std::string& name, const SensorDataSet& sensors)
+        inline void encodeSensorsChunk(
+            std::vector<uint8_t>& buf, const std::string& name, const SensorDataSet& sensors)
         {
-            std::vector<uint8_t> buf;
             appendString(buf, name);
             const auto sensorCount = static_cast<uint32_t>(sensors.sensors.size());
             appendRaw(buf, sensorCount);
@@ -363,7 +414,6 @@ namespace vis
                     appendRaw(buf, sample.value[3]);
                 }
             }
-            return buf;
         }
 
         inline std::shared_ptr<SensorDataSet> decodeSensorsChunk(
@@ -409,10 +459,9 @@ namespace vis
             return sensors;
         }
 
-        inline std::vector<uint8_t> encodeMeshChunk(
-            const std::string& name, const SimMesh& mesh)
+        inline void encodeMeshChunk(
+            std::vector<uint8_t>& buf, const std::string& name, const SimMesh& mesh)
         {
-            std::vector<uint8_t> buf;
             appendString(buf, name);
             const auto vertexCount = static_cast<uint32_t>(mesh.positions.size());
             const auto indexCount = static_cast<uint32_t>(mesh.indices.size());
@@ -432,7 +481,6 @@ namespace vis
             if (hasColors) {
                 appendSpan(buf, mesh.colors.data(), mesh.colors.size());
             }
-            return buf;
         }
 
         inline std::shared_ptr<SimMesh> decodeMeshChunk(
@@ -464,10 +512,9 @@ namespace vis
             return mesh;
         }
 
-        inline std::vector<uint8_t> encodeAnnotationsChunk(
-            const std::string& name, const AnnotationSet& annotations)
+        inline void encodeAnnotationsChunk(
+            std::vector<uint8_t>& buf, const std::string& name, const AnnotationSet& annotations)
         {
-            std::vector<uint8_t> buf;
             appendString(buf, name);
             const auto count = static_cast<uint32_t>(annotations.annotations.size());
             appendRaw(buf, count);
@@ -477,7 +524,6 @@ namespace vis
                 appendRaw(buf, ann.severity);
                 appendRaw(buf, ann.timestamp);
             }
-            return buf;
         }
 
         inline std::shared_ptr<AnnotationSet> decodeAnnotationsChunk(
@@ -508,7 +554,12 @@ namespace vis
     [[nodiscard]] inline size_t serializedSnapshotBytes(const InSituDataStore::Snapshot& snapshot)
     {
         size_t bytes = sizeof(SnapshotHeader);
-        const auto add = [&bytes](const size_t chunk) { bytes += sizeof(ChunkDescriptor) + chunk; };
+        std::vector<uint8_t> chunk;
+        const auto add = [&](const auto& encode, const std::string& name, const auto& what, const size_t more = 0) {
+            chunk.clear();
+            encode(chunk, name, what);
+            bytes += sizeof(ChunkDescriptor) + chunk.size() + more;
+        };
         for (const auto& [name, vol] : snapshot.volumes) {
             if (!vol) continue;
             Volume3D shell;   // everything but the samples
@@ -518,7 +569,7 @@ namespace vis
             shell.axisUnits = vol->axisUnits;
             const size_t count = vol->data.size();
             const bool masked = !vol->missing.empty() && vol->missing.size() == count;
-            add(detail::encodeVolumeChunk(name, shell).size() + count * sizeof(float) +
+            add(detail::encodeVolumeChunk, name, shell, count * sizeof(float) +
                 (masked ? 9 + (count + 7) / 8 : 0));   // 9: the section's tag, length and count
         }
         for (const auto& [name, field] : snapshot.fields) {
@@ -528,119 +579,76 @@ namespace vis
             shell.unit = field->unit;
             shell.axisNames = field->axisNames;
             shell.axisUnits = field->axisUnits;
-            add(detail::encodeVectorFieldChunk(name, shell).size() + field->values.size() * sizeof(Vec3f));
+            add(detail::encodeVectorFieldChunk, name, shell, field->values.size() * sizeof(Vec3f));
         }
-        for (const auto& [name, s] : snapshot.sensors) if (s) add(detail::encodeSensorsChunk(name, *s).size());
-        for (const auto& [name, m] : snapshot.meshes) if (m) add(detail::encodeMeshChunk(name, *m).size());
-        for (const auto& [name, a] : snapshot.annotations) if (a) add(detail::encodeAnnotationsChunk(name, *a).size());
+        for (const auto& [name, s] : snapshot.sensors) if (s) add(detail::encodeSensorsChunk, name, *s);
+        for (const auto& [name, m] : snapshot.meshes) if (m) add(detail::encodeMeshChunk, name, *m);
+        for (const auto& [name, a] : snapshot.annotations) if (a) add(detail::encodeAnnotationsChunk, name, *a);
         return bytes;
     }
 
-    /// No bytes when the snapshot is over the format's 4 GiB.
+    /// No bytes when the snapshot is over the format's 4 GiB. `buffer` is written over: pass one
+    /// that held a snapshot before to reuse its memory (Transport::reuseBuffer()).
     [[nodiscard]] inline TransportMessage serializeSnapshot(
-        const InSituDataStore::Snapshot& snapshot)
+        const InSituDataStore::Snapshot& snapshot, std::vector<uint8_t> buffer = {})
     {
-        struct ChunkEntry {
-            ChunkDescriptor desc{};   // zeroed: its reserved bytes go on the wire
-            std::vector<uint8_t> data;
-        };
-        std::vector<ChunkEntry> chunks;
-
-        for (const auto& [name, vol] : snapshot.volumes) {
-            if (!vol) continue;
-            ChunkEntry entry;
-            entry.desc.type = ChunkType::Volume;
-            entry.desc.nameLength = static_cast<uint32_t>(name.size());
-            entry.desc.version = vol->version;
-            entry.data = detail::encodeVolumeChunk(name, *vol);
-            entry.desc.dataLength = entry.data.size();
-            chunks.push_back(std::move(entry));
-        }
-
-        for (const auto& [name, field] : snapshot.fields) {
-            if (!field) continue;
-            ChunkEntry entry;
-            entry.desc.type = ChunkType::VectorField;
-            entry.desc.nameLength = static_cast<uint32_t>(name.size());
-            entry.desc.version = field->version;
-            entry.data = detail::encodeVectorFieldChunk(name, *field);
-            entry.desc.dataLength = entry.data.size();
-            chunks.push_back(std::move(entry));
-        }
-
-        for (const auto& [name, sensors] : snapshot.sensors) {
-            if (!sensors) continue;
-            ChunkEntry entry;
-            entry.desc.type = ChunkType::Sensors;
-            entry.desc.nameLength = static_cast<uint32_t>(name.size());
-            entry.desc.version = sensors->version;
-            entry.data = detail::encodeSensorsChunk(name, *sensors);
-            entry.desc.dataLength = entry.data.size();
-            chunks.push_back(std::move(entry));
-        }
-
-        for (const auto& [name, mesh] : snapshot.meshes) {
-            if (!mesh) continue;
-            ChunkEntry entry;
-            entry.desc.type = ChunkType::Mesh;
-            entry.desc.nameLength = static_cast<uint32_t>(name.size());
-            entry.desc.version = mesh->version;
-            entry.data = detail::encodeMeshChunk(name, *mesh);
-            entry.desc.dataLength = entry.data.size();
-            chunks.push_back(std::move(entry));
-        }
-
-        for (const auto& [name, annotations] : snapshot.annotations) {
-            if (!annotations) continue;
-            ChunkEntry entry;
-            entry.desc.type = ChunkType::Annotations;
-            entry.desc.nameLength = static_cast<uint32_t>(name.size());
-            entry.desc.version = annotations->version;
-            entry.data = detail::encodeAnnotationsChunk(name, *annotations);
-            entry.desc.dataLength = entry.data.size();
-            chunks.push_back(std::move(entry));
-        }
-
-        const size_t headerSize = sizeof(SnapshotHeader);
-        const size_t directorySize = chunks.size() * sizeof(ChunkDescriptor);
-        size_t dataOffset = headerSize + directorySize;
-
-        for (auto& chunk : chunks) {
-            chunk.desc.dataOffset = dataOffset;
-            dataOffset += chunk.desc.dataLength;
-        }
+        // The header's length and the arrays' counts are 32-bit.
+        constexpr size_t limit = std::numeric_limits<uint32_t>::max();
+        size_t chunkCount = 0, large = 0;   // large: the samples, nearly all of most snapshots
+        const auto count = [&chunkCount](const auto& map) { for (const auto& [name, item] : map) if (item) ++chunkCount; };
+        count(snapshot.volumes);
+        count(snapshot.fields);
+        count(snapshot.sensors);
+        count(snapshot.meshes);
+        count(snapshot.annotations);
+        for (const auto& [name, vol] : snapshot.volumes) if (vol) large += vol->data.size() * sizeof(float) + vol->missing.size() / 8;
+        for (const auto& [name, field] : snapshot.fields) if (field) large += field->values.size() * sizeof(Vec3f);
+        if (large > limit) return {};
 
         TransportMessage msg;
-        // The header's length and the arrays' counts are 32-bit.
-        if (dataOffset > std::numeric_limits<uint32_t>::max()) return msg;
-        const auto totalSize = static_cast<uint32_t>(dataOffset);
+        msg.data = std::move(buffer);
+        auto& out = msg.data;
+        out.clear();
+        out.reserve(sizeof(SnapshotHeader) + large + chunkCount * (sizeof(ChunkDescriptor) + 512));   // 512: names and units
+        out.resize(sizeof(SnapshotHeader) + chunkCount * sizeof(ChunkDescriptor));   // filled in below
 
-        msg.data.reserve(totalSize);
+        size_t next = sizeof(SnapshotHeader);
+        const auto add = [&](const ChunkType type, const auto& map, const auto& encode) {
+            for (const auto& [name, item] : map) {
+                if (!item) continue;
+                ChunkDescriptor desc{};   // zeroed: its reserved bytes go on the wire
+                desc.type = type;
+                desc.nameLength = static_cast<uint32_t>(name.size());
+                desc.version = item->version;
+                desc.dataOffset = out.size();
+                encode(out, name, *item);
+                desc.dataLength = out.size() - desc.dataOffset;
+                std::memcpy(out.data() + next, &desc, sizeof desc);
+                next += sizeof desc;
+            }
+        };
+        add(ChunkType::Volume, snapshot.volumes, detail::encodeVolumeChunk);
+        add(ChunkType::VectorField, snapshot.fields, detail::encodeVectorFieldChunk);
+        add(ChunkType::Sensors, snapshot.sensors, detail::encodeSensorsChunk);
+        add(ChunkType::Mesh, snapshot.meshes, detail::encodeMeshChunk);
+        add(ChunkType::Annotations, snapshot.annotations, detail::encodeAnnotationsChunk);
+        if (out.size() > limit) return {};
 
         SnapshotHeader header{};
         header.magic = kVtssMagic;
         header.version = kVtssVersion;
         header.time = snapshot.time;
         header.step = static_cast<int32_t>(snapshot.step);
-        header.chunkCount = static_cast<uint32_t>(chunks.size());
-        header.totalByteLength = totalSize;
+        header.chunkCount = static_cast<uint32_t>(chunkCount);
+        header.totalByteLength = static_cast<uint32_t>(out.size());
         header.steeringRevision = snapshot.steeringRevision;
-        detail::appendRaw(msg.data, header);
-
-        for (const auto& chunk : chunks) {
-            detail::appendRaw(msg.data, chunk.desc);
-        }
-
-        for (const auto& chunk : chunks) {
-            msg.data.insert(msg.data.end(), chunk.data.begin(), chunk.data.end());
-        }
-
+        std::memcpy(out.data(), &header, sizeof header);
         return msg;
     }
 
     /// std::nullopt on format errors or version mismatch.
     [[nodiscard]] inline std::optional<InSituDataStore::Snapshot>
-    deserializeSnapshot(const TransportMessage& message)
+    deserializeSnapshot(const TransportMessage& message, const std::shared_ptr<SnapshotMemory>& memory = nullptr)
     {
         const auto* data = message.data.data();
         const size_t len = message.data.size();
@@ -665,6 +673,14 @@ namespace vis
         snap.step = header.step;
         snap.steeringRevision = header.steeringRevision;
 
+        if (memory) {
+            const auto count = [&](const ChunkType type) {
+                return static_cast<size_t>(std::count_if(descriptors.begin(), descriptors.end(), [&](const auto& d) { return d.type == type; }));
+            };
+            memory->samples.setLimit(count(ChunkType::Volume));
+            memory->vectors.setLimit(count(ChunkType::VectorField));
+        }
+
         for (const auto& desc : descriptors) {
             if (!detail::fits(desc.dataOffset, desc.dataLength, len)) return std::nullopt;
 
@@ -676,7 +692,7 @@ namespace vis
 
             switch (desc.type) {
                 case ChunkType::Volume: {
-                    auto vol = detail::decodeVolumeChunk(data, chunkEnd, offset, name);
+                    auto vol = detail::decodeVolumeChunk(data, chunkEnd, offset, name, memory);
                     if (!vol) return std::nullopt;
                     detail::Sections sections;
                     if (!detail::readSections(data, chunkEnd, offset, vol->data.size(), sections)) {
@@ -693,7 +709,7 @@ namespace vis
                     break;
                 }
                 case ChunkType::VectorField: {
-                    auto field = detail::decodeVectorFieldChunk(data, chunkEnd, offset);
+                    auto field = detail::decodeVectorFieldChunk(data, chunkEnd, offset, memory);
                     if (!field) return std::nullopt;
                     detail::Sections sections;
                     if (!detail::readSections(data, chunkEnd, offset, 0, sections)) {

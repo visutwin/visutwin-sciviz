@@ -70,6 +70,7 @@ namespace bench
         void interrupt() override { _inner->interrupt(); }
         [[nodiscard]] bool isOpen() const override { return _inner->isOpen(); }
         TransportStatus send(TransportMessage message) override { return _inner->send(std::move(message)); }
+        [[nodiscard]] std::vector<uint8_t> reuseBuffer() override { return _inner->reuseBuffer(); }
         TransportStatus receive(TransportMessage& out) override { return _inner->receive(out); }
         [[nodiscard]] std::string lastError() const override { return _inner->lastError(); }
 

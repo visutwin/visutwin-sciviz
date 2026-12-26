@@ -6,6 +6,8 @@
 // In-situ transports (TCP loopback, POSIX shared memory) and their JSON-RPC channel, including
 // hostile peers: bad tokens, oversized or malformed frames, stalls, vanished peers, protocol 1.
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <future>
@@ -986,6 +988,64 @@ namespace
             check(snap && snap->volumes.at("density")->data.back() == 3.0f, "and it arrives whole");
         }
     }
+
+    void testReusedMemory()
+    {
+        std::cout << "\nmemory of sent snapshots\n";
+        const auto snapshot = [](const uint8_t fill) { return TransportMessage{MessageKind::Binary, std::vector<uint8_t>(100'000, fill)}; };
+        {
+            SharedMemoryTransport writer({.name = "/vt_reuse_" + std::to_string(::getpid()), .bufferSize = 200'000, .isWriter = true});
+            check(writer.open() && writer.reuseBuffer().empty(), "shared memory: nothing to reuse before the first");
+            auto first = snapshot(1);
+            const auto* memory = first.data.data();
+            check(writer.send(std::move(first)) == TransportStatus::Ok, "a snapshot is sent");
+            const auto buffer = writer.reuseBuffer();
+            check(buffer.data() == memory, "its memory comes back");
+            check(writer.reuseBuffer().capacity() == 0, "once");
+            check(writer.send(TransportMessage::text("{}")) == TransportStatus::Ok && writer.reuseBuffer().capacity() == 0,
+                "that of JSON does not");
+        }
+        {
+            NetworkServerTransport server(loopback());
+            check(server.listen(), "TCP: listening");
+            NetworkClientTransport client(loopback(server.boundPort()));
+            std::thread accept([&] { (void)server.open(); });
+            const bool connected = client.open();
+            accept.join();
+            check(connected, "connected");
+            // Each is filled in memory that came back: none may be written over while it is on its way.
+            std::atomic<bool> stop{false};
+            int mixed = 0, received = 0;
+            std::thread reader([&] {
+                TransportMessage m;
+                while (!stop.load()) {
+                    if (server.receive(m) != TransportStatus::Ok || m.kind != MessageKind::Binary) {
+                        std::this_thread::sleep_for(100us);
+                        continue;
+                    }
+                    ++received;
+                    if (std::ranges::any_of(m.data, [&](const uint8_t b) { return b != m.data.front(); })) ++mixed;
+                    if (received % 50 == 0) std::this_thread::sleep_for(5ms);   // some are replaced, waiting
+                }
+            });
+            int reused = 0;
+            bool sent = true;
+            for (int i = 0; i < 2000; ++i) {
+                auto buffer = client.reuseBuffer();
+                reused += buffer.capacity() > 0;
+                buffer.assign(1'000'000, static_cast<uint8_t>(i));
+                sent = sent && client.send({MessageKind::Binary, std::move(buffer)}) == TransportStatus::Ok;
+            }
+            std::this_thread::sleep_for(50ms);
+            stop.store(true);
+            reader.join();
+            check(sent && received > 0, "2000 snapshots are sent, some received");
+            check(mixed == 0, "none was written over on its way");
+            check(reused >= 1990, "nearly all in memory used before");
+            client.close();
+            server.close();
+        }
+    }
 }
 
 int main()
@@ -1003,5 +1063,6 @@ int main()
     testSharedMemoryHostile();
     testSteeringRevision();
     testSharedMemoryCapacity();
+    testReusedMemory();
     return finish("insitu-transport");
 }

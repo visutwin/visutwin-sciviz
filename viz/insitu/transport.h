@@ -68,6 +68,10 @@ namespace vis
         /// it has not taken yet is replaced by the next. Never raises a signal.
         virtual TransportStatus send(TransportMessage message) = 0;
 
+        /// Memory of a snapshot this transport has finished sending, for the next one: a large new
+        /// buffer costs more than filling it. Empty when there is none.
+        [[nodiscard]] virtual std::vector<uint8_t> reuseBuffer() { return {}; }
+
         /// Receives the next message without waiting: WouldBlock when there is none.
         virtual TransportStatus receive(TransportMessage& out) = 0;
 
