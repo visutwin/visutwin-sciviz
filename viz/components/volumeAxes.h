@@ -72,7 +72,7 @@ namespace vis
         [[nodiscard]] int tickCount() const { return _tickCount; }
         void setTickCount(int value);
 
-        /// Tick length as a fraction of the box's longest side.
+        /// Tick length as a fraction of the box's longest side, as drawn.
         [[nodiscard]] float tickLength() const { return _tickLength; }
         void setTickLength(float value);
 

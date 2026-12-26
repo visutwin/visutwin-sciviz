@@ -208,6 +208,9 @@ int main()
                       vf = w.var("far", NC_DOUBLE, {far});
             w.att(vg, "axis", "Y");
             w.att(vl, "units", "degrees_east");
+            const int plev = w.dim("plev", 2), vp = w.var("plev", NC_DOUBLE, {plev});
+            w.att(vp, "units", "hPa");
+            const int air = w.var("air", NC_FLOAT, {plev, y, l});
             const int swapped = w.var("swapped", NC_FLOAT, {x, y, z}), uneven = w.var("uneven", NC_FLOAT, {z, y, x}),
                       gauss = w.var("gaussian", NC_FLOAT, {g, l}), members = w.var("members", NC_FLOAT, {m, one, z, y, l}),
                       map = w.var("map", NC_DOUBLE, {n, e}), badly = w.var("badly", NC_FLOAT, {y, bad}),
@@ -219,6 +222,8 @@ int main()
             w.put(ve, {500000.0, 500000.5, 500001.0, 500001.5});
             w.put(vn, {6300000.0, 6300000.5, 6300001.0});
             w.put(vb, {0, 2, 1, 3});
+            w.put(vp, {1000, 500});
+            w.put(air, numbered(24));
             w.put(vf, {6300000.0, 6300000.1, 6300000.7, 6300001.5});
             w.put(survey, numbered(24));
             w.put(swapped, numbered(24));
@@ -235,6 +240,8 @@ int main()
             "uneven coordinates give a rectilinear grid");
         const auto resampled = u ? resampleToVolume(*u.value->rectilinearScalars) : nullptr;
         check(resampled && near(resampled->sampleTrilinear({5, 0, 0}), 2.5f, 1e-4f), "which the library resamples");
+        const auto air = read({.variable = "air"});
+        check(air && air.value->zDown && air.value->volume->at(0, 0, 0) == 12.0f && !u.value->zDown, "pressure counts downwards, said or not");
         const auto s = read({.variable = "swapped", .coordinates = false});
         check(s && s.value->volume->dims == Vec3i{4, 3, 2} && s.value->volume->at(1, 0, 0) == 6.0f && s.value->volume->at(0, 0, 1) == 1.0f,
             "dimensions stored in another order are put right");

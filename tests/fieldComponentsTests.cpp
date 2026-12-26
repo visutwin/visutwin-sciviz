@@ -29,7 +29,10 @@
 #include "platform/graphics/null/nullGraphicsDevice.h"
 #include "scene/materials/standardMaterial.h"
 #include "scene/mesh.h"
+#include "scene/immediate/immediateBatch.h"
+#include "scene/immediate/lineWriter.h"
 #include "scene/meshInstance.h"
+#include "scene/scene.h"
 
 #include "support/check.h"
 #include "support/mixedGrid.h"
@@ -52,6 +55,7 @@
 #include "viz/components/slice.h"
 #include "viz/components/unstructuredGrid.h"
 #include "viz/components/vizTypes.h"
+#include "viz/components/volumeAxes.h"
 #include "viz/components/volumeRender.h"
 
 using namespace visutwin::canvas;
@@ -1451,6 +1455,44 @@ int main()
         write(*s, "streaklines.time", 0.0f);
         engine->update(0.5f);
         check(near(streaks->time(), 0.01f, 1e-5f), "playing: the series in 10 s by default, a long frame counted as 0.1 s");
+    }
+
+    std::cout << "axes of an unevenly scaled box\n";
+    {
+        // 20 degrees by 10 by 4000 m, drawn 10 x 5 x 2: ticks are 2% of the 10.
+        Entity* data = addEntity(*engine, "Ocean");
+        Entity* axesEntity = addEntity(*engine, "Axes");
+        auto* shell = added<Isosurface>(*data, "isosurface");
+        auto* axes = added<VolumeAxes>(*axesEntity, "volumeAxes");
+        auto ocean = std::make_shared<Volume3D>();
+        ocean->dims = {2, 2, 2};
+        ocean->data.assign(8, 0.0f);
+        ocean->domain = {{0, 0, 0}, {20, 10, 4000}};
+        ocean->touch();
+        if (check(shell && axes, "the property table gives entities isosurface and volumeAxes")) {
+            shell->setVolume(ocean);
+            shell->setIsovalue(1.0f);
+            data->setLocalScale(Vector3(0.5f, 0.5f, 0.0005f));
+            axes->setSource(data->id());
+            axes->setTickLength(0.02f);
+            engine->update(frame);
+            auto* immediate = engine->scene()->immediate();
+            immediate->clear();
+            engine->update(frame);
+            auto& lines = immediate->batch(LAYERID_IMMEDIATE, true);
+            int ticks = 0, edges = 0, others = 0;
+            const float* v = lines.vertices();
+            constexpr size_t stride = LineWriter::kFloatsPerVertex;
+            for (size_t i = 0; i + 1 < lines.vertexCount(); i += 2) {
+                const float* a = v + i * stride;
+                const float* b = a + stride;
+                const float length = std::hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+                if (near(length, 0.2f, 1e-3f)) ++ticks;
+                else if (near(length, 10.0f, 1e-3f) || near(length, 5.0f, 1e-3f) || near(length, 2.0f, 1e-3f)) ++edges;
+                else ++others;
+            }
+            check(edges == 12 && ticks > 6 && others == 0, "every tick is as long as drawn, along each axis");
+        }
     }
 
     engine->destroy();

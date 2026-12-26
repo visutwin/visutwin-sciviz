@@ -73,6 +73,12 @@ set_target_properties(visutwin-insitu-simulation PROPERTIES FOLDER "examples")
 visutwin_viz_program(visutwin-insitu-viewer INTERACTIVE com.visutwin.insitu-viewer SOURCES insitu-viewer-example.cpp)
 # Vortex Anatomy: 3D antiparallel vortex reconnection with Q/lambda2 cores, dual FTLE LCS, ribbon, pathlines, slice and probe.
 visutwin_viz_program(visutwin-vortex-anatomy INTERACTIVE com.visutwin.vortex-anatomy SOURCES vortex-anatomy-example.cpp)
+# Any NetCDF or HDF5 file: variables, time steps, slices and volumes.
+if(TARGET visutwin-viz-netcdf)
+    find_package(netCDF CONFIG REQUIRED)
+    visutwin_viz_program(visutwin-netcdf-viewer INTERACTIVE com.visutwin.netcdf-viewer SOURCES netcdf-viewer-example.cpp)
+    target_link_libraries(visutwin-netcdf-viewer PRIVATE visutwin::viz-netcdf netCDF::netcdf)
+endif()
 # Two tiles in a map projection: 64-bit origins, placed by them.
 visutwin_viz_program(visutwin-origin INTERACTIVE com.visutwin.origin SOURCES origin-example.cpp)
 

@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 26.12.2026
+//
+// Opens a NetCDF or HDF5 file and shows any of its fields as a volume, a slice or a map, step by
+// step through its time. Steps are read in the background, one at a time.
+//
+//   visutwin-netcdf-viewer [file [variable]] [--at dimension=index]...
+//
+// --at picks an index along a dimension that is no axis (an ensemble member). With no file, a small
+// made-up ocean is written to the temporary folder and opened.
+//
+// Controls:
+//   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom      F  focus    R  reset    ESC  quit
+//   V  next variable                        Space  play / pause    Left / Right  a step back / on
+//   D  volume on / off  S  slice on / off   1 2 3  slice across x, y, z    Down / Up  move it
+//   C  next colour map  M  composite / maximum intensity            B  axes on / off
+//   W  fit the colours to this step (they otherwise stay, so that steps compare)
+//
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <future>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <netcdf.h>
+
+#include "core/log.h"
+#include "exampleApp.h"
+#include "../algorithms/resampleGrid3d.h"
+#include "../components/colorLegend.h"
+#include "../components/isosurface.h"
+#include "../components/slice.h"
+#include "../components/volumeAxes.h"
+#include "../components/volumeRender.h"
+#include "../data/transferFunctionPresets.h"
+#include "../io/netcdfFiles.h"
+
+using namespace visutwin::canvas;
+
+namespace
+{
+    constexpr float kAcross = 10.0f;        // the longest side drawn
+    constexpr float kTall = 0.35f;          // height to width where the units do not say
+    constexpr float kLeastSide = 0.15f;     // of the longest, where they do
+
+    /// Time, uneven depths and packed samples with land missing, as ocean models write them.
+    std::string writeSampleOcean()
+    {
+        constexpr size_t nt = 12, nz = 16, ny = 72, nx = 120;
+        const std::string path = (std::filesystem::temp_directory_path() / "visutwin-sample-ocean.nc").string();
+        int file = -1, status = nc_create(path.c_str(), NC_CLOBBER | NC_NETCDF4, &file);
+        if (status != NC_NOERR) {
+            spdlog::error("{}: {}", path, nc_strerror(status));
+            return {};
+        }
+        const auto call = [&](const int result) { if (status == NC_NOERR) status = result; };
+        const auto text = [&](const int v, const char* name, const std::string& value) {
+            call(nc_put_att_text(file, v, name, value.size(), value.c_str()));
+        };
+        int dims[4], vt, vz, vy, vx, temperature, height;
+        call(nc_def_dim(file, "time", nt, &dims[0]));
+        call(nc_def_dim(file, "depth", nz, &dims[1]));
+        call(nc_def_dim(file, "lat", ny, &dims[2]));
+        call(nc_def_dim(file, "lon", nx, &dims[3]));
+        call(nc_def_var(file, "time", NC_DOUBLE, 1, &dims[0], &vt));
+        call(nc_def_var(file, "depth", NC_DOUBLE, 1, &dims[1], &vz));
+        call(nc_def_var(file, "lat", NC_DOUBLE, 1, &dims[2], &vy));
+        call(nc_def_var(file, "lon", NC_DOUBLE, 1, &dims[3], &vx));
+        call(nc_def_var(file, "temperature", NC_SHORT, 4, dims, &temperature));
+        const int flat[3] = {dims[0], dims[2], dims[3]};
+        call(nc_def_var(file, "surface_height", NC_FLOAT, 3, flat, &height));
+        text(NC_GLOBAL, "title", "A made-up ocean basin, not a model or a measurement");
+        text(vt, "units", "days since 2026-01-01");
+        text(vz, "units", "m");
+        text(vz, "positive", "down");
+        text(vy, "units", "degrees_north");
+        text(vx, "units", "degrees_east");
+        text(temperature, "long_name", "made-up water temperature");
+        text(temperature, "units", "degC");
+        text(height, "long_name", "made-up sea surface height");
+        text(height, "units", "m");
+        constexpr short land = -32768;
+        constexpr double scale = 0.001, offset = 15.0;
+        constexpr float noHeight = 1.0e20f;
+        call(nc_put_att_short(file, temperature, "_FillValue", NC_SHORT, 1, &land));
+        call(nc_put_att_double(file, temperature, "scale_factor", NC_DOUBLE, 1, &scale));
+        call(nc_put_att_double(file, temperature, "add_offset", NC_DOUBLE, 1, &offset));
+        call(nc_put_att_float(file, height, "_FillValue", NC_FLOAT, 1, &noHeight));
+        call(nc_enddef(file));
+
+        std::vector<double> t(nt), z(nz), y(ny), x(nx);
+        for (size_t i = 0; i < nt; ++i) t[i] = 5.0 * double(i);
+        for (size_t i = 0; i < nz; ++i) z[i] = 4000.0 * std::pow(double(i) / double(nz - 1), 2.0);
+        for (size_t i = 0; i < ny; ++i) y[i] = 20.0 + 0.5 * double(i);
+        for (size_t i = 0; i < nx; ++i) x[i] = -75.0 + 0.5 * double(i);
+        std::vector<short> warm;
+        std::vector<float> high;
+        for (const double day : t) {
+            // Two eddies drifting west along a front.
+            const auto eddies = [&](const double lon, const double lat) {
+                const auto one = [&](const double lon0, const double lat0, const double r) {
+                    const double a = (lon - lon0 + 0.15 * day) / r, b = (lat - lat0) / r;
+                    return std::exp(-(a * a + b * b));
+                };
+                return one(-38.0, 40.0, 4.0) - one(-50.0, 33.0, 5.0);
+            };
+            const auto floorAt = [&](const double lon, const double lat) {
+                const double a = (lon + 45.0) / 28.0, b = (lat - 38.0) / 17.0;
+                return 4400.0 * (1.0 - std::pow(a * a + b * b, 1.5)) + 350.0 * std::sin(lon * 0.5) * std::cos(lat * 0.4);
+            };
+            for (const double depth : z) for (const double lat : y) for (const double lon : x) {
+                const double front = std::tanh((41.0 + 2.0 * std::sin(lon * 0.25 + day * 0.05) - lat) / 5.0);
+                const double value = 3.0 + (11.0 + 8.0 * front + 6.0 * eddies(lon, lat)) * std::exp(-depth / 900.0);
+                warm.push_back(depth > floorAt(lon, lat) ? land : short(std::lround((value - offset) / scale)));
+            }
+            for (const double lat : y) for (const double lon : x) {
+                high.push_back(floorAt(lon, lat) < 0.0 ? noHeight : float(0.4 * eddies(lon, lat) + 0.02 * (41.0 - lat)));
+            }
+        }
+        call(nc_put_var_double(file, vt, t.data()));
+        call(nc_put_var_double(file, vz, z.data()));
+        call(nc_put_var_double(file, vy, y.data()));
+        call(nc_put_var_double(file, vx, x.data()));
+        call(nc_put_var_short(file, temperature, warm.data()));
+        call(nc_put_var_float(file, height, high.data()));
+        call(nc_close(file));
+        if (status != NC_NOERR) {
+            spdlog::error("{}: {}", path, nc_strerror(status));
+            return {};
+        }
+        return path;
+    }
+
+    /// A step as drawn: its samples in a box of the scene's size, the file's box kept beside it.
+    struct Frame
+    {
+        std::shared_ptr<vis::io::NetcdfData> data;
+        std::shared_ptr<vis::Volume3D> volume;
+        vis::Domain3D fileBox;
+        std::string error;
+    };
+
+    /// The sides drawn: in proportion where axes share a unit, else as a flat box.
+    Vector3 drawnSides(const vis::Volume3D& v, const std::array<std::string, 3>& units)
+    {
+        const vis::Domain3D& d = v.domain;
+        const float size[3] = {d.extentX(), d.extentY(), d.extentZ()};
+        const bool degrees = units[0].starts_with("degree") && units[1].starts_with("degree");
+        const float wide = std::max(size[0], v.dims[1] > 1 && (degrees || units[1] == units[0]) ? size[1] : 0.0f);
+        float side[3] = {size[0] / wide, size[1] / wide, size[2] / wide};
+        if (!degrees && units[1] != units[0]) side[1] = 1.0f;
+        if (degrees || units[2] != units[0]) side[2] = v.dims[0] > 1 && v.dims[1] > 1 ? kTall : 0.6f;
+        const float longest = std::max({side[0], side[1], side[2]});
+        for (int a = 0; a < 3; ++a) {
+            side[a] = v.dims[a] > 1 ? std::max(side[a] / longest, kLeastSide) : 0.001f;
+        }
+        return Vector3(side[0], side[1], side[2]) * kAcross;
+    }
+
+    Frame loadFrame(const std::string& path, const vis::io::NetcdfSelection& select)
+    {
+        Frame out;
+        auto read = vis::io::readNetcdf(path, select);
+        if (!read) {
+            out.error = read.error;
+            return out;
+        }
+        out.data = read.value;
+        out.volume = out.data->volume ? out.data->volume : vis::resampleToVolume(*out.data->rectilinearScalars);
+        if (!out.volume) {
+            out.error = "'" + out.data->variable + "' could not be resampled to an even grid";
+            return out;
+        }
+        // Drawn in the scene's units: opacity and shading need sides of one kind of length.
+        out.volume->quantity = out.data->variable;
+        out.volume->unit = out.data->unit;
+        out.fileBox = out.volume->domain;
+        const Vector3 half = drawnSides(*out.volume, out.data->axisUnits) * 0.5f;
+        out.volume->domain = {{-half.getX(), -half.getY(), -half.getZ()}, {half.getX(), half.getY(), half.getZ()}};
+        for (int a = 0; a < 3; ++a) {
+            out.volume->spacing[a] = (out.volume->domain.max[a] - out.volume->domain.min[a]) / float(std::max(out.volume->dims[a] - 1, 1));
+        }
+        out.volume->touch();
+        return out;
+    }
+
+    std::string number(const double value)
+    {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.6g", value);
+        return text;
+    }
+
+    std::string timeText(const vis::io::NetcdfData& data, const size_t step)
+    {
+        const std::string count = "step " + std::to_string(step + 1) + " of " + std::to_string(data.times.size());
+        if (data.timeUnit.empty() || step >= data.times.size()) return count;
+        // As the file says it: a model's calendar need not be ours.
+        const size_t since = data.timeUnit.find(" since ");
+        return count + ": " + number(data.times[step]) + " " + data.timeUnit.substr(0, since) +
+               (since == std::string::npos ? "" : data.timeUnit.substr(since));
+    }
+}
+
+int main(const int argc, char** argv)
+{
+    log::init();
+    spdlog::info("*** VisuTwin NetCDF Viewer Example Started ***");
+
+    std::string path, wantedVariable;
+    std::map<std::string, size_t> at;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--at" && i + 1 < argc) {
+            const std::string pick = argv[++i];
+            const size_t equals = pick.rfind('=');
+            char* end = nullptr;
+            const unsigned long long index = equals == std::string::npos ? 0 : std::strtoull(pick.c_str() + equals + 1, &end, 10);
+            if (!end || *end || end == pick.c_str() + equals + 1) {
+                spdlog::error("--at takes dimension=index, not '{}'", pick);
+                return 2;
+            }
+            at[pick.substr(0, equals)] = size_t(index);
+        } else if (arg.starts_with("--") || !wantedVariable.empty()) {
+            spdlog::error("usage: visutwin-netcdf-viewer [file [variable]] [--at dimension=index]...");
+            return 2;
+        } else {
+            (path.empty() ? path : wantedVariable) = arg;
+        }
+    }
+    if (path.empty()) {
+        path = writeSampleOcean();
+        if (path.empty()) return 1;
+        spdlog::info("No file given: showing a made-up ocean, {}", path);
+    }
+
+    const auto contents = vis::io::readNetcdfContents(path);
+    if (!contents) {
+        spdlog::error("{}", contents.error);
+        return 1;
+    }
+    std::vector<vis::io::NetcdfVariable> fields;
+    size_t variable = 0;
+    if (wantedVariable.empty()) wantedVariable = contents.value->defaultVariable;
+    for (const auto& v : contents.value->variables) {
+        std::string shape;
+        for (size_t d = 0; d < v.dims.size(); ++d) shape += (d ? ", " : "") + v.dims[d] + " = " + std::to_string(v.shape[d]);
+        spdlog::info("  {} ({}){}{}", v.name, shape, v.unit.empty() ? "" : " [" + v.unit + "]", v.description.empty() ? "" : ": " + v.description);
+        const bool picked = std::any_of(v.dims.begin(), v.dims.end(), [&](const std::string& d) { return at.contains(d); });
+        if (!v.field && !picked && v.name != wantedVariable) continue;
+        if (v.name == wantedVariable) variable = fields.size();
+        fields.push_back(v);
+    }
+    if (fields.empty()) {
+        spdlog::error("{} has no variable of two or three axes; one with more needs --at dimension=index", path);
+        return 1;
+    }
+    if (!wantedVariable.empty() && fields[variable].name != wantedVariable) {
+        spdlog::error("{} has no variable '{}'", path, wantedVariable);
+        return 1;
+    }
+
+    const auto selectionOf = [&](const size_t which, const size_t step) {
+        vis::io::NetcdfSelection select{.variable = fields[which].name, .step = step};
+        for (const auto& [name, index] : at) {
+            if (std::find(fields[which].dims.begin(), fields[which].dims.end(), name) != fields[which].dims.end()) select.at[name] = index;
+        }
+        return select;
+    };
+    Frame frame = loadFrame(path, selectionOf(variable, 0));
+    if (!frame.volume) {
+        spdlog::error("{}", frame.error);
+        return 1;
+    }
+
+    auto app = vis::example::ExampleApp::create({.title = "VisuTwin — " + std::filesystem::path(path).filename().string(), .ui = true});
+    if (!app) {
+        return 1;
+    }
+    app->setLook({.ambient = Color(0.35f, 0.35f, 0.4f, 1.0f), .exposure = 1.0f, .skyboxMip = 3, .skyboxIntensity = 0.08f});
+
+    Entity* volumeEntity = nullptr;
+    Entity* sliceEntity = nullptr;
+    Entity* boxEntity = nullptr;
+    auto* render = vis::example::addScriptEntity<vis::VolumeRender>(app->engine(), "Volume", &volumeEntity);
+    auto* slice = vis::example::addScriptEntity<vis::Slice>(app->engine(), "Slice", &sliceEntity);
+    // The file's own box, for the axes: a surface that is never there, scaled onto the field.
+    auto* box = vis::example::addScriptEntity<vis::Isosurface>(app->engine(), "Box", &boxEntity);
+    auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
+    auto* axes = vis::example::addScriptEntity<vis::VolumeAxes>(app->engine(), "Axes");
+    if (!render || !box || !slice || !legend || !axes) {
+        spdlog::error("A viz script is missing");
+        return 1;
+    }
+    box->setIsovalue(1.0f);
+    render->setLighting(false);
+    render->setSteps(400);
+    render->setDensity(6.0f / kAcross);
+    render->setThreshold(0.0f);
+    const std::string font = vis::example::canvasAsset("fonts/roboto-regular.json");
+    legend->setFontFile(font);
+    legend->setFontSize(15);
+    legend->setBarLength(180.0f);
+    legend->setMargin(30.0f);
+    legend->setCorner(vis::ColorLegend::Corner::TopRight);
+    axes->setSource(boxEntity->id());
+    axes->setFontFile(font);
+    axes->setFontSize(14);
+    axes->setColor(Color(0.85f, 0.88f, 0.95f, 1.0f));
+
+    const Color muted(0.6f, 0.66f, 0.72f, 1.0f);
+    ui::Panel* panel = app->kit()->createPanel(app->uiScreen(), {.offset = Vector2(16.0f, 16.0f), .width = 340.0f, .titleBar = false});
+    ui::Label* nameText = panel->label("", {.bold = true});
+    ui::Label* aboutText = panel->label("", {.wrap = true, .color = muted});
+    ui::Label* timeLabel = panel->label("", {.wrap = true});
+    ui::Label* sliceLabel = panel->label("", {.color = muted});
+    ui::Label* problem = panel->label("", {.wrap = true, .color = Color(1.0f, 0.55f, 0.4f, 1.0f)});
+
+    size_t step = 0, wantedStep = 0, wantedField = variable;
+    int sliceAxis = 2, colours = 0;
+    float slicePosition = 0.5f;
+    bool showVolume = true, showSlice = false, playing = false;
+    std::future<Frame> pending;
+    size_t pendingStep = 0, pendingField = 0;
+    float sinceStep = 0.0f;
+
+    const auto isMap = [&] { return std::count(frame.volume->dims.begin(), frame.volume->dims.end(), 1) > 0; };
+    const auto applyLook = [&] {
+        const bool map = isMap();
+        int axis = sliceAxis;
+        if (map) axis = int(std::find(frame.volume->dims.begin(), frame.volume->dims.end(), 1) - frame.volume->dims.begin());
+        const float where = map ? 0.5f : slicePosition;
+        slice->setNormal(Vector3(axis == 0 ? 1.0f : 0.0f, axis == 1 ? 1.0f : 0.0f, axis == 2 ? 1.0f : 0.0f));
+        slice->setPosition(Vector3(axis == 0 ? where : 0.5f, axis == 1 ? where : 0.5f, axis == 2 ? where : 0.5f));
+        sliceEntity->setEnabled(map || showSlice);
+        volumeEntity->setEnabled(!map && showVolume);
+        legend->setSource(volumeEntity->enabled() ? volumeEntity->id() : sliceEntity->id());
+        for (int a = 0; a < 3; ++a) axes->setShowAxis(a, frame.volume->dims[a] > 1);
+
+        std::string text;
+        if (!map && showSlice) {
+            const auto a = size_t(axis);
+            const vis::Domain3D& d = frame.fileBox;
+            const std::string& name = frame.data->axisNames[a];
+            text = "Slice at " + (name.empty() ? std::string(1, "xyz"[a]) : name) + " " +
+                   number(d.origin[a] + double(d.min[a] + where * (d.max[a] - d.min[a]))) + " " + frame.data->axisUnits[a];
+        }
+        sliceLabel->setText(text);
+        sliceLabel->setVisible(!text.empty());
+    };
+    const auto fitColours = [&] {
+        auto [low, high] = frame.volume->valueRange();
+        if (!(high > low)) high = low + 1.0f;
+        render->setWindowMin(low);
+        render->setWindowMax(high);
+        slice->setWindowMin(low);
+        slice->setWindowMax(high);
+    };
+    const auto show = [&](const bool newField) {
+        const vis::Domain3D& to = frame.volume->domain;
+        const vis::Domain3D& from = frame.fileBox;
+        render->setVolume(frame.volume);
+        slice->setVolume(frame.volume);
+        // z up, and turned over where the file counts it downwards.
+        const float up = frame.data->zDown ? -1.0f : 1.0f;
+        for (Entity* e : {volumeEntity, sliceEntity}) {
+            e->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
+            e->setLocalScale(Vector3(1.0f, 1.0f, up));
+        }
+        if (newField) {
+            auto corners = std::make_shared<vis::Volume3D>();
+            corners->dims = {2, 2, 2};
+            corners->data.assign(8, 0.0f);
+            corners->domain = from;
+            corners->axisNames = frame.data->axisNames;
+            corners->axisUnits = frame.data->axisUnits;
+            corners->touch();
+            box->setVolume(corners);
+            const float sx = to.extentX() / from.extentX(), sy = to.extentY() / from.extentY(), sz = up * to.extentZ() / from.extentZ();
+            boxEntity->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
+            boxEntity->setLocalScale(Vector3(sx, sy, sz));
+            // The turn takes (x, y, z) to (x, z, -y).
+            const float cx = sx * 0.5f * (from.min[0] + from.max[0]), cy = sy * 0.5f * (from.min[1] + from.max[1]),
+                        cz = sz * 0.5f * (from.min[2] + from.max[2]);
+            boxEntity->setLocalPosition(-cx, -cz, cy);
+            fitColours();
+        }
+        const auto& v = fields[variable];
+        nameText->setText(v.name + (v.unit.empty() ? "" : " (" + v.unit + ")"));
+        aboutText->setText(v.description);
+        aboutText->setVisible(!v.description.empty());
+        timeLabel->setText(timeText(*frame.data, step));
+        timeLabel->setVisible(frame.data->times.size() > 1);
+        problem->setVisible(false);
+        applyLook();
+        if (newField) {
+            const auto [low, high] = frame.volume->valueRange();
+            spdlog::info("{}: {} x {} x {}, {} to {} {}{}, {} step(s)", v.name, frame.volume->dims[0], frame.volume->dims[1],
+                frame.volume->dims[2], low, high, v.unit, frame.data->volume ? "" : " (resampled from uneven spacing)", frame.data->times.size());
+        }
+    };
+    show(true);
+
+    const vis::Domain3D& drawn = frame.volume->domain;
+    const Vector3 half(drawn.max[0], drawn.max[2], drawn.max[1]);
+    const float distance = half.length() * 2.6f;
+    const Vector3 from = isMap() ? Vector3(0.0f, 0.9f, 0.45f) : Vector3(0.22f, 0.53f, 0.82f);
+    app->addOrbitCamera(BoundingBox(Vector3(0, 0, 0), half), from * distance, distance, 1.0f).focusDistance = distance;
+
+    const std::vector<std::string> presets = vis::presets::names();
+    spdlog::info("Controls: V variable, Space play, Left / Right step, D volume, S slice, 1 2 3 + Up / Down place it, C colours, "
+                 "W fit them, M maximum, B axes, ESC quit");
+
+    app->run(
+        [&](const SDL_Event& event) {
+            if (event.type != SDL_EVENT_KEY_DOWN) {
+                return false;
+            }
+            const size_t steps = frame.data->times.size();
+            switch (event.key.key) {
+            case SDLK_V:
+                wantedField = (wantedField + 1) % fields.size();
+                wantedStep = 0;
+                playing = false;
+                return true;
+            case SDLK_SPACE:
+                playing = !playing && steps > 1;
+                return true;
+            case SDLK_LEFT:
+            case SDLK_RIGHT:
+                playing = false;
+                if (wantedField == variable) wantedStep = (wantedStep + (event.key.key == SDLK_RIGHT ? 1 : steps - 1)) % steps;
+                return true;
+            case SDLK_D:
+                showVolume = !showVolume;
+                break;
+            case SDLK_S:
+                showSlice = !showSlice;
+                break;
+            case SDLK_1:
+            case SDLK_2:
+            case SDLK_3:
+                sliceAxis = event.key.key == SDLK_1 ? 0 : event.key.key == SDLK_2 ? 1 : 2;
+                showSlice = true;
+                break;
+            case SDLK_DOWN:
+            case SDLK_UP: {
+                // Up is up on the screen, whichever way the file counts.
+                const bool down = (event.key.key == SDLK_DOWN) != (sliceAxis == 2 && frame.data->zDown);
+                slicePosition = std::clamp(slicePosition + (down ? -0.02f : 0.02f), 0.0f, 1.0f);
+                break;
+            }
+            case SDLK_C:
+                colours = (colours + 1) % int(presets.size());
+                render->setTransferFunction(colours);
+                slice->setTransferFunction(colours);
+                spdlog::info("Colours: {}", presets[size_t(colours)]);
+                return true;
+            case SDLK_W:
+                fitColours();
+                return true;
+            case SDLK_M:
+                render->setMode(render->mode() == vis::VolumeRender::Mode::Composite ? vis::VolumeRender::Mode::Maximum
+                                                                                      : vis::VolumeRender::Mode::Composite);
+                return true;
+            case SDLK_B:
+                axes->setEnabled(!axes->enabled());
+                return true;
+            default:
+                return false;
+            }
+            applyLook();
+            return true;
+        },
+        [&](const float dt) {
+            sinceStep += dt;
+            if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                Frame next = pending.get();
+                if (next.volume) {
+                    const bool newField = pendingField != variable;
+                    frame = std::move(next);
+                    variable = pendingField;
+                    step = pendingStep;
+                    show(newField);
+                } else {
+                    spdlog::error("{}", next.error);
+                    problem->setText(next.error);
+                    problem->setVisible(true);
+                    playing = false;
+                    // Stay where it worked, unless something else was asked for meanwhile.
+                    if (wantedField == pendingField && wantedStep == pendingStep) {
+                        wantedField = variable;
+                        wantedStep = step;
+                    }
+                }
+            }
+            if (pending.valid()) return;
+            if (playing && wantedField == variable && sinceStep > 0.15f) wantedStep = (step + 1) % frame.data->times.size();
+            if (wantedField != variable || wantedStep != step) {
+                pendingField = wantedField;
+                pendingStep = wantedStep;
+                sinceStep = 0.0f;
+                pending = std::async(std::launch::async, loadFrame, path, selectionOf(pendingField, pendingStep));
+            }
+        });
+
+    spdlog::info("*** VisuTwin NetCDF Viewer Example Finished ***");
+    return 0;
+}

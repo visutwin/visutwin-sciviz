@@ -41,8 +41,6 @@ namespace vis
         constexpr float kLabelGap = 5.0f;      // between a tick's end and its label, in pixels
         constexpr float kBoxDim = 0.45f;       // the box's other edges, against the axes
 
-        Vector3 point(const Vec3f& p) { return Vector3(p[0], p[1], p[2]); }
-
         void setShown(Engine* engine, const EntityId id, const bool shown)
         {
             if (Entity* e = id ? engine->entityById(id) : nullptr; e && e->enabled() != shown) {
@@ -297,7 +295,6 @@ namespace vis
             return;
         }
         const Matrix4 world = source.worldTransform();
-        const Vector3 lo = point(_box.min), hi = point(_box.max);
         const auto corner = [&](const int a, const float along, const int sb, const int sc) {
             float p[3];
             p[a] = along;
@@ -305,9 +302,12 @@ namespace vis
             p[(a + 2) % 3] = sc ? _box.max[(a + 2) % 3] : _box.min[(a + 2) % 3];
             return Vector3(p[0], p[1], p[2]);
         };
-        const auto unit = [](const int a, const float sign) {
-            return Vector3(a == 0 ? sign : 0.0f, a == 1 ? sign : 0.0f, a == 2 ? sign : 0.0f);
+        // In world space: a box may be scaled unevenly, as one in degrees by metres is.
+        const Vector3 origin = world.transformPoint(Vector3(0.0f, 0.0f, 0.0f));
+        const auto along = [&](const int a, const float length) {
+            return world.transformPoint(Vector3(a == 0 ? length : 0.0f, a == 1 ? length : 0.0f, a == 2 ? length : 0.0f)) - origin;
         };
+        const auto unit = [&](const int a, const float sign) { return along(a, sign).normalized(); };
 
         Entity* eyeEntity = camera ? camera->entity() : nullptr;
         const bool view = eyeEntity != nullptr;
@@ -330,7 +330,8 @@ namespace vis
         };
 
         const Color dim(_color.r * kBoxDim, _color.g * kBoxDim, _color.b * kBoxDim, _color.a);
-        const float longest = std::max({hi.getX() - lo.getX(), hi.getY() - lo.getY(), hi.getZ() - lo.getZ()});
+        float longest = 0.0f;
+        for (int a = 0; a < 3; ++a) longest = std::max(longest, along(a, _box.max[a] - _box.min[a]).length());
         const float tick = _tickLength * longest;
         const bool text = _hasText && view;
         // Text is placed from the screen's bottom-left, y up; camera points count from the top.
@@ -391,7 +392,7 @@ namespace vis
                     return;
                 }
                 const Vector3 from = world.transformPoint(corner(a, along, sb, sc));
-                const Vector3 to = world.transformPoint(corner(a, along, sb, sc) + away * tick);
+                const Vector3 to = from + away * tick;
                 if (!text || !inFront(from) || !inFront(to)) {
                     setShown(engine, label.entity, false);
                     return;
@@ -435,7 +436,8 @@ namespace vis
             for (const auto& mark : _axes[a].scale.ticks) {
                 const Vector3 at = corner(a, static_cast<float>(mark.value), sb, sc);
                 if (tick > 0.0f) {
-                    scene->drawLine(world.transformPoint(at), world.transformPoint(at + away * tick), _color);
+                    const Vector3 from = world.transformPoint(at);
+                    scene->drawLine(from, from + away * tick, _color);
                 }
             }
             for (const Label& label : _axes[a].labels) {

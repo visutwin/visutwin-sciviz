@@ -355,6 +355,11 @@ namespace vis::io
             return std::any_of(names.begin(), names.end(), [&](const char* n) { return s == n; });
         }
 
+        bool isPressure(const std::string& unit)
+        {
+            return oneOf(lower(unit), {"pa", "hpa", "kpa", "bar", "mbar", "dbar", "decibar", "millibar", "millibars"});
+        }
+
         Role roleOf(const Dim& dim)
         {
             if (dim.coordinate) {
@@ -369,7 +374,7 @@ namespace vis::io
                 if (standard == "time" || unit.find(" since ") != std::string::npos) return Role::Time;
                 if (oneOf(unit, {"degrees_east", "degree_east", "degrees_e", "degree_e"})) return Role::X;
                 if (oneOf(unit, {"degrees_north", "degree_north", "degrees_n", "degree_n"})) return Role::Y;
-                if (!att("positive").empty() || oneOf(unit, {"pa", "hpa", "mbar", "millibar", "millibars"})) return Role::Z;
+                if (!att("positive").empty() || isPressure(unit)) return Role::Z;
             }
             std::string name = lower(dim.name);
             if (name.ends_with("_stag")) name.resize(name.size() - 5);
@@ -729,7 +734,10 @@ namespace vis::io
                 const Dim& d = p.dims[size_t(p.axis[a])];
                 if (!d.name.starts_with("phony_dim_")) out.axisNames[a] = d.name;
                 if (select.coordinates) out.axisUnits[a] = d.unit;
-                if (a == 2 && d.coordinate) out.zDown = lower(text(d.coordinate->group, d.coordinate->id, "positive")) == "down";
+                if (a == 2 && d.coordinate && select.coordinates) {
+                    const std::string positive = lower(text(d.coordinate->group, d.coordinate->id, "positive"));
+                    out.zDown = positive == "down" || (positive.empty() && isPressure(d.unit));
+                }
             }
             if (p.time < 0) {
                 out.times = {0.0};

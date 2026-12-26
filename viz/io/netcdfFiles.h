@@ -17,7 +17,8 @@
 //
 // Calls are serialized, as netcdf-c is not thread-safe: do not use it elsewhere at the same time.
 // An HDF5 file can refer to other files on this machine, which are then read as part of it, and its
-// structure is only checked by the HDF5 library: open files from strangers in a separate process.
+// structure is only checked by the libraries: open files from strangers in a separate process. One
+// whose groups are linked in more than one place (a loop, say) ends the process inside netcdf-c.
 //
 #pragma once
 

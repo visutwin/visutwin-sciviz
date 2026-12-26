@@ -200,6 +200,7 @@ Built into `viz/examples/` of the build tree when `VISUTWIN_VIZ_BUILD_EXAMPLES=O
 | `visutwin-fields` | Slice with a line probe, glyphs and an unstructured grid | procedural |
 | `visutwin-flood` | Flood over terrain with GPU marching cubes (`viz/algorithms/gpuMarchingCubes.h`) | user DEM |
 | `visutwin-flywire` | Stream tubes through a fly-brain connectome field | `data/flywire/README.md` |
+| `visutwin-netcdf-viewer` | Any field of a NetCDF or HDF5 file as a volume, slice or map, through its time steps (needs `VISUTWIN_VIZ_NETCDF=ON`) | your file; procedural without one |
 | `visutwin-origin` | Two tiles in a map projection (millions of metres) using 64-bit origins | procedural |
 | `visutwin-multimodal-visual-demo` | Several of the above in one program, plus Hurricane Isabel through time | procedural (Isabel optional) |
 
