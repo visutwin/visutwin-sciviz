@@ -25,7 +25,7 @@
       ]
     },
     "engine": {
-      "description": "The dependencies of visutwin-engine, for building the engine inside this build (-DVISUTWIN_VIZ_ENGINE=FETCH). Not needed with an installed engine, whose dependencies come from the vcpkg tree it was built with. Mirrors visutwin-engine's vcpkg.json with its jolt feature",
+      "description": "The dependencies of visutwin-engine, for building the engine inside this build (-DVISUTWIN_VIZ_ENGINE=FETCH). Not needed with an installed engine, whose dependencies come from the vcpkg tree it was built with. Mirrors visutwin-engine's vcpkg.json with its jolt feature, but for SDL's audio backends on Linux, which the engine does not use: the pipewire port's download no longer matches its hash",
       "dependencies": [
         {
           "name": "spdlog",
@@ -39,8 +39,29 @@
         {
           "name": "sdl3",
           "version>=": "3.4.16",
+          "default-features": false,
           "features": [
-            "vulkan"
+            "vulkan",
+            {
+              "name": "dbus",
+              "platform": "linux"
+            },
+            {
+              "name": "liburing",
+              "platform": "linux"
+            },
+            {
+              "name": "udev",
+              "platform": "linux"
+            },
+            {
+              "name": "wayland",
+              "platform": "linux"
+            },
+            {
+              "name": "x11",
+              "platform": "linux"
+            }
           ]
         },
         {
