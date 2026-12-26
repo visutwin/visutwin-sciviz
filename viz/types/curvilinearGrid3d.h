@@ -38,19 +38,21 @@ namespace vis
 
             [[nodiscard]] size_t size() const { return values.size(); }
 
+            /// Over the finite positions.
             void updateDomain()
             {
-                if (positions.empty()) {
-                    domain = Domain3D{.origin = domain.origin};
-                    return;
-                }
-                Vec3f lo = positions[0];
-                Vec3f hi = positions[0];
+                constexpr float inf = std::numeric_limits<float>::infinity();
+                Vec3f lo{inf, inf, inf}, hi{-inf, -inf, -inf};
                 for (const auto& p : positions) {
+                    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) continue;
                     for (int a = 0; a < 3; ++a) {
                         lo[a] = std::min(lo[a], p[a]);
                         hi[a] = std::max(hi[a], p[a]);
                     }
+                }
+                if (lo[0] > hi[0]) {
+                    domain = Domain3D{.origin = domain.origin};
+                    return;
                 }
                 domain.min = lo;
                 domain.max = hi;

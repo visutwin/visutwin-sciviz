@@ -264,6 +264,154 @@ int main()
         check(!b && has(b.error, "'bad'") && read({.variable = "badly", .coordinates = false}), "disordered coordinates are refused, or left out");
     }
 
+    std::cout << "a climatology\n";
+    {
+        {
+            const Writer w("months.nc");
+            const int m = w.dim("month", 2), z = w.dim("level", 3), y = w.dim("latitude", 4), x = w.dim("longitude", 5), n = w.dim("bnds", 2);
+            const int vm = w.var("month", NC_INT, {m}), vy = w.var("latitude", NC_FLOAT, {y});
+            w.att(vy, "bounds", "lat_bnds");
+            w.var("lat_bnds", NC_DOUBLE, {y, n});
+            const int u = w.var("u", NC_SHORT, {m, z, y, x});
+            w.end();
+            w.put(vm, {1, 7});
+            w.put(vy, {0, 1, 2, 3});
+            w.put(u, numbered(120));
+        }
+        const auto c = readNetcdfContents(file("months.nc"));
+        check(c && c.value->defaultVariable == "u" && c.value->variables[2].name == "lat_bnds" && c.value->variables[2].helper &&
+              !c.value->variables[3].helper, "cell bounds are told from fields");
+        const auto july = readNetcdf(file("months.nc"), {.step = 1});
+        check(july && july.value->volume->dims == Vec3i{5, 4, 3} && july.value->volume->at(0, 0, 0) == 60.0f &&
+              july.value->times == std::vector<double>{1, 7}, "months without a unit are steps in time");
+    }
+
+    std::cout << "two-dimensional coordinates and levels by formula\n";
+    {
+        // A grid of 6 x 5 turned by 30 degrees, on five s-levels; the values are linear in place.
+        constexpr int nx = 6, ny = 5, nz = 5;
+        const auto lon = [](const int i, const int j) { return 10.0 + 0.866 * i - 0.5 * j; };
+        const auto lat = [](const int i, const int j) { return 50.0 + 0.5 * i + 0.866 * j; };
+        const auto bottom = [](const int i, const int j) { return 100.0 + 10.0 * i + 5.0 * j; };
+        const auto eta = [](const int i) { return 0.1 * i; };
+        const auto level = [](const int k) { return -1.0 + 0.25 * k; };
+        const auto stretch = [&](const int k) { return -level(k) * level(k); };
+        const auto write = [&](const std::string& name, const std::string& standard, const std::string& terms, const bool indices) {
+            const Writer w(name);
+            const int z = w.dim("s", nz), y = w.dim("j", ny), x = w.dim("i", nx);
+            const int s = w.var("s", NC_DOUBLE, {z}), cs = w.var("cs", NC_DOUBLE, {z}), hc = w.var("hc", NC_DOUBLE, {}), p0 = w.var("p0", NC_DOUBLE, {}),
+                      h = w.var("h", NC_DOUBLE, {y, x}), e = w.var("eta", NC_DOUBLE, {y, x}), vx = w.var("lon", NC_DOUBLE, {y, x}),
+                      vy = w.var("lat", NC_DOUBLE, {y, x}), v = w.var("v", NC_DOUBLE, {z, y, x}), m = w.var("m", NC_DOUBLE, {y, x});
+            const int i1 = indices ? w.var("i", NC_INT, {x}) : -1, j1 = indices ? w.var("j", NC_INT, {y}) : -1;
+            w.att(s, "standard_name", standard);
+            w.att(s, "formula_terms", terms);
+            w.att(h, "units", "m");
+            w.att(e, "units", "Pa");
+            w.att(vx, "units", "degrees_east");
+            w.att(vy, "units", "degrees_north");
+            for (const int field : {v, m}) w.att(field, "coordinates", "lon lat");
+            w.end();
+            if (indices) {
+                w.put(i1, {1, 2, 3, 4, 5, 6});
+                w.put(j1, {1, 2, 3, 4, 5});
+            }
+            std::vector<double> data[8];
+            for (int k = 0; k < nz; ++k) {
+                data[0].push_back(level(k));
+                data[1].push_back(stretch(k));
+                for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+                    data[6].push_back(k * 100 + j * 10 + i);
+                    if (k > 0) continue;
+                    data[2].push_back(bottom(i, j));
+                    data[3].push_back(eta(i));
+                    data[4].push_back(lon(i, j));
+                    data[5].push_back(lat(i, j));
+                    data[7].push_back(lon(i, j) + 2.0 * lat(i, j));
+                }
+            }
+            w.put(s, data[0]);
+            w.put(cs, data[1]);
+            w.put(hc, {20});
+            w.put(p0, {1000});
+            w.put(h, data[2]);
+            w.put(e, data[3]);
+            w.put(vx, data[4]);
+            w.put(vy, data[5]);
+            w.put(v, data[6]);
+            w.put(m, data[7]);
+        };
+        // Sample (2, 3, 1) against the formula worked out by hand.
+        const double s = level(1), c = stretch(1), depth = bottom(2, 3), e = eta(2);
+        struct Case { const char *file, *standard, *terms; double z; bool down; };
+        const std::string s1 = "s: s C: cs eta: eta depth: h depth_c: hc";
+        const double g1 = 20 * s + (depth - 20) * c;
+        for (const Case& t : {Case{"g2.nc", "ocean_s_coordinate_g2", s1.c_str(), e + (e + depth) * (20 * s + depth * c) / (20 + depth), false},
+                              Case{"g1.nc", "ocean_s_coordinate_g1", s1.c_str(), g1 + e * (1 + g1 / depth), false},
+                              Case{"sigma.nc", "ocean_sigma_coordinate", "sigma: s eta: eta depth: h", e + s * (depth + e), false},
+                              Case{"hybrid.nc", "atmosphere_hybrid_sigma_pressure_coordinate", "a: s b: cs ps: h p0: p0", s * 1000 + c * depth, true}}) {
+            write(t.file, t.standard, t.terms, false);
+            const auto r = readNetcdf(file(t.file), {.variable = "v"});
+            if (!check(r && r.value->curvilinearScalars, std::string(t.standard) + (r ? "" : ": " + r.error))) continue;
+            const auto& g = *r.value->curvilinearScalars;
+            const Vec3f& p = g.positionAt(2, 3, 1);
+            const Vec3d& o = g.domain.origin;
+            check(std::abs(p[0] + o[0] - lon(2, 3)) < 1e-4 && std::abs(p[1] + o[1] - lat(2, 3)) < 1e-4 && std::abs(p[2] + o[2] - t.z) < 1e-3 &&
+                  g.valueAt(2, 3, 1) == 132.0f, "  a sample stands where the formula puts it");
+            check(r.value->axisNames[0] == "lon" && r.value->axisUnits[2] == "m" && r.value->zDown == t.down, "  names, unit and direction");
+        }
+        write("missing-term.nc", "ocean_s_coordinate_g2", "s: s C: cs eta: gone depth: h depth_c: hc", true);
+        const auto partial = readNetcdf(file("missing-term.nc"), {.variable = "v"});
+        check(partial && partial.value->curvilinearScalars && partial.value->curvilinearScalars->domain.max[2] == 0.0f,
+            "a formula without all its terms leaves the levels as they are; plain cell numbers give way");
+        const auto numbers = readNetcdf(file("g2.nc"), {.variable = "v", .coordinates = false});
+        check(numbers && numbers.value->volume && numbers.value->volume->domain.max == Vec3f{5, 4, 4}, "sample numbers when asked for");
+
+        const auto map = readNetcdf(file("g2.nc"), {.variable = "m"});
+        if (check(map && map.value->volume && map.value->volume->dims[2] == 1, "a curved map becomes an even one")) {
+            const Volume3D& v = *map.value->volume;
+            int filled = 0, wrong = 0;
+            for (int j = 0; j < v.dims[1]; ++j) for (int i = 0; i < v.dims[0]; ++i) {
+                const float got = v.at(i, j, 0);
+                if (v.isMissing(size_t(j) * size_t(v.dims[0]) + size_t(i))) continue;
+                ++filled;
+                const double x = v.domain.origin[0] + v.domain.min[0] + i * v.spacing[0], y = v.domain.origin[1] + v.domain.min[1] + j * v.spacing[1];
+                wrong += std::abs(got - (x + 2 * y)) > 1e-3;
+            }
+            check(filled > 5 && filled < v.dims[0] * v.dims[1] && wrong == 0, "  with the values of the places, missing off the grid");
+        }
+        const auto wind = readNetcdfVectors(file("g2.nc"), {"v", "v", ""});
+        check(wind && wind.value->curvilinearVectors && wind.value->curvilinearVectors->valueAt(2, 3, 1) == Vec3f{132, 132, 0} &&
+              asVectorField(*wind.value), "vectors on such a grid");
+        const auto even = asVolume(*readNetcdf(file("g2.nc"), {.variable = "v"}).value);
+        check(even && even->quantity == "v" && even->axisNames[2] == "z", "asVolume keeps the names");
+
+        const auto writeLongitudes = [&](const std::string& name, const std::vector<double>& longitudes, const std::vector<double>& latitudes, const int columns) {
+            const Writer w(name);
+            const int y = w.dim("j", longitudes.size() / size_t(columns)), x = w.dim("i", size_t(columns));
+            const int vx = w.var("lon", NC_DOUBLE, {y, x}), vy = w.var("lat", NC_DOUBLE, {y, x}), v = w.var("v", NC_DOUBLE, {y, x});
+            w.att(vx, "units", "degrees_east");
+            w.att(vy, "units", "degrees_north");
+            w.att(v, "coordinates", "lat lon");
+            w.end();
+            w.put(vx, longitudes);
+            w.put(vy, latitudes);
+            w.put(v, numbered(longitudes.size()));
+        };
+        writeLongitudes("date-line.nc", {178, 179.5, -179, 178.5, -180, -178.5}, {0, 0, 0, 1, 1, 1}, 3);
+        const auto across = readNetcdf(file("date-line.nc"), {});
+        check(across && std::abs(across.value->volume->domain.extentX() - 3.5f) < 1e-4f, "a curved grid across the date line stays whole");
+        std::vector<double> around, ring;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 36; ++i) {
+            around.push_back(std::fmod(i * 10.0 + j, 360.0));
+            ring.push_back(80.0 + 3 * j);
+        }
+        writeLongitudes("ring.nc", around, ring, 36);
+        const auto polar = readNetcdf(file("ring.nc"), {});
+        check(polar && polar.value->volume->domain.extentX() < 361.0f, "one around a pole is cut, not smeared");
+        writeLongitudes("nowhere.nc", std::vector<double>(6, NAN), std::vector<double>(6, 1.0), 3);
+        check(!readNetcdf(file("nowhere.nc"), {}), "coordinates that place nothing are refused");
+    }
+
     std::cout << "groups, chunks and vectors\n";
     {
         {

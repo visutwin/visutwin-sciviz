@@ -8,12 +8,15 @@
 //
 //   const auto t = readNetcdf("ocean.nc", {.variable = "temperature", .step = 3});
 //   if (!t) return report(t.error);
-//   auto volume = t.value->volume ? t.value->volume : resampleToVolume(*t.value->rectilinearScalars);
+//   auto volume = asVolume(*t.value);
 //
 // Which dimension is x, y, z or time follows the CF conventions (axis, standard_name, units), then
 // common names, then the order in the file (the last is x). Coordinates are the file's own, turned
-// to ascend; no map projection is applied, and two-dimensional coordinates are not used. Packed
-// values are unpacked; fill values, values outside the valid range and NaN are missing.
+// to ascend; no map projection is applied. Where a dimension has none, the two-dimensional
+// longitudes and latitudes the variable names are used, and levels that follow the ground or the
+// sea floor (formula_terms: ocean sigma and s-coordinates, atmosphere hybrid sigma pressure) are
+// placed by their formula. Packed values are unpacked; fill values, values outside the valid range
+// and NaN are missing.
 //
 // Calls are serialized, as netcdf-c is not thread-safe: do not use it elsewhere at the same time.
 // An HDF5 file can refer to other files on this machine, which are then read as part of it, and its
@@ -30,6 +33,7 @@
 #include <vector>
 
 #include "ioCommon.h"
+#include "../types/curvilinearGrid3d.h"
 #include "../types/rectilinearGrid3d.h"
 #include "../types/vectorField3d.h"
 #include "../volume.h"
@@ -44,12 +48,13 @@ namespace vis::io
         std::vector<std::string> dims;   ///< Slowest first; "phony_dim_0", ... where HDF5 has no names.
         std::vector<size_t> shape;
         bool field = false;        ///< readNetcdf() reads it without NetcdfSelection::at.
+        bool helper = false;       ///< Other variables name it as their coordinates or cell bounds.
     };
 
     struct NetcdfContents
     {
         std::vector<NetcdfVariable> variables;
-        std::string defaultVariable;   ///< The first field with the most axes; empty when there is none.
+        std::string defaultVariable;   ///< The first field with the most axes that is no helper; empty when there is none.
     };
 
     struct NetcdfSelection
@@ -62,8 +67,9 @@ namespace vis::io
         bool coordinates = true;
     };
 
-    /// Evenly spaced data is a volume or a vectorField, other data rectilinear with NaN for missing
-    /// samples. A flat map is one sample deep; an unevenly spaced one is resampled to a volume.
+    /// Evenly spaced data is a volume or a vectorField, other data rectilinear or, placed by
+    /// two-dimensional coordinates or a formula, curvilinear, with NaN for missing samples. A flat
+    /// map is one sample deep; an unevenly spaced one is resampled to a volume.
     struct NetcdfData
     {
         std::string variable;
@@ -77,7 +83,14 @@ namespace vis::io
         std::shared_ptr<VectorField3D> vectorField;
         std::shared_ptr<RectilinearScalarField3D> rectilinearScalars;
         std::shared_ptr<RectilinearVectorField3D> rectilinearVectors;
+        std::shared_ptr<CurvilinearScalarField3D> curvilinearScalars;
+        std::shared_ptr<CurvilinearVectorField3D> curvilinearVectors;
     };
+
+    /// The scalars read, resampled when they are not evenly spaced; null when there are none.
+    [[nodiscard]] std::shared_ptr<Volume3D> asVolume(const NetcdfData& data);
+    /// The vectors read, likewise.
+    [[nodiscard]] std::shared_ptr<VectorField3D> asVectorField(const NetcdfData& data);
 
     /// The numeric variables of every group.
     [[nodiscard]] Result<NetcdfContents> readNetcdfContents(const std::string& path);
@@ -86,7 +99,8 @@ namespace vis::io
 
     /// The x, y and z components from three variables on the same grid (an empty z is zero), or from
     /// the first alone when it has a dimension of three components. NetcdfSelection::variable is
-    /// not used. A vector with a missing component is zero.
+    /// not used. A vector with a missing component is zero. Components are taken as they are: those
+    /// along the lines of a curved grid are not turned to east and north.
     [[nodiscard]] Result<NetcdfData> readNetcdfVectors(const std::string& path, const std::array<std::string, 3>& components,
         const NetcdfSelection& select = {});
 }

@@ -28,12 +28,16 @@ namespace vis
     [[nodiscard]] Vec3i resampleDims(const RectilinearScalarField3D& grid, size_t maxPoints = kResampleMaxPoints);
     [[nodiscard]] Vec3i resampleDims(const RectilinearVectorField3D& grid, size_t maxPoints = kResampleMaxPoints);
 
-    /// Curvilinear: as many points as the grid has, spaced evenly over its box.
+    /// Curvilinear: as many points as the grid has, spaced evenly over its box. A grid of upright
+    /// columns (each with one x and y, as ocean and weather models have) is instead as fine in z as
+    /// its median layer, up to 256: its z is often of another unit.
     [[nodiscard]] Vec3i resampleDims(const CurvilinearScalarField3D& grid, size_t maxPoints = kResampleMaxPoints);
     [[nodiscard]] Vec3i resampleDims(const CurvilinearVectorField3D& grid, size_t maxPoints = kResampleMaxPoints);
 
     /// Null for an invalid grid or dims below 2. `dims` {0, 0, 0} picks resampleDims(grid).
-    /// A curvilinear grid's samples outside its cells are missing (volumes) or zero (vectors).
+    /// A curvilinear grid's samples outside its cells are missing (volumes) or zero (vectors); in
+    /// upright columns, those within half a step of a column's ends take the end's value, so that
+    /// thin columns are not lost. Points with a non-finite position have no cells.
     [[nodiscard]] std::shared_ptr<Volume3D> resampleToVolume(const RectilinearScalarField3D& grid, Vec3i dims = {0, 0, 0});
     [[nodiscard]] std::shared_ptr<Volume3D> resampleToVolume(const CurvilinearScalarField3D& grid, Vec3i dims = {0, 0, 0});
     [[nodiscard]] std::shared_ptr<VectorField3D> resampleToVectorField(const RectilinearVectorField3D& grid, Vec3i dims = {0, 0, 0});

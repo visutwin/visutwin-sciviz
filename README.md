@@ -41,7 +41,7 @@ Five CMake targets, from least dependent to most. Link the one you need; each pu
 |---|---|---|---|
 | `visutwin::viz-insitu` | header-only | C++23 stdlib, POSIX, nlohmann-json | In-situ coupling API: publish volumes, fields, sensors and meshes per timestep; shared-memory and TCP transports; JSON-RPC control channel |
 | `visutwin::viz-core` | static | C++23 stdlib | CPU algorithms and I/O: marching cubes, flying edges, contours, cutting planes, integral lines, FTLE, LIC, hyperstreamlines, mesh/cell filters, rectilinear/curvilinear resampling, VTK legacy/XML and gzip NRRD readers & writers |
-| `visutwin::viz-netcdf` | static, optional | `viz-core`, netcdf-c | NetCDF (classic and netCDF-4) and HDF5 reader: CF axes and time steps, packed and missing values |
+| `visutwin::viz-netcdf` | static, optional | `viz-core`, netcdf-c | NetCDF (classic and netCDF-4) and HDF5 reader: CF axes and time steps, two-dimensional coordinates and terrain-following levels, packed and missing values |
 | `visutwin::viz` | static | `visutwin-engine` | Scene components (`VolumeRender`, `Isosurface` and `Slice` with optional surface LIC, `Streamlines`, `Pathlines`, `Streaklines`, `Particles`, `StreamSurface`, `Hyperstreamlines`, `Glyphs`, `Probe`, `DerivedField` for Q/λ₂/FTLE, `TimeSeriesSource`, `DataSetSource`, `OriginPlacement`, `UnstructuredGrid`, `ColorLegend`, `VolumeAxes`) and GPU bridges |
 | `visutwin::viz-c` | shared | shared `visutwin-engine` | C API (`<visutwin/viz.h>`, `vtv_*`): the same components and data from C, Julia or Python |
 

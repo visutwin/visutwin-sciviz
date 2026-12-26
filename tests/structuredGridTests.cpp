@@ -13,6 +13,7 @@
 #include <random>
 #include <string>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 #include "support/check.h"
@@ -201,6 +202,45 @@ int main()
         while (v && firstOutside < v->missing.size() && !v->missing[firstOutside]) ++firstOutside;
         check(f && f->valid() && v && firstOutside < f->values.size() && f->values[firstOutside] == Vec3f{0, 0, 0},
             "its vectors, zero outside the cells");
+    }
+
+    std::cout << "\nupright columns\n";
+    {
+        // Turned in x and y over a sloping floor, 1000 times deeper than wide; downwards, too.
+        for (const bool down : {false, true}) {
+            CurvilinearScalarField3D g;
+            g.dims = {12, 9, 6};
+            for (int k = 0; k < 6; ++k) for (int j = 0; j < 9; ++j) for (int i = 0; i < 12; ++i) {
+                const float x = 0.8f * float(i) - 0.6f * float(j), y = 0.6f * float(i) + 0.8f * float(j);
+                const float z = -(2000.0f + 700.0f * float(i)) * float(down ? k : 5 - k) / 5.0f;
+                g.positions.push_back({x, y, z});
+                g.values.push_back(x + 2.0f * y + 0.001f * z);
+            }
+            const float none = std::numeric_limits<float>::quiet_NaN();
+            for (int k = 0; k < 6; ++k) g.positions[g.index(4, 4, k)] = {none, none, none};
+            for (int k = 0; k < 6; ++k) g.values[g.index(8, 5, k)] = none;
+            g.updateDomain();
+            const Vec3i d = resampleDims(g);
+            const auto v = resampleToVolume(g);
+            if (!check(v && v->dims == d && d[2] > 6 && d[2] <= 256, "a sensible size")) continue;
+            size_t inside = 0, wrong = 0, holes = 0;
+            for (int k = 0; k < d[2]; ++k) for (int j = 0; j < d[1]; ++j) for (int i = 0; i < d[0]; ++i) {
+                const Vec3f p{v->domain.min[0] + float(i) * v->spacing[0], v->domain.min[1] + float(j) * v->spacing[1],
+                    v->domain.min[2] + float(k) * v->spacing[2]};
+                const float a = 0.8f * p[0] + 0.6f * p[1], b = -0.6f * p[0] + 0.8f * p[1];   // i and j
+                const bool missing = !v->missing.empty() && v->missing[size_t(k * d[1] + j) * size_t(d[0]) + size_t(i)];
+                const float floor = -(2000.0f + 700.0f * a), margin = v->spacing[2];
+                const bool in = a > 0.01f && a < 10.99f && b > 0.01f && b < 7.99f && p[2] > floor + margin;
+                const bool out = a < -0.01f || a > 11.01f || b < -0.01f || b > 8.01f || p[2] < floor - margin;
+                const bool hole = (a > 3.01f && a < 4.99f && b > 3.01f && b < 4.99f) || (a > 7.01f && a < 8.99f && b > 4.01f && b < 5.99f);
+                const bool nearHole = (a > 2.99f && a < 5.01f && b > 2.99f && b < 5.01f) || (a > 6.99f && a < 9.01f && b > 3.99f && b < 6.01f);
+                if (out) wrong += !missing;
+                else if (in && hole) { wrong += !missing; ++holes; }
+                else if (in && !nearHole) { wrong += missing || !near(v->at(i, j, k), p[0] + 2.0f * p[1] + 0.001f * p[2], 2e-2f); ++inside; }
+            }
+            check(inside > 200 && holes > 0 && wrong == 0, std::string(down ? "downwards" : "upwards") + ": exact in the cells (" + std::to_string(inside) +
+                "), missing outside, without a position and at missing values; wrong " + std::to_string(wrong));
+        }
     }
 
     return finish("structured-grid");

@@ -35,7 +35,6 @@
 
 #include "core/log.h"
 #include "exampleApp.h"
-#include "../algorithms/resampleGrid3d.h"
 #include "../components/colorLegend.h"
 #include "../components/isosurface.h"
 #include "../components/slice.h"
@@ -175,14 +174,12 @@ namespace
             return out;
         }
         out.data = read.value;
-        out.volume = out.data->volume ? out.data->volume : vis::resampleToVolume(*out.data->rectilinearScalars);
+        out.volume = vis::io::asVolume(*out.data);
         if (!out.volume) {
             out.error = "'" + out.data->variable + "' could not be resampled to an even grid";
             return out;
         }
         // Drawn in the scene's units: opacity and shading need sides of one kind of length.
-        out.volume->quantity = out.data->variable;
-        out.volume->unit = out.data->unit;
         out.fileBox = out.volume->domain;
         const Vector3 half = drawnSides(*out.volume, out.data->axisUnits) * 0.5f;
         out.volume->domain = {{-half.getX(), -half.getY(), -half.getZ()}, {half.getX(), half.getY(), half.getZ()}};
@@ -193,10 +190,10 @@ namespace
         return out;
     }
 
-    std::string number(const double value)
+    std::string number(const double value, const int digits = 6)
     {
         char text[32];
-        std::snprintf(text, sizeof(text), "%.6g", value);
+        std::snprintf(text, sizeof(text), "%.*g", digits, value);
         return text;
     }
 
@@ -206,7 +203,7 @@ namespace
         if (data.timeUnit.empty() || step >= data.times.size()) return count;
         // As the file says it: a model's calendar need not be ours.
         const size_t since = data.timeUnit.find(" since ");
-        return count + ": " + number(data.times[step]) + " " + data.timeUnit.substr(0, since) +
+        return count + ": " + number(data.times[step], 12) + " " + data.timeUnit.substr(0, since) +
                (since == std::string::npos ? "" : data.timeUnit.substr(since));
     }
 }
@@ -256,7 +253,7 @@ int main(const int argc, char** argv)
         for (size_t d = 0; d < v.dims.size(); ++d) shape += (d ? ", " : "") + v.dims[d] + " = " + std::to_string(v.shape[d]);
         spdlog::info("  {} ({}){}{}", v.name, shape, v.unit.empty() ? "" : " [" + v.unit + "]", v.description.empty() ? "" : ": " + v.description);
         const bool picked = std::any_of(v.dims.begin(), v.dims.end(), [&](const std::string& d) { return at.contains(d); });
-        if (!v.field && !picked && v.name != wantedVariable) continue;
+        if (((!v.field && !picked) || v.helper) && v.name != wantedVariable) continue;
         if (v.name == wantedVariable) variable = fields.size();
         fields.push_back(v);
     }
@@ -405,7 +402,7 @@ int main(const int argc, char** argv)
         if (newField) {
             const auto [low, high] = frame.volume->valueRange();
             spdlog::info("{}: {} x {} x {}, {} to {} {}{}, {} step(s)", v.name, frame.volume->dims[0], frame.volume->dims[1],
-                frame.volume->dims[2], low, high, v.unit, frame.data->volume ? "" : " (resampled from uneven spacing)", frame.data->times.size());
+                frame.volume->dims[2], low, high, v.unit, frame.data->volume ? "" : " (resampled)", frame.data->times.size());
         }
     };
     show(true);

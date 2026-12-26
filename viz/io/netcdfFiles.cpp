@@ -16,6 +16,7 @@
 #include <optional>
 #include <new>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -383,7 +384,7 @@ namespace vis::io
             if (oneOf(name, {"y", "lat", "latitude", "south_north", "ny", "yc", "northing"})) return Role::Y;
             if (oneOf(name, {"z", "lev", "level", "levels", "plev", "pressure", "depth", "height", "altitude", "bottom_top", "nz", "zc"}))
                 return Role::Z;
-            if (oneOf(name, {"t", "time", "nt"})) return Role::Time;
+            if (oneOf(name, {"t", "nt", "date", "year", "month", "day", "hour", "season"}) || name.ends_with("time")) return Role::Time;
             return Role::None;
         }
 
@@ -605,6 +606,285 @@ namespace vis::io
             return g;
         }
 
+        /// A variable over any of a plan's axes: constant along those it does not have.
+        struct Term
+        {
+            std::vector<double> data;
+            size_t stride[3] = {0, 0, 0};
+
+            [[nodiscard]] double at(const size_t i, const size_t j, const size_t k) const
+            {
+                return data[i * stride[0] + j * stride[1] + k * stride[2]];
+            }
+        };
+
+        /// The variable of a name, from a group upwards.
+        std::optional<Variable> nearest(int group, const std::string& name)
+        {
+            for (int depth = 0; depth <= kMaxGroupDepth; ++depth) {
+                Variable v{group, -1, name};
+                if (nc_inq_varid(group, name.c_str(), &v.id) == NC_NOERR && numeric(typeOf(v))) return v;
+                if (nc_inq_grp_parent(group, &group) != NC_NOERR) break;
+            }
+            return std::nullopt;
+        }
+
+        /// Nothing when it varies along a dimension the plan does not have.
+        std::optional<Term> readTerm(const Variable& v, const Plan& p, const File& file)
+        {
+            const auto ids = dimsOf(v);
+            std::vector<size_t> start(ids.size(), 0), count(ids.size(), 1);
+            Term out;
+            size_t total = 1;
+            for (size_t n = ids.size(); n-- > 0;) {
+                const auto dim = std::find_if(p.dims.begin(), p.dims.end(), [&](const Dim& d) { return d.id == ids[n]; });
+                if (dim == p.dims.end()) {
+                    size_t length = 0;
+                    need(nc_inq_dimlen(v.group, ids[n], &length), "variable '" + v.name + "'");
+                    if (length != 1) return std::nullopt;
+                    continue;
+                }
+                const int at = int(dim - p.dims.begin()), a = p.axisOf(at);
+                if (dim->length == 0) return std::nullopt;
+                if (a < 0) {
+                    start[n] = p.index[size_t(at)];
+                    continue;
+                }
+                if (out.stride[a] != 0 || dim->length > kMaxSamples / total) return std::nullopt;
+                count[n] = dim->length;
+                out.stride[a] = total;
+                total *= dim->length;
+            }
+            (void)checkedChunks(v, total, file);
+            out.data.resize(total);
+            need(nc_get_vara_double(v.group, v.id, start.data(), count.data(), out.data.data()), "variable '" + v.name + "'");
+            const Unpacker unpack(v, file.id);
+            for (double& x : out.data) x = unpack(x);
+            return out;
+        }
+
+        std::vector<std::string> words(const std::string& s)
+        {
+            std::vector<std::string> out;
+            std::istringstream in(s);
+            for (std::string w; in >> w;) out.push_back(w);
+            return out;
+        }
+
+        /// Heights or pressures by a CF formula (conventions, appendix D).
+        class Levels
+        {
+        public:
+            /// Of the plan's z dimension; nothing without a formula known here and all its terms.
+            static std::optional<Levels> of(const Plan& p, const File& file)
+            {
+                if (p.axis[2] < 0 || !p.dims[size_t(p.axis[2])].coordinate) return std::nullopt;
+                const Variable& z = *p.dims[size_t(p.axis[2])].coordinate;
+                const std::string standard = lower(text(z.group, z.id, "standard_name"));
+                Levels out;
+                const char* height = "depth";   // the term with the levels' unit
+                if (standard == "ocean_sigma_coordinate") out._formula = Formula::OceanSigma;
+                else if (standard == "ocean_s_coordinate_g1") out._formula = Formula::OceanS1;
+                else if (standard == "ocean_s_coordinate_g2") out._formula = Formula::OceanS2;
+                else if (standard == "atmosphere_hybrid_sigma_pressure_coordinate") {
+                    out._formula = Formula::HybridPressure;
+                    height = "ps";
+                } else return std::nullopt;
+
+                const auto list = words(text(z.group, z.id, "formula_terms"));
+                for (size_t i = 0; i + 1 < list.size(); i += 2) {
+                    if (!list[i].ends_with(':')) return std::nullopt;
+                    const auto v = nearest(z.group, list[i + 1]);
+                    auto term = v ? readTerm(*v, p, file) : std::nullopt;
+                    if (!term) return std::nullopt;
+                    const std::string name = list[i].substr(0, list[i].size() - 1);
+                    if (name == height) out.unit = text(v->group, v->id, "units");
+                    out._terms[name] = std::move(*term);
+                }
+                const auto all = [&](const std::initializer_list<const char*> names) {
+                    return std::all_of(names.begin(), names.end(), [&](const char* n) { return out._terms.contains(n); });
+                };
+                bool complete = false;
+                switch (out._formula) {
+                case Formula::OceanSigma: complete = all({"sigma", "eta", "depth"}); break;
+                case Formula::OceanS1:
+                case Formula::OceanS2: complete = all({"s", "C", "eta", "depth", "depth_c"}); break;
+                case Formula::HybridPressure: complete = all({"b", "ps"}) && (all({"ap"}) || all({"a", "p0"})); break;
+                }
+                if (!complete) return std::nullopt;
+                out.pressure = out._formula == Formula::HybridPressure;
+                return out;
+            }
+
+            [[nodiscard]] double at(const size_t i, const size_t j, const size_t k) const
+            {
+                const auto term = [&](const char* name) { return _terms.find(name)->second.at(i, j, k); };
+                if (_formula == Formula::HybridPressure) {
+                    return (_terms.contains("ap") ? term("ap") : term("a") * term("p0")) + term("b") * term("ps");
+                }
+                const double depth = term("depth");
+                double eta = term("eta");
+                if (std::isnan(eta)) eta = 0.0;   // on land
+                if (_formula == Formula::OceanSigma) return eta + term("sigma") * (depth + eta);
+                const double s = term("s"), c = term("C"), critical = term("depth_c");
+                if (_formula == Formula::OceanS1) {
+                    const double level = critical * s + (depth - critical) * c;
+                    return level + eta * (1.0 + level / depth);
+                }
+                return eta + (eta + depth) * (critical * s + depth * c) / (critical + depth);
+            }
+
+            std::string unit;
+            bool pressure = false;
+
+        private:
+            enum class Formula : uint8_t { OceanSigma, OceanS1, OceanS2, HybridPressure };
+            Formula _formula = Formula::OceanSigma;
+            std::map<std::string, Term, std::less<>> _terms;
+        };
+
+        /// Longitudes made continuous where the grid passes the date line. A grid around a pole
+        /// cannot be: there the points along the cut lose their position.
+        void joinLongitudes(std::vector<double>& x, const size_t nx, const size_t ny)
+        {
+            std::vector<double> joined = x;
+            const auto near = [](const double value, const double to) {
+                return std::isfinite(value) && std::isfinite(to) ? value - 360.0 * std::round((value - to) / 360.0) : value;
+            };
+            double row = kNaN;
+            for (size_t j = 0; j < ny; ++j) {
+                double last = row;
+                bool first = true;
+                for (size_t i = 0; i < nx; ++i) {
+                    double& value = joined[j * nx + i];
+                    if (!std::isfinite(value)) continue;
+                    value = near(value, last);
+                    last = value;
+                    if (first) row = value;
+                    first = false;
+                }
+            }
+            const auto torn = [&](const std::vector<double>& v, const size_t a, const size_t b) { return std::abs(v[a] - v[b]) > 180.0; };
+            bool whole = true;
+            for (size_t i = nx; i < joined.size() && whole; ++i) whole = !torn(joined, i, i - nx);
+            if (whole) {
+                x = std::move(joined);
+                return;
+            }
+            for (double& value : x) value = near(value, 0.0);
+            std::vector<size_t> cut;
+            for (size_t j = 0; j < ny; ++j) {
+                for (size_t i = 0; i < nx; ++i) {
+                    const size_t n = j * nx + i;
+                    if ((i > 0 && torn(x, n, n - 1)) || (j > 0 && torn(x, n, n - nx))) cut.push_back(n);
+                }
+            }
+            for (const size_t n : cut) x[n] = kNaN;
+        }
+
+        /// Places a field by two-dimensional coordinates, a formula for its levels, or both.
+        struct Columns
+        {
+            Term x, y;
+            std::vector<double> levels;          ///< Without a formula.
+            std::optional<Levels> formula;
+            std::array<std::string, 3> names, units;   ///< Empty where the dimension's own hold.
+
+            [[nodiscard]] double z(const size_t i, const size_t j, const size_t k) const { return formula ? formula->at(i, j, k) : levels[k]; }
+        };
+
+        /// Nothing when the dimensions' own coordinates do. May turn the plan's x, y and z round to
+        /// the dimensions of the coordinates.
+        std::optional<Columns> columnsOf(const Variable& v, Plan& p, const NetcdfSelection& select, const File& file)
+        {
+            if (!select.coordinates || p.axis[0] < 0 || p.axis[1] < 0) return std::nullopt;
+            Columns out;
+            const auto own = [&](const size_t a) -> const Dim& { return p.dims[size_t(p.axis[a])]; };
+
+            bool curved = false;
+            std::optional<Variable> lon, lat;
+            for (const std::string& name : words(text(v.group, v.id, "coordinates"))) {
+                const auto c = nearest(v.group, name);
+                if (!c || dimsOf(*c).size() < 2) continue;
+                Dim as;
+                as.name = c->name;
+                as.coordinate = c;
+                as.unit = text(c->group, c->id, "units");
+                const Role role = roleOf(as);
+                if (role == Role::X && !lon) lon = c;
+                if (role == Role::Y && !lat) lat = c;
+            }
+            if (lon && lat) {
+                // The two axes they vary along, the later one x.
+                std::vector<int> along;
+                for (const int id : dimsOf(*lon)) {
+                    for (const int axis : p.axis) if (axis >= 0 && p.dims[size_t(axis)].id == id) along.push_back(axis);
+                }
+                // Coordinates that only number the cells give way, as those of tripolar ocean grids.
+                const auto numbered = [&](const int axis) {
+                    const Dim& d = p.dims[size_t(axis)];
+                    return !d.coordinate || ((d.unit.empty() || d.unit == "1") && text(d.coordinate->group, d.coordinate->id, "standard_name").empty());
+                };
+                const bool plain = along.size() == 2 && numbered(along[0]) && numbered(along[1]);
+                if (plain) {
+                    Plan turned = p;
+                    const auto [low, high] = std::minmax(along[0], along[1]);
+                    int third = -1;
+                    for (const int axis : p.axis) if (axis != low && axis != high) third = axis;
+                    turned.axis = {high, low, third};
+                    auto x = readTerm(*lon, turned, file), y = readTerm(*lat, turned, file);
+                    const auto flat = [](const Term& t) { return t.stride[0] && t.stride[1] && !t.stride[2]; };
+                    if (x && y && flat(*x) && flat(*y)) {
+                        curved = true;
+                        p = turned;
+                        out.x = std::move(*x);
+                        out.y = std::move(*y);
+                        out.names = {lon->name, lat->name, ""};
+                        out.units = {text(lon->group, lon->id, "units"), text(lat->group, lat->id, "units"), ""};
+                    }
+                }
+            }
+            if (own(0).length < 2 || own(1).length < 2) return std::nullopt;
+            const bool deep = p.axis[2] >= 0 && own(2).length > 1;
+            if (deep) out.formula = Levels::of(p, file);
+            if (!curved && !out.formula) return std::nullopt;
+
+            const size_t nx = own(0).length, ny = own(1).length, nz = p.axis[2] < 0 ? 1 : own(2).length;
+            if (!curved) {
+                const auto axis = [&](const size_t a) {
+                    Term t;
+                    t.stride[a] = 1;
+                    if (own(a).coordinate) t.data = readCoordinate(own(a), file);
+                    else for (size_t i = 0; i < own(a).length; ++i) t.data.push_back(double(i));
+                    return t;
+                };
+                out.x = axis(0);
+                out.y = axis(1);
+            }
+            if (lower(curved ? out.units[0] : own(0).unit).starts_with("degree")) {
+                if (curved) {
+                    // Rows of x, whichever way the file has them.
+                    std::vector<double> rows(nx * ny);
+                    for (size_t j = 0; j < ny; ++j) for (size_t i = 0; i < nx; ++i) rows[j * nx + i] = out.x.at(i, j, 0);
+                    joinLongitudes(rows, nx, ny);
+                    out.x.data = std::move(rows);
+                    out.x.stride[0] = 1;
+                    out.x.stride[1] = nx;
+                } else {
+                    joinLongitudes(out.x.data, nx, 1);
+                }
+            }
+            if (out.formula) {
+                out.names[2] = out.formula->pressure ? "pressure" : "z";
+                out.units[2] = out.formula->unit;
+            } else if (p.axis[2] >= 0 && own(2).coordinate) {
+                out.levels = readCoordinate(own(2), file);
+            } else {
+                for (size_t k = 0; k < nz; ++k) out.levels.push_back(double(k));
+            }
+            return out;
+        }
+
         /// The samples, x fastest; missing ones NaN.
         std::vector<float> readSamples(const Variable& v, const Plan& p, const Grid& g, const File& file)
         {
@@ -660,6 +940,66 @@ namespace vis::io
             r->updateDomain();
             r->version = Volume3D::nextVersion();
             return r;
+        }
+
+        template <class Curvilinear, class Value>
+        std::shared_ptr<Curvilinear> makeCurvilinear(const Columns& c, const Vec3i dims, std::vector<Value> values)
+        {
+            auto r = std::make_shared<Curvilinear>();
+            r->dims = dims;
+            r->values = std::move(values);
+            const auto each = [&](const auto& visit) {
+                size_t n = 0;
+                for (size_t k = 0; k < size_t(dims[2]); ++k) for (size_t j = 0; j < size_t(dims[1]); ++j) {
+                    for (size_t i = 0; i < size_t(dims[0]); ++i) visit(n++, Vec3d{c.x.at(i, j, k), c.y.at(i, j, k), c.z(i, j, k)});
+                }
+            };
+            const auto placed = [](const Vec3d& p) { return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]); };
+            constexpr double inf = std::numeric_limits<double>::infinity();
+            Vec3d lo{inf, inf, inf}, hi{-inf, -inf, -inf};
+            each([&](size_t, const Vec3d& p) {
+                if (!placed(p)) return;
+                for (size_t a = 0; a < 3; ++a) {
+                    lo[a] = std::min(lo[a], p[a]);
+                    hi[a] = std::max(hi[a], p[a]);
+                }
+            });
+            if (!(lo[0] < hi[0]) || !(lo[1] < hi[1])) throw Failure("the coordinates place nothing: read with coordinates = false");
+            r->domain.origin = pointsOrigin(lo, hi, dims);
+            r->positions.resize(r->values.size());
+            constexpr float none = std::numeric_limits<float>::quiet_NaN();
+            each([&](const size_t n, const Vec3d& p) {
+                const Vec3d& o = r->domain.origin;
+                r->positions[n] = placed(p) ? Vec3f{float(p[0] - o[0]), float(p[1] - o[1]), float(p[2] - o[2])} : Vec3f{none, none, none};
+            });
+            r->updateDomain();
+            r->version = Volume3D::nextVersion();
+            return r;
+        }
+
+        /// A map placed by two-dimensional coordinates, resampled evenly as resampleFlat() does.
+        template <class Curvilinear, class Value, class Resample>
+        std::vector<Value> resampleCurved(Columns c, Grid& g, const std::vector<Value>& values, const Resample& resample)
+        {
+            const double level = c.levels[0];
+            c.levels = {0.0, 1.0};
+            std::vector<Value> twice(values);
+            twice.insert(twice.end(), values.begin(), values.end());
+            const auto field = resample(*makeCurvilinear<Curvilinear>(c, {g.dims[0], g.dims[1], 2}, std::move(twice)));
+            if (!field) throw Failure("the curved grid could not be resampled");
+            const auto& all = [&]() -> const std::vector<Value>& {
+                if constexpr (std::is_same_v<Value, float>) return field->data;
+                else return field->values;
+            }();
+            g.dims = {field->dims[0], field->dims[1], 1};
+            for (size_t a = 0; a < 2; ++a) {
+                const Domain3D& d = field->domain;
+                const double lo = d.origin[a] + double(d.min[a]), hi = d.origin[a] + double(d.max[a]);
+                g.axes[a].resize(size_t(g.dims[a]));
+                for (size_t i = 0; i < g.axes[a].size(); ++i) g.axes[a][i] = lo + (hi - lo) * double(i) / double(g.dims[a] - 1);
+            }
+            g.axes[2] = {std::isfinite(level) ? level : 0.0};
+            return {all.begin(), all.begin() + std::ptrdiff_t(g.count())};
         }
 
         /// A map one sample deep is no rectilinear grid: resampled between two copies of itself.
@@ -725,7 +1065,8 @@ namespace vis::io
             return gridDomain(first, step, g.dims);
         }
 
-        void describe(NetcdfData& out, const Variable& v, const Plan& p, const NetcdfSelection& select, const File& file)
+        void describe(NetcdfData& out, const Variable& v, const Plan& p, const std::optional<Columns>& columns,
+            const NetcdfSelection& select, const File& file)
         {
             out.variable = v.name;
             out.unit = text(v.group, v.id, "units");
@@ -738,6 +1079,14 @@ namespace vis::io
                     const std::string positive = lower(text(d.coordinate->group, d.coordinate->id, "positive"));
                     out.zDown = positive == "down" || (positive.empty() && isPressure(d.unit));
                 }
+            }
+            if (columns) {
+                for (size_t a = 0; a < 3; ++a) {
+                    if (columns->names[a].empty()) continue;
+                    out.axisNames[a] = columns->names[a];
+                    out.axisUnits[a] = columns->units[a];
+                }
+                if (columns->formula) out.zDown = columns->formula->pressure;
             }
             if (p.time < 0) {
                 out.times = {0.0};
@@ -789,8 +1138,9 @@ namespace vis::io
                     item.shape.push_back(d.length);
                 }
                 item.field = p.error.empty();
+                item.helper = helpers.contains(v.name.substr(v.name.rfind('/') + 1));
                 const size_t axes = size_t(3 - std::count(p.axis.begin(), p.axis.end(), -1));
-                if (item.field && axes > most && !helpers.contains(v.name.substr(v.name.rfind('/') + 1))) {
+                if (item.field && !item.helper && axes > most) {
                     most = axes;
                     out.defaultVariable = v.name;
                 }
@@ -819,6 +1169,34 @@ namespace vis::io
         }
     }
 
+    std::shared_ptr<Volume3D> asVolume(const NetcdfData& data)
+    {
+        if (data.volume) return data.volume;
+        auto v = data.rectilinearScalars ? resampleToVolume(*data.rectilinearScalars)
+                 : data.curvilinearScalars ? resampleToVolume(*data.curvilinearScalars) : nullptr;
+        if (v) {
+            v->quantity = data.variable;
+            v->unit = data.unit;
+            v->axisNames = data.axisNames;
+            v->axisUnits = data.axisUnits;
+        }
+        return v;
+    }
+
+    std::shared_ptr<VectorField3D> asVectorField(const NetcdfData& data)
+    {
+        if (data.vectorField) return data.vectorField;
+        auto f = data.rectilinearVectors ? resampleToVectorField(*data.rectilinearVectors)
+                 : data.curvilinearVectors ? resampleToVectorField(*data.curvilinearVectors) : nullptr;
+        if (f) {
+            f->quantity = data.variable;
+            f->unit = data.unit;
+            f->axisNames = data.axisNames;
+            f->axisUnits = data.axisUnits;
+        }
+        return f;
+    }
+
     Result<NetcdfContents> readNetcdfContents(const std::string& path)
     {
         return guarded<NetcdfContents>(path, [](const File& file, NetcdfContents& out) { out = contentsOf(variablesOf(file)); });
@@ -832,13 +1210,21 @@ namespace vis::io
             if (name.empty()) name = contentsOf(variables).defaultVariable;
             if (name.empty()) throw Failure("there is no variable of two or three axes");
             const Variable v = find(variables, name);
-            const Plan p = planOf(v, select);
+            Plan p = planOf(v, select);
             if (!p.error.empty()) throw Failure(p.error);
-            describe(out, v, p, select, file);
+            const auto columns = columnsOf(v, p, select, file);
+            describe(out, v, p, columns, select, file);
 
-            Grid g = gridOf(p, select.coordinates, file);
+            Grid g = gridOf(p, select.coordinates && !columns, file);
             auto samples = readSamples(v, p, g, file);
-            if (!g.even) {
+            if (columns) {
+                if (g.dims[2] > 1) {
+                    out.curvilinearScalars = makeCurvilinear<CurvilinearScalarField3D>(*columns, g.dims, std::move(samples));
+                    return;
+                }
+                samples = resampleCurved<CurvilinearScalarField3D>(*columns, g, samples,
+                    [](const CurvilinearScalarField3D& r) { return resampleToVolume(r); });
+            } else if (!g.even) {
                 if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
                     out.rectilinearScalars = makeRectilinear<RectilinearScalarField3D>(g, std::move(samples));
                     return;
@@ -885,18 +1271,23 @@ namespace vis::io
             }
 
             Grid g;
+            std::optional<Columns> columns;
             std::vector<Vec3f> values;
             for (size_t c = 0; c < 3; ++c) {
                 if (!one && components[c].empty()) continue;
                 const Variable v = one ? first : find(variables, components[c]);
-                const Plan p = planOf(v, select, one ? std::optional(std::pair{*componentDim, c}) : std::nullopt);
+                Plan p = planOf(v, select, one ? std::optional(std::pair{*componentDim, c}) : std::nullopt);
                 if (!p.error.empty()) throw Failure(p.error);
-                Grid own = gridOf(p, select.coordinates, file);
+                auto place = columnsOf(v, p, select, file);
+                Grid own = gridOf(p, select.coordinates && !place, file);
+                const bool alike = place.has_value() == columns.has_value() &&
+                                   (!place || (place->x.data == columns->x.data && place->y.data == columns->y.data));
                 if (c == 0) {
-                    describe(out, v, p, select, file);
+                    describe(out, v, p, place, select, file);
                     g = own;
+                    columns = std::move(place);
                     values.assign(g.count(), Vec3f{0.0f, 0.0f, 0.0f});
-                } else if (own.dims != g.dims || !std::equal(own.axes, own.axes + 3, g.axes)) {
+                } else if (!alike || own.dims != g.dims || !std::equal(own.axes, own.axes + 3, g.axes)) {
                     throw Failure("'" + v.name + "' is not on the grid of '" + first.name + "' (a staggered grid?)");
                 }
                 const auto samples = readSamples(v, p, own, file);
@@ -906,7 +1297,14 @@ namespace vis::io
                 if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) v = {0.0f, 0.0f, 0.0f};
             }
 
-            if (!g.even) {
+            if (columns) {
+                if (g.dims[2] > 1) {
+                    out.curvilinearVectors = makeCurvilinear<CurvilinearVectorField3D>(*columns, g.dims, std::move(values));
+                    return;
+                }
+                values = resampleCurved<CurvilinearVectorField3D>(*columns, g, values,
+                    [](const CurvilinearVectorField3D& r) { return resampleToVectorField(r); });
+            } else if (!g.even) {
                 if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
                     out.rectilinearVectors = makeRectilinear<RectilinearVectorField3D>(g, std::move(values));
                     return;
