@@ -12,12 +12,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace vis::io
@@ -92,6 +94,11 @@ namespace vis::io
     /// The whole file, or nothing when it cannot be read.
     inline std::optional<std::vector<uint8_t>> readFile(const std::string& path)
     {
+        // Linux opens a directory as a file of 2^63 - 1 bytes.
+        std::error_code ec;
+        if (std::filesystem::is_directory(path, ec)) {
+            return std::nullopt;
+        }
         std::ifstream in(path, std::ios::binary);
         if (!in) {
             return std::nullopt;

@@ -97,24 +97,6 @@ namespace vis
             return !token.empty() && stop == token.c_str() + token.size() && std::isfinite(out);
         }
 
-        [[nodiscard]] inline std::vector<uint8_t> readEntireFile(const std::string& path)
-        {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) return {};
-
-            const std::streamoff end = file.tellg();
-            if (end <= 0) return {};   // -1: not a seekable file
-            const auto fileSize = static_cast<size_t>(end);
-
-            file.seekg(0, std::ios::beg);
-            std::vector<uint8_t> buffer(fileSize);
-            if (!file.read(reinterpret_cast<char*>(buffer.data()),
-                           static_cast<std::streamsize>(fileSize))) {
-                return {};
-            }
-            return buffer;
-        }
-
         /// Parse the PVM header and voxel data from a raw byte buffer.
         ///
         /// Matches the reference readPVMvolume format:
@@ -337,7 +319,7 @@ namespace vis
     {
         PvmLoadResult result;
 
-        auto fileData = detail_pvm::readEntireFile(path);
+        auto fileData = io::readFile(path).value_or(std::vector<uint8_t>{});
         if (fileData.empty()) {
             result.error = "Cannot open or read file: " + path;
             report::error("[PVM] {}", result.error);

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "support/check.h"
+#include "viz/io/ioCommon.h"
 #include "viz/io/volumeFiles.h"
 #include "viz/io/vtkLegacy.h"
 #include "viz/io/vtkXml.h"
@@ -303,7 +304,7 @@ int main()
         check(refused("comp.pvm", "PVM\n2 2 1\n2147483647\nxxxx") && refused("short.pvm", "PVM\n2 2 1\n2\nxxxxxxx"),
             "and components the payload cannot hold");
         check(refused("empty.pvm", "") && refused("head.pvm", "PVM\n2 2 1\n1\n"), "an empty file and a bare header are refused");
-        check(!loadPvm(file("sub")).success, "and a directory");
+        check(!loadPvm(file("sub")).success && !vis::io::readFile(file("sub")), "and a directory");
     }
 
     std::cout << "\nESRI ASCII grid\n";

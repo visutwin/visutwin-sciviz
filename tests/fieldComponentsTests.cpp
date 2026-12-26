@@ -1091,7 +1091,7 @@ int main()
             "the volume taken away, nothing is drawn: not the old isosurface either");
         cloud->setVolume(ramp());
         engine->update(frame);
-        check(render->meshInstances()[0]->visible(), "given one again, it draws again");
+        check(!render->meshInstances().empty() && render->meshInstances()[0]->visible(), "given one again, it draws again");
     }
 
     std::cout << "\nGPU representations of data that cannot have one\n";

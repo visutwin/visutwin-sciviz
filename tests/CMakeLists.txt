@@ -30,6 +30,17 @@ function(visutwin_viz_add_unit_test target testName source)
     if(ARG_LABELS)
         set_tests_properties(${testName} PROPERTIES LABELS "${ARG_LABELS}")
     endif()
+    if(ARG_ENGINE)
+        visutwin_viz_engine_shaders(${testName})
+    endif()
+endfunction()
+
+# A fetched engine finds its shaders by its own __FILE__, which ccache makes relative when
+# CCACHE_BASEDIR is set, as in CI.
+function(visutwin_viz_engine_shaders testName)
+    if(VISUTWIN_VIZ_ENGINE_FETCHED)
+        set_tests_properties(${testName} PROPERTIES ENVIRONMENT "VISUTWIN_ENGINE_SHADERS=${visutwin-engine_SOURCE_DIR}")
+    endif()
 endfunction()
 
 visutwin_viz_add_unit_test(visutwin-viz-contour-tests contour contourTests.cpp)
@@ -114,9 +125,10 @@ endif()
 if(TARGET visutwin-viz-c)
     add_executable(visutwin-viz-capi-tests vizCapiTests.c)
     set_target_properties(visutwin-viz-capi-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    target_link_libraries(visutwin-viz-capi-tests PRIVATE visutwin-viz-c)
+    target_link_libraries(visutwin-viz-capi-tests PRIVATE visutwin-viz-c $<$<PLATFORM_ID:Linux>:m>)
     add_test(NAME viz-capi COMMAND visutwin-viz-capi-tests)
     set_tests_properties(viz-capi PROPERTIES LABELS engine)
+    visutwin_viz_engine_shaders(viz-capi)
 endif()
 
 # GPU marching cubes on this machine's GPU, in a hidden window (label gpu: needs a device and a
@@ -128,7 +140,7 @@ if(TARGET visutwin-viz)
     if(TARGET visutwin-viz-c)
         add_executable(visutwin-viz-capi-gpu-tests vizCapiGpuTests.c)
         set_target_properties(visutwin-viz-capi-gpu-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-        target_link_libraries(visutwin-viz-capi-gpu-tests PRIVATE visutwin-viz-c)
+        target_link_libraries(visutwin-viz-capi-gpu-tests PRIVATE visutwin-viz-c $<$<PLATFORM_ID:Linux>:m>)
         # The colour legend's text needs a font file, which neither library installs: the engine's
         # Roboto, when a engine checkout sits beside this one. Without it the labels go untested.
         set(_vizTestFont "${VISUTWIN_VIZ_ROOT_DIR}/../visutwin-engine/assets/fonts/roboto-regular.json")

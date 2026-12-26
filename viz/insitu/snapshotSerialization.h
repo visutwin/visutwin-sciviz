@@ -171,7 +171,7 @@ namespace vis
         {
             if (offset > dataLen || count > (dataLen - offset) / sizeof(T)) return false;
             const size_t bytes = count * sizeof(T);
-            std::memcpy(out, data + offset, bytes);
+            if (bytes > 0) std::memcpy(out, data + offset, bytes);   // out may be null for none
             offset += bytes;
             return true;
         }
@@ -666,7 +666,7 @@ namespace vis
         if (!detail::fits(directoryStart, directorySize, len)) return std::nullopt;
 
         std::vector<ChunkDescriptor> descriptors(header.chunkCount);
-        std::memcpy(descriptors.data(), data + directoryStart, directorySize);
+        if (directorySize > 0) std::memcpy(descriptors.data(), data + directoryStart, directorySize);
 
         InSituDataStore::Snapshot snap;
         snap.time = header.time;

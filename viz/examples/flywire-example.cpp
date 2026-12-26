@@ -4,7 +4,7 @@
 //
 // Preprocess first:
 //   python3 tools/flywire/synthesize_synapses.py --count 200000 --out data/flywire/synapses_synthetic.csv
-//   python3 tools/flywire/synapses_to_field.py --in data/flywire/synapses_synthetic.csv \
+//   python3 tools/flywire/synapses_to_field.py --in data/flywire/synapses_synthetic.csv
 //       --out data/flywire/cx_field_128.vf3 --dim 128 --sigma 1.5
 //
 // Controls: LMB/RMB orbit, Shift/MMB pan, wheel zoom, F focus, R reset, N normal debug,

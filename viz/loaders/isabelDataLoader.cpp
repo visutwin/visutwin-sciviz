@@ -94,8 +94,10 @@ namespace vis
 
             const size_t readCount = std::min(fileSize / sizeof(float), expectedCount);
             std::vector<float> data(readCount);
-            file.read(reinterpret_cast<char*>(data.data()),
-                      static_cast<std::streamsize>(readCount * sizeof(float)));
+            if (!file.read(reinterpret_cast<char*>(data.data()),
+                           static_cast<std::streamsize>(readCount * sizeof(float)))) {
+                return {};   // a directory, on Linux
+            }
 
             if (isLittleEndian()) {
                 for (auto& v : data) {
