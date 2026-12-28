@@ -5,12 +5,14 @@
 //
 // Unstructured scalar field (tets, pyramids, wedges, hexes) as an entity component: draws the outer
 // surface coloured by the field, or an isosurface, after an optional threshold and then a plane clip
-// (so interior values show on the cut). Computed on the CPU only when inputs change.
+// (so interior values show on the cut). Computed on the CPU only when inputs change: for a small grid
+// in update(), for a larger one on a worker thread.
 // Registered as "unstructuredGrid".
 //
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -21,8 +23,10 @@
 #include "framework/script/script.h"
 
 #include "parkable.h"
+#include "surfaceWorker.h"
 
 #include "../data/colorScale.h"
+#include "../generators/tubeMeshGenerator.h"   // TubeMesh
 #include "../types/unstructuredGrid3d.h"
 
 namespace visutwin::canvas
@@ -47,7 +51,8 @@ namespace vis
         UnstructuredGrid();
         ~UnstructuredGrid() override;
 
-        /// Null draws nothing. After changing it in place, bump its `version`. `quantity` and
+        /// Null draws nothing. Change it in place only after waitForSurfaceReads()
+        /// (backgroundReads.h), then bump its `version`. `quantity` and
         /// `unit` title a colour legend.
         void setField(std::shared_ptr<const UnstructuredScalarField3D> field, std::string quantity = {}, std::string unit = {});
         [[nodiscard]] const std::shared_ptr<const UnstructuredScalarField3D>& field() const { return _field; }
@@ -94,6 +99,12 @@ namespace vis
 
         [[nodiscard]] float valueMin() const { return _valueMin; }
         [[nodiscard]] float valueMax() const { return _valueMax; }
+        /// A surface is being made on a worker thread, as for all but small grids; the last one is
+        /// drawn meanwhile, and the counts are its.
+        [[nodiscard]] bool computing() const { return _worker.running(); }
+        /// Makes the surface now if it is due, waiting for it: for tests, scripts and still pictures.
+        void computeNow() { refresh(true); }
+
         /// Cut cells count as the tetrahedra they became.
         [[nodiscard]] int cellCount() const { return _cellCount; }
         [[nodiscard]] int shownCellCount() const { return _shownCellCount; }
@@ -103,12 +114,22 @@ namespace vis
         /// The material of the instances this component drew.
         [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
-        void refresh();
+        /// What update() does every frame: draws a surface that is done, and starts on one that is due.
+        void refresh() { refresh(false); }
         void initialize() override;
         void update(float dt) override;
 
     private:
-        void compute();
+        struct Key;
+        struct Surface
+        {
+            TubeMesh mesh;
+            int cellCount = 0, shownCellCount = 0;
+        };
+        void refresh(bool wait);
+        [[nodiscard]] static Surface compute(const UnstructuredScalarField3D& field, const Key& key,
+            std::pair<float, float> window, const std::atomic<bool>& cancel);
+        void draw(const Surface& surface);
         [[nodiscard]] std::pair<float, float> window() const;
 
         std::shared_ptr<const UnstructuredScalarField3D> _field;
@@ -144,6 +165,7 @@ namespace vis
         };
         Key _computed;
         bool _hasComputed = false;
+        detail_components::SurfaceWorker<Surface> _worker;
 
         const UnstructuredScalarField3D* _rangeOf = nullptr;
         uint64_t _rangeVersion = 0;

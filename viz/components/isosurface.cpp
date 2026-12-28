@@ -65,6 +65,11 @@ namespace vis
 
     namespace
     {
+        // Volumes up to these sizes take a few milliseconds at most: less than the frame of delay
+        // a worker adds. The mesh filters cost far more than the extraction.
+        constexpr size_t kInlineSamples = size_t{1} << 19;
+        constexpr size_t kInlineFilteredSamples = size_t{1} << 16;
+
         /// The lit colour times the LIC, read where the fragment lies in the volume's box. The box
         /// is written in: it changes with the volume's, which recompiles the variant, while the
         /// strength is in the texture's values.
@@ -346,9 +351,13 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         _licDrawn = true;
     }
 
-    void Isosurface::refresh()
+    void Isosurface::refresh(const bool wait)
     {
+        if (const auto surface = _worker.take(wait, "isosurface")) {
+            draw(*surface);
+        }
         if (!_volume || !_volume->valid()) {
+            _worker.discard();
             if (_hasExtracted) {
                 clear();
             }
@@ -360,51 +369,60 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         }
         const Key key{_volume.get(), _volume->version, _isovalue, _algorithm, _flipNormals, _clipMin, _clipMax,
             _largestRegions, _smoothing, _reduction};
-        if (_hasExtracted && key == _extracted) {
+        // One extraction at a time; a change meanwhile starts the next when it is done.
+        if ((_hasExtracted && key == _extracted) || _worker.running()) {
             return;
         }
         _extracted = key;
         _hasExtracted = true;
-        extract();
+        const bool filtered = _largestRegions > 0 || _smoothing > 0 || _reduction > 0.0f;
+        if (wait || _volume->data.size() <= (filtered ? kInlineFilteredSamples : kInlineSamples)) {
+            draw(extract(*_volume, key, std::atomic<bool>{false}));
+            return;
+        }
+        _worker.start(_volume, [volume = _volume, key](const std::atomic<bool>& cancel) { return extract(*volume, key, cancel); });
     }
 
-    void Isosurface::extract()
+    IsosurfaceMesh Isosurface::extract(const Volume3D& volume, const Key& key, const std::atomic<bool>& cancel)
     {
-        ++_extractionCount;
-
         MarchingCubesParams params;
-        params.isovalue = _isovalue;
+        params.isovalue = key.isovalue;
         params.computeNormals = true;
         // Normals and fronts face lower values, higher ones when flipped.
-        params.flipNormals = _flipNormals;
-        IsosurfaceMesh surface = _algorithm == Algorithm::MarchingCubes
-            ? MarchingCubes::extract(*_volume, params)
-            : FlyingEdges::extract(*_volume, params);
-        if (_clipMin != Vec3f{0.0f, 0.0f, 0.0f} || _clipMax != Vec3f{1.0f, 1.0f, 1.0f}) {
-            const Domain3D& d = _volume->domain;
+        params.flipNormals = key.flipNormals;
+        IsosurfaceMesh surface = key.algorithm == Algorithm::MarchingCubes
+            ? MarchingCubes::extract(volume, params)
+            : FlyingEdges::extract(volume, params);
+        if (key.clipMin != Vec3f{0.0f, 0.0f, 0.0f} || key.clipMax != Vec3f{1.0f, 1.0f, 1.0f}) {
+            const Domain3D& d = volume.domain;
             Domain3D box = d;
             for (int a = 0; a < 3; ++a) {
                 const float size = d.max[a] - d.min[a];
-                box.min[a] = d.min[a] + size * std::min(_clipMin[a], _clipMax[a]);
-                box.max[a] = d.min[a] + size * std::max(_clipMin[a], _clipMax[a]);
+                box.min[a] = d.min[a] + size * std::min(key.clipMin[a], key.clipMax[a]);
+                box.max[a] = d.min[a] + size * std::max(key.clipMin[a], key.clipMax[a]);
             }
             surface = clipped(surface, box);
         }
-        if (_largestRegions > 0) {
-            surface = keepLargestRegions(surface, static_cast<size_t>(_largestRegions));
+        if (key.largestRegions > 0 && !cancel) {
+            surface = keepLargestRegions(surface, static_cast<size_t>(key.largestRegions));
         }
-        if (_smoothing > 0) {
+        if (key.smoothing > 0 && !cancel) {
             MeshSmoothParams smooth;
-            smooth.iterations = _smoothing;
+            smooth.iterations = key.smoothing;
             smoothMesh(surface, smooth);
             // Smoothed normals come from triangles already wound as asked, so they agree.
         }
-        if (_reduction > 0.0f) {
+        if (key.reduction > 0.0f && !cancel) {
             MeshDecimateParams decimate;
-            decimate.reduction = _reduction;
+            decimate.reduction = key.reduction;
             surface = decimateMesh(surface, decimate);
         }
+        return surface;
+    }
 
+    void Isosurface::draw(const IsosurfaceMesh& surface)
+    {
+        ++_extractionCount;
         _vertexCount = static_cast<int>(surface.vertexCount());
         _triangleCount = static_cast<int>(surface.triangleCount());
         if (surface.empty()) {

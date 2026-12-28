@@ -7,11 +7,13 @@
 // The volume is |p|, so the surface at r is a sphere of radius r; re-extraction must happen only
 // when the isovalue, algorithm or volume changes.
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <variant>
 
 #include "framework/appOptions.h"
@@ -30,6 +32,7 @@
 #include "platform/graphics/vertexBuffer.h"
 
 #include "support/check.h"
+#include "viz/components/backgroundReads.h"
 #include "viz/components/isosurface.h"
 #include "viz/components/vizTypes.h"
 
@@ -61,16 +64,17 @@ namespace
         return e;
     }
 
-    /// |p| on a 33^3 grid over [-1, 1]^3.
-    std::shared_ptr<Volume3D> distanceVolume()
+    /// |p| on an n^3 grid over [-1, 1]^3.
+    std::shared_ptr<Volume3D> distanceVolume(const int n = 33)
     {
+        const float half = static_cast<float>(n - 1) / 2.0f;
         auto v = std::make_shared<Volume3D>();
         v->domain = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
-        v->resize({33, 33, 33});
-        for (int z = 0; z < 33; ++z) {
-            for (int y = 0; y < 33; ++y) {
-                for (int x = 0; x < 33; ++x) {
-                    const float px = -1.0f + x / 16.0f, py = -1.0f + y / 16.0f, pz = -1.0f + z / 16.0f;
+        v->resize({n, n, n});
+        for (int z = 0; z < n; ++z) {
+            for (int y = 0; y < n; ++y) {
+                for (int x = 0; x < n; ++x) {
+                    const float px = -1.0f + x / half, py = -1.0f + y / half, pz = -1.0f + z / half;
                     v->at(x, y, z) = std::sqrt(px * px + py * py + pz * pz);
                 }
             }
@@ -355,6 +359,74 @@ int main()
         check(type->removeFrom(*f) && f->findComponent<RenderComponent>() &&
                   f->findComponent<RenderComponent>()->meshInstances().empty(),
             "and on removal leaves it, emptied of the surface");
+    }
+
+    std::cout << "\na large volume, on a worker thread\n";
+    {
+        Entity* b = addEntity(*engine, "Large");
+        type->addTo(*b);
+        auto* large = dynamic_cast<Isosurface*>(b->script()->get("isosurface"));
+        const auto settle = [&] {
+            for (int i = 0; i < 5000 && large->computing(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                engine->update(frame);
+            }
+        };
+        const auto data = distanceVolume(97);
+        large->setVolume(data);
+        large->setIsovalue(0.5f);
+        engine->update(frame);
+        check(read<bool>(*b, "isosurface.computing") && !drawnMesh(*b) && large->extractionCount() == 0 &&
+                  near(large->valueMax(), std::sqrt(3.0f), 1e-5f),
+            "the first update only starts on the surface; the value range is there at once");
+        settle();
+        check(large->extractionCount() == 1 && isSphere(*b, 0.5f) && outwardShare(*b) == 0.0f && facesAgree(*b),
+            "a later one draws it: the sphere of radius 0.5");
+
+        large->setIsovalue(0.75f);
+        engine->update(frame);
+        check(large->computing() && isSphere(*b, 0.5f), "a new isovalue: the last surface stays meanwhile");
+        large->setIsovalue(0.25f);
+        large->computeNow();
+        check(!large->computing() && large->extractionCount() == 3 && isSphere(*b, 0.25f),
+            "computeNow() waits for the one under way, then makes the one asked for last");
+        large->computeNow();
+        check(large->extractionCount() == 3, "and with nothing due makes none");
+
+        large->setIsovalue(0.6f);
+        engine->update(frame);
+        large->setIsovalue(0.7f);
+        engine->update(frame);
+        settle();
+        check(isSphere(*b, 0.7f), "changed during an extraction, the last value wins");
+
+        large->setIsovalue(0.5f);
+        engine->update(frame);
+        waitForSurfaceReads(data.get());
+        for (float& v : data->data) v *= 2.0f;
+        data->touch();
+        engine->update(frame);
+        settle();
+        check(isSphere(*b, 0.25f), "a volume edited in place after waitForSurfaceReads() is followed");
+
+        const uint64_t before = large->extractionCount();
+        large->setIsovalue(0.6f);
+        engine->update(frame);
+        large->setVolume(nullptr);
+        engine->update(frame);
+        for (int i = 0; i < 5000 && large->computing(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            engine->update(frame);
+        }
+        check(large->extractionCount() == before && !drawnMesh(*b) && large->triangleCount() == 0,
+            "the volume taken away during an extraction, its surface is never drawn");
+
+        large->setVolume(data);
+        large->setSmoothing(5);
+        engine->update(frame);
+        check(large->computing() && type->removeFrom(*b) && !b->script(), "removed during an extraction, it is gone");
+        waitForSurfaceReads(data.get());
+        check(data.use_count() == 1, "and nothing holds the volume");
     }
 
     std::cout << "\nwithout a volume\n";

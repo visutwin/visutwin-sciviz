@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 10
+#define VTV_API_VERSION_MINOR 11
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -67,7 +67,8 @@ typedef struct vtv_volume_desc
 VTV_API vt_status vtv_volume_create(vt_engine* engine, const vtv_volume_desc* desc, vtv_volume* out);
 
 /** Replaces a volume's samples, and its dims and box if they changed: every isosurface
- *  extracting from it shows the new data from its next update. */
+ *  extracting from it shows the new data once it has extracted that (at the next update, or
+ *  isosurface.computing until it has). Waits for an extraction reading the volume now. */
 VTV_API vt_status vtv_volume_update(vt_engine* engine, vtv_volume volume, const vtv_volume_desc* desc);
 
 /** A volume read from a file by extension: .nrrd/.nhdr, .vtk, .vti, .vtr, .vts, .pvm, or Inviwo
@@ -164,6 +165,12 @@ VTV_API vt_status vtv_entity_set_vector_field(vt_engine* engine, vt_entity entit
 /** Computes the entity's derived scalar now if its field or settings changed, waiting for it, and
  *  hands it out. VT_ERROR_NO_TARGET without a derivedField. */
 VTV_API vt_status vtv_derived_field_compute(vt_engine* engine, vt_entity entity);
+
+/** Makes the surfaces of the entity's isosurface and unstructuredGrid now if their data or settings
+ *  changed, waiting for them. Otherwise those of all but small data are made on a worker thread, the
+ *  last ones drawn meanwhile; isosurface.computing and unstructuredGrid.computing say when.
+ *  VT_ERROR_NO_TARGET without either. */
+VTV_API vt_status vtv_entity_compute_surfaces(vt_engine* engine, vt_entity entity);
 
 /** Computes the entity's isosurface LIC now if its volume, field or settings changed, waiting for
  *  it (otherwise it is made on a worker thread; isosurface.licComputing says when). VT_ERROR_NO_TARGET

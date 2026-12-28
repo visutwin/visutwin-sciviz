@@ -6,10 +6,14 @@
 // Missing values in Volume3D and the time-varying scalar samplers: a missing sample must be left
 // out of interpolation, the value range and isosurfaces, even when its sentinel lies in range.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "support/check.h"
 #include "viz/algorithms/flyingEdges3d.h"
@@ -78,6 +82,37 @@ int main()
         v.markMissing(-999.0f);
         v.resize({2, 2, 2});
         check(!v.hasMissing(), "resize clears it");
+    }
+
+    std::cout << "\nvalue range\n";
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+        // Short lengths and ones around the blocks it is read in, the extremes at every place.
+        bool same = true;
+        std::vector<int> lengths{255, 256, 257, 511, 512, 513};
+        for (int n = 1; n <= 50; ++n) lengths.push_back(n);
+        for (const int n : lengths) {
+            for (int at = 0; at < n; ++at) {
+                Volume3D v;
+                v.resize({n, 1, 1});
+                for (int i = 0; i < n; ++i) v.data[size_t(i)] = i % 5 == 3 ? nan : (i % 7 == 2 ? (i % 2 ? inf : -inf) : 1.0f + 0.01f * float(i));
+                v.data[size_t(at)] = -7.0f;
+                v.data[size_t(n - 1 - at)] = 9.0f;
+                for (const bool masked : {false, true}) {
+                    if (masked) {
+                        v.missing.assign(v.data.size(), 0);
+                        v.missing[size_t(at)] = 1;
+                    }
+                    float lo = inf, hi = -inf;
+                    for (size_t i = 0; i < v.data.size(); ++i) {
+                        if (!v.isMissing(i) && std::isfinite(v.data[i])) lo = std::min(lo, v.data[i]), hi = std::max(hi, v.data[i]);
+                    }
+                    if (!(lo <= hi)) lo = hi = 0.0f;
+                    same = same && v.valueRange() == std::pair{lo, hi};
+                }
+            }
+        }
+        check(same, "valueRange is the plain loop's, without NaN, infinities and missing samples");
     }
 
     std::cout << "\nsampling next to a gap\n";

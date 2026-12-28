@@ -277,6 +277,43 @@ int main(void)
         vt_component_has(engine, iso, "render", &flag) == VT_OK && flag == 0,
         "vt_component_remove removes it, and the render component it added");
 
+    printf("\na large volume, extracted on a worker thread\n");
+    {
+        enum { L = 97 };
+        float* large = (float*)malloc(sizeof(float) * L * L * L);
+        vtv_volume_desc big = vdesc;
+        vtv_volume bigVolume = 0;
+        vt_entity ball = 0;
+        int x, y, z, pass, computing = 0;
+        big.dims[0] = big.dims[1] = big.dims[2] = L;
+        big.data = large;
+        big.count = (size_t)L * L * L;
+        for (z = 0; z < L; ++z) for (y = 0; y < L; ++y) for (x = 0; x < L; ++x) {
+            const float px = (float)x / 48.0f - 1.0f, py = (float)y / 48.0f - 1.0f, pz = (float)z / 48.0f - 1.0f;
+            large[(z * L + y) * L + x] = sqrtf(px * px + py * py + pz * pz);
+        }
+        vt_entity_create(engine, 0, "Ball", &ball);
+        check(vtv_entity_compute_surfaces(engine, ball) == VT_ERROR_NO_TARGET, "an entity with no surface component has none to make");
+        check(vtv_volume_create(engine, &big, &bigVolume) == VT_OK && vt_component_add(engine, ball, "isosurface") == VT_OK &&
+            vtv_isosurface_set_volume(engine, ball, bigVolume) == VT_OK &&
+            vt_set_float(engine, ball, property("isosurface.isovalue"), 0.5f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+            vt_get_bool(engine, ball, property("isosurface.computing"), &computing) == VT_OK && computing &&
+            triangles(engine, ball) == 0, "isosurface.computing says a surface is on its way");
+        check(vtv_entity_compute_surfaces(engine, ball) == VT_OK && isSphere(engine, ball, 0.5f),
+            "vtv_entity_compute_surfaces waits for it");
+        /* The size changes too, so an extraction still reading would read freed memory. */
+        for (pass = 0; pass < 20; ++pass) {
+            big.dims[2] = pass % 2 ? L : L - 8;
+            big.count = (size_t)L * L * (size_t)big.dims[2];
+            if (vtv_volume_update(engine, bigVolume, &big) != VT_OK || vt_update(engine, dt) != VT_OK) break;
+        }
+        check(pass == 20 && vtv_entity_compute_surfaces(engine, ball) == VT_OK && isSphere(engine, ball, 0.5f),
+            "a volume updated every frame while it is extracted: the last data is what is drawn");
+        vtv_volume_release(engine, bigVolume);
+        vt_entity_destroy(engine, ball);
+        free(large);
+    }
+
     printf("\ndirect volume rendering\n");
     vt_entity_create(engine, 0, "Plain", &plain);
     {

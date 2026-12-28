@@ -554,6 +554,26 @@ int main()
         grid->setField(nullptr);
         engine->update(frame);
         check(drawnMesh(*e) == nullptr && grid->cellCount() == 0, "no field, nothing drawn");
+
+        const auto fine = std::make_shared<UnstructuredScalarField3D>(
+            mixedGrid<UnstructuredScalarField3D>([](const Vec3f& p) { return p[0]; }, 32, MixedCells::Hexahedra));
+        fine->version = 1;
+        grid->setField(fine);
+        engine->update(frame);
+        check(read<bool>(*e, "unstructuredGrid.computing") && drawnMesh(*e) == nullptr && near(grid->valueMax(), 1.0f, 1e-5f),
+            "a large grid's surface is made on a worker thread");
+        for (int i = 0; i < 5000 && grid->computing(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            engine->update(frame);
+        }
+        check(grid->computeCount() == computes + 1 && box(*e, Vector3(0.3f, 0, 0), Vector3(0, 1, 1), 1e-4f), "and drawn when it is done");
+        write(*e, "unstructuredGrid.isovalue", -0.4f);
+        engine->update(frame);
+        check(grid->computing() && box(*e, Vector3(0.3f, 0, 0), Vector3(0, 1, 1), 1e-4f), "a new isovalue: the last one stays meanwhile");
+        grid->computeNow();
+        check(!grid->computing() && box(*e, Vector3(-0.4f, 0, 0), Vector3(0, 1, 1), 1e-4f) &&
+                  grid->cellCount() == 32 * 32 * 32,
+            "computeNow() waits for the new one");
         check(type->removeFrom(*e), "the table's removeFrom removes it");
     }
 

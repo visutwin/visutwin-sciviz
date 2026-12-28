@@ -71,6 +71,17 @@ int main()
             "a volume that is not valid gives cells with no range");
     }
 
+    {
+        Volume3D v = ball({150, 131, 97});
+        v.markMissing([](const float x) { return x > 0.8f; });
+        const Vec3i cells = occupancyCells(v.dims);
+        const auto many = volumeRangeGrid(v, cells);
+        setMaxThreads(1);
+        const auto one = volumeRangeGrid(v, cells);
+        setMaxThreads(0);
+        check(many.lo == one.lo && many.hi == one.hi, "many threads give what one does");
+    }
+
     std::cout << "\nwhat shows\n";
     {
         VolumeVisibility look;

@@ -4,8 +4,9 @@
 // Created by Arnis Lektauers on 10.11.2026
 //
 // Isosurface of a Volume3D as an entity script ("isosurface" in the property table). Extracted on
-// the CPU in the volume's coordinates and re-extracted in update() only when an input that shapes
-// it changes; material properties change only the material. Optional surface LIC of a vector field
+// the CPU in the volume's coordinates and re-extracted only when an input that shapes it changes;
+// material properties change only the material. update() extracts from a small volume at once, from
+// a larger one on a worker thread, the last surface drawn until the new one is done. Optional surface LIC of a vector field
 // (licStrength): a 3D texture sampled per pixel by a forward-fragment-user chunk.
 //
 #pragma once
@@ -23,7 +24,9 @@
 #include "framework/script/script.h"
 
 #include "parkable.h"
+#include "surfaceWorker.h"
 
+#include "../algorithms/marchingCubes.h"
 #include "../volume.h"
 
 namespace visutwin::canvas
@@ -53,7 +56,8 @@ namespace vis
         ~Isosurface() override;
 
         /// The volume the surface is extracted from; null draws nothing. Changing the volume's
-        /// data in place must be followed by Volume3D::touch() for the surface to follow.
+        /// data in place must follow waitForSurfaceReads() (backgroundReads.h), and be followed by
+        /// Volume3D::touch() for the surface to follow.
         void setVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
 
@@ -125,6 +129,11 @@ namespace vis
         /// Makes the LIC volume now if it is due, waiting for it: for tests and scripts.
         void computeLicNow();
 
+        /// A surface is being extracted on a worker thread; the counts are the drawn one's.
+        [[nodiscard]] bool computing() const { return _worker.running(); }
+        /// Extracts now if it is due, waiting for it: for tests, scripts and still pictures.
+        void computeNow() { refresh(true); }
+
         [[nodiscard]] int vertexCount() const { return _vertexCount; }
         [[nodiscard]] int triangleCount() const { return _triangleCount; }
         /// The volume's value range (0, 0 without one).
@@ -137,14 +146,17 @@ namespace vis
         /// The material of the instances this component drew.
         [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
 
-        /// Re-extracts now if needed; update() already calls it every frame.
-        void refresh();
+        /// What update() does every frame: draws a surface that is done, and starts on one that is due.
+        void refresh() { refresh(false); }
 
         void initialize() override;
         void update(float dt) override;
 
     private:
-        void extract();
+        struct Key;
+        void refresh(bool wait);
+        [[nodiscard]] static IsosurfaceMesh extract(const Volume3D& volume, const Key& key, const std::atomic<bool>& cancel);
+        void draw(const IsosurfaceMesh& surface);
         void show(std::shared_ptr<visutwin::canvas::Mesh> mesh);
         void clear();
         void updateValueRange();
@@ -189,7 +201,7 @@ namespace vis
         uint64_t _licCount = 0;
         bool _licDrawn = false;
 
-        // Inputs of the surface on show; any change re-extracts.
+        // Inputs of the last surface asked for; any change re-extracts.
         struct Key
         {
             const Volume3D* volume = nullptr;
@@ -206,6 +218,7 @@ namespace vis
         };
         Key _extracted;
         bool _hasExtracted = false;
+        detail_components::SurfaceWorker<IsosurfaceMesh> _worker;
 
         const Volume3D* _rangeVolume = nullptr;
         uint64_t _rangeVersion = 0;

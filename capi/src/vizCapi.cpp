@@ -33,6 +33,7 @@
 #include "framework/entity.h"
 #include "framework/entityId.h"
 
+#include "viz/components/backgroundReads.h"
 #include "viz/components/isosurface.h"
 #include "viz/components/particles.h"
 #include "viz/components/pathlines.h"
@@ -429,6 +430,7 @@ vt_status vtv_volume_update(vt_engine* engine, const vtv_volume volume, const vt
         if (const vt_status status = volumeFrom(desc, replacement); status != VT_OK) {
             return status;
         }
+        vis::waitForSurfaceReads(target.get());
         // In place, so isosurfaces holding this object see the new version and re-extract.
         // Quantity, unit and axes are not the desc's to change.
         replacement.quantity = std::move(target->quantity);
@@ -864,6 +866,24 @@ vt_status vtv_derived_field_compute(vt_engine* engine, const vt_entity entity)
             return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no derivedField");
         }
         derived->computeNow();
+        return VT_OK;
+    });
+}
+
+vt_status vtv_entity_compute_surfaces(vt_engine* engine, const vt_entity entity)
+{
+    return guarded([&]() -> vt_status {
+        Entity* e = nullptr;
+        if (const vt_status status = entityOf(engine, entity, e); status != VT_OK) {
+            return status;
+        }
+        auto* surface = viz<vis::Isosurface>(*e);
+        auto* grid = viz<vis::UnstructuredGrid>(*e);
+        if (!surface && !grid) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface or unstructuredGrid");
+        }
+        if (surface) surface->computeNow();
+        if (grid) grid->computeNow();
         return VT_OK;
     });
 }
@@ -1507,6 +1527,7 @@ vt_status vtv_data_set_origin(vt_engine* engine, const uint64_t data, const doub
         if (!origin || !std::isfinite(origin[0]) || !std::isfinite(origin[1]) || !std::isfinite(origin[2])) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "an origin is three finite numbers");
         }
+        vis::waitForSurfaceReads(keep.get());
         domain->origin = {origin[0], origin[1], origin[2]};
         touch();
         return VT_OK;

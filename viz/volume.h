@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -121,15 +122,9 @@ namespace vis
         /// The smallest and largest present value; {0, 0} when there is none.
         [[nodiscard]] std::pair<float, float> valueRange() const
         {
-            float lo = std::numeric_limits<float>::infinity();
-            float hi = -std::numeric_limits<float>::infinity();
-            for (size_t i = 0; i < data.size(); ++i) {
-                if (!isMissing(i) && std::isfinite(data[i])) {
-                    lo = std::min(lo, data[i]);
-                    hi = std::max(hi, data[i]);
-                }
-            }
-            return lo <= hi ? std::pair{lo, hi} : std::pair{0.0f, 0.0f};
+            return hasMissing()
+                ? rangeOf(data, [gaps = missing.data()](const size_t i) { return gaps[i] == 0; })
+                : rangeOf(data, [](size_t) { return true; });
         }
 
         /// Trilinear interpolation at a world position.
@@ -199,6 +194,37 @@ namespace vis
         [[nodiscard]] float sampleAt(const Vec3f& worldPos) const override
         {
             return sampleTrilinear(worldPos);
+        }
+
+    private:
+        /// The range of the finite values for whose index present(i) holds; {0, 0} when there is none.
+        /// Compared as integers in the floats' order, and in two loops a block: compilers vectorize
+        /// that, but neither a float minimum nor the two loops in one.
+        template <class Present>
+        [[nodiscard]] static std::pair<float, float> rangeOf(const std::vector<float>& values, const Present present)
+        {
+            constexpr size_t kBlock = 256;
+            constexpr int32_t kInfinity = 0x7f800000, kMagnitude = 0x7fffffff;
+            constexpr int32_t kMost = std::numeric_limits<int32_t>::max(), kLeast = std::numeric_limits<int32_t>::min();
+            const auto flip = [](const int32_t bits) { return bits ^ ((bits >> 31) & kMagnitude); };   // its own inverse
+            int32_t lo = kMost, hi = kLeast;
+            std::array<int32_t, kBlock> low, high;
+            const float* const v = values.data();
+            for (size_t begin = 0; begin < values.size(); begin += kBlock) {
+                const size_t count = std::min(kBlock, values.size() - begin);
+                for (size_t k = 0; k < count; ++k) {
+                    const auto bits = std::bit_cast<int32_t>(v[begin + k]);
+                    const bool finite = (bits & kMagnitude) < kInfinity;
+                    const bool counts = present(begin + k) ? finite : false;
+                    low[k] = counts ? flip(bits) : kMost;
+                    high[k] = counts ? flip(bits) : kLeast;
+                }
+                for (size_t k = 0; k < count; ++k) {
+                    lo = std::min(lo, low[k]);
+                    hi = std::max(hi, high[k]);
+                }
+            }
+            return lo <= hi ? std::pair{std::bit_cast<float>(flip(lo)), std::bit_cast<float>(flip(hi))} : std::pair{0.0f, 0.0f};
         }
     };
 

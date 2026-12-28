@@ -19,6 +19,7 @@
 #include <span>
 #include <vector>
 
+#include "../algorithms/parallel.h"
 #include "../volume.h"
 
 namespace vis
@@ -68,9 +69,12 @@ namespace vis
             const size_t stride = axis == 0 ? 1 : (axis == 1 ? size_t(size[0]) : size_t(size[0]) * size_t(size[1]));
             outLo.assign(size_t(outSize[0]) * size_t(outSize[1]) * size_t(outSize[2]), std::numeric_limits<float>::infinity());
             outHi.assign(outLo.size(), -std::numeric_limits<float>::infinity());
-            Vec3i at{0, 0, 0};
-            size_t out = 0;
-            for (at[2] = 0; at[2] < outSize[2]; ++at[2]) {
+            const size_t slice = size_t(outSize[0]) * size_t(outSize[1]);
+            const size_t reads = size_t(size[0]) * size_t(size[1]) * size_t(size[2]);
+            const size_t minSlices = std::max<size_t>(1, (size_t{1} << 18) * size_t(outSize[2]) / std::max<size_t>(reads, 1));
+            parallelFor(size_t(outSize[2]), [&](const size_t z) {
+                Vec3i at{0, 0, int(z)};
+                size_t out = z * slice;
                 for (at[1] = 0; at[1] < outSize[1]; ++at[1]) {
                     for (at[0] = 0; at[0] < outSize[0]; ++at[0], ++out) {
                         const auto [first, last] = samplesOfCell(at[size_t(axis)], cells, size[size_t(axis)]);
@@ -86,7 +90,7 @@ namespace vis
                         outHi[out] = hi;
                     }
                 }
-            }
+            }, minSlices);
         }
     }
 
