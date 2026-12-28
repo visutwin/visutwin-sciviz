@@ -8,6 +8,7 @@
  * vector fields. In a build without NetCDF, that the calls say so.
  */
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -218,6 +219,19 @@ static void testFile(vt_engine* engine)
     vtv_vector_field_release(engine, field);
     check(vtv_vector_field_load(engine, path, &field) == VT_ERROR_INVALID_ARGUMENT &&
         strstr(vt_last_error(), "vtv_netcdf_read_vector_field") != NULL, "vtv_vector_field_load points there");
+
+    printf("\nin parts\n");
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)offsetof(vtv_netcdf_read_desc, max_samples);
+    desc.variable = "temp";
+    desc.max_samples = 20;
+    check(vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK && infoOf(engine, volume).dims[0] == 5, "a desc from before 0.13 reads everything");
+    vtv_volume_release(engine, volume);
+    desc.size = sizeof(desc);
+    box.dims[0] = 0;
+    if (vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK) box = infoOf(engine, volume);
+    check(box.dims[0] == 3 && box.dims[1] == 3 && box.dims[2] == 2 && fabsf(box.domain_max.x - 24.0f) < 1.0f, "with max_samples, a coarser volume");
+    vtv_volume_release(engine, volume);
 
     printf("\nrefusals\n");
     memset(&desc, 0, sizeof(desc));

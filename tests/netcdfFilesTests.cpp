@@ -23,7 +23,9 @@
 #include "support/check.h"
 #include "support/plainHdf5Fixture.h"
 #include "viz/algorithms/resampleGrid3d.h"
+#include "viz/algorithms/volumeBricks.h"
 #include "viz/io/netcdfFiles.h"
+#include "viz/volumeDetail.h"
 
 using namespace vis;
 using namespace vis::io;
@@ -719,6 +721,79 @@ int main()
             }
         }
         check(refused > 0, "450 damaged files: refused or read, without a crash");
+    }
+
+    std::cout << "\nread in parts\n";
+    {
+        // Over 2048 samples along x, packed, with gaps and falling latitudes: compressed chunks, and not.
+        const size_t nx = 2100, ny = 45, nz = 38;
+        std::vector<double> x(nx), y(ny), z(nz), data(2 * nx * ny * nz);
+        for (size_t i = 0; i < nx; ++i) x[i] = 0.5 * double(i);
+        for (size_t i = 0; i < ny; ++i) y[i] = 60.0 - double(i);
+        for (size_t i = 0; i < nz; ++i) z[i] = 10.0 * double(i);
+        for (size_t i = 0; i < data.size(); ++i) {
+            const size_t at = i % nx, row = i / nx;
+            data[i] = at > 1000 && at < 1100 && row % 3 ? -32768.0 : std::round(8000.0 * std::sin(0.01 * double(at)) + double(row % 97) * 20.0);
+        }
+        for (const int mode : {NC_NETCDF4, 0}) {
+            const std::string name = mode ? "long-chunked.nc" : "long-classic.nc";
+            {
+                const Writer w(name, mode);
+                const int t = w.dim("time", 2), k = w.dim("depth", nz), j = w.dim("lat", ny), i = w.dim("lon", nx);
+                const int vz = w.var("depth", NC_DOUBLE, {k}), vy = w.var("lat", NC_DOUBLE, {j}), vx = w.var("lon", NC_DOUBLE, {i});
+                const int v = w.var("temp", NC_SHORT, {t, k, j, i});
+                w.att(v, "scale_factor", NC_DOUBLE, {0.01});
+                w.att(v, "_FillValue", NC_SHORT, {-32768.0});
+                w.att(vy, "units", "degrees_north");
+                w.att(v, "units", "degC");
+                if (mode) {
+                    const size_t chunks[4] = {1, 7, 20, 300};
+                    ok(nc_def_var_chunking(w.id, v, NC_CHUNKED, chunks));
+                    ok(nc_def_var_deflate(w.id, v, 1, 1, 1));
+                }
+                w.end();
+                w.put(vz, z);
+                w.put(vy, y);
+                w.put(vx, x);
+                w.put(v, data);
+            }
+            const auto whole = readNetcdf(file(name), {.variable = "temp", .step = 1});
+            const auto parts = readNetcdf(file(name), {.variable = "temp", .step = 1, .maxSamples = 200'000});
+            if (!check(whole && parts && parts.value->volume && parts.value->volume->detail, name)) continue;
+            const Volume3D& all = *whole.value->volume;
+            const Volume3D& some = *parts.value->volume;
+            const VolumeDetail& detail = *some.detail;
+            check(!all.detail && some.data.size() <= 200'000 && detail.coarseLevel == 2 && detail.dims == all.dims && some.unit == "degC" &&
+                some.domain.max == all.domain.max && some.domain.min == all.domain.min, "  a coarser volume over the same box");
+            const Volume3D coarse = coarseVolume(all, 4);
+            bool same = coarse.dims == some.dims;
+            for (size_t i = 0; same && i < coarse.data.size(); ++i) {
+                same = coarse.isMissing(i) == some.isMissing(i) && (coarse.isMissing(i) || std::abs(coarse.data[i] - some.data[i]) < 1.0e-3f);
+            }
+            check(same, "  its samples the means of the file's");
+            const auto [lo, hi] = all.valueRange();
+            check(detail.min == lo && detail.max == hi && detail.gaps, "  the range and gaps of the whole");
+            const Vec3i first{980, 11, 5}, count{150, 20, 31};
+            std::vector<float> box(150 * 20 * 31);
+            bool equal = detail.read(first, count, box);
+            for (size_t i = 0; equal && i < box.size(); ++i) {
+                const size_t at = all.index(first[0] + int(i % 150), first[1] + int(i / 150 % 20), first[2] + int(i / 3000));
+                equal = all.isMissing(at) ? std::isnan(box[i]) : box[i] == all.data[at];
+            }
+            check(equal, "  a box out of its middle");
+            check(!readNetcdf(file(name), {.variable = "temp", .maxSamples = 10'000'000}).value->volume->detail, "  read whole when it is not too large");
+        }
+        {
+            const Writer w("uneven.nc");
+            const int k = w.dim("depth", 3), j = w.dim("lat", 20), i = w.dim("lon", 20);
+            const int vz = w.var("depth", NC_DOUBLE, {k});
+            w.var("temp", NC_FLOAT, {k, j, i});
+            w.end();
+            w.put(vz, {0.0, 1.0, 5.0});
+        }
+        const auto uneven = readNetcdf(file("uneven.nc"), {.variable = "temp", .maxSamples = 100});
+        check(!uneven && has(uneven.error, "not evenly spaced"), "uneven data over the limit is refused");
+        check(readNetcdf(file("uneven.nc"), {.variable = "temp", .coordinates = false, .maxSamples = 100}).value != nullptr, "but not by sample numbers");
     }
 
     std::filesystem::remove_all(dir);

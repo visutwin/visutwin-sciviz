@@ -32,6 +32,7 @@
 
 #include "parkable.h"
 
+#include "../bridge/brickedVolume.h"
 #include "../bridge/volumeEncoding.h"
 #include "../data/colorScale.h"
 #include "../data/transferFunction.h"
@@ -55,7 +56,8 @@ namespace vis
 {
     struct VolumeTexture3D;
     struct ComposedVolumeShader;
-    class BrickedVolume;
+    class StreamedBricks;
+    struct BrickView;
     class VolumeRenderMaterial;
     class VolumeShaderComponent;
     class VolumeShadingComponent;
@@ -281,11 +283,16 @@ namespace vis
         /// show are kept; when they do not fit either, a coarser volume is drawn.
         [[nodiscard]] float textureBudget() const { return _textureBudget; }
         void setTextureBudget(float value) { if (!std::isfinite(value)) return; _textureBudget = std::clamp(value, 0.01f, 1.0e6f); }
+        /// MiB of main memory for bricks of a volume read in parts (volumeDetail.h), kept for when the
+        /// view comes back to them.
+        [[nodiscard]] float brickMemory() const { return _brickMemory; }
+        void setBrickMemory(float value) { if (!std::isfinite(value)) return; _brickMemory = std::clamp(value, 0.0f, 1.0e6f); }
         /// MiB it takes now.
         [[nodiscard]] float textureMemory() const { return _textureMemory; }
         /// Bricks on the GPU; 0 when the volume is one texture.
         [[nodiscard]] int brickCount() const;
-        /// Drawn from every 2^level-th sample along each axis; 0 is the volume as it is.
+        /// Drawn from every 2^level-th sample along each axis; 0 is the volume as it is. Of a volume
+        /// read in parts, the finest brick's.
         [[nodiscard]] int brickLevel() const;
 
         /// Fraction of `steps` used while the camera or entity moves; all steps once still.
@@ -377,6 +384,8 @@ namespace vis
         /// The fields are lit, or a drawn channel has an isosurface.
         [[nodiscard]] bool channelsShaded() const;
         visutwin::canvas::Entity* findCamera() const;
+        [[nodiscard]] BrickView brickView() const;
+        [[nodiscard]] const BrickedVolume::Shown* shownBricks() const;
 
         std::shared_ptr<const Volume3D> _volume;
         std::shared_ptr<const Volume3D> _next;
@@ -477,8 +486,10 @@ namespace vis
         uint64_t _gapsOfVersion = 0;
         bool _gaps = false;
         float _textureBudget = 2048.0f;
+        float _brickMemory = 1024.0f;
         float _textureMemory = 0.0f;
         std::unique_ptr<BrickedVolume> _bricks;             // null while the volume is one texture
+        std::unique_ptr<StreamedBricks> _streamed;          // for a volume read in parts
         bool _drawBricks = false;                           // the shader in use reads them
         std::shared_ptr<visutwin::canvas::Texture> _atlas, _brickIndex;     // as bound
         Vec3i _drawnDims{2, 2, 2};                          // of what is bound

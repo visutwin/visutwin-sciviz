@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +24,8 @@
 
 namespace vis
 {
+    struct VolumeDetail;
+
     /// Float scalar volume on a structured 3D grid (inspired by Inviwo VolumeRAMPrecision<float>).
     struct Volume3D : public IScalarField3D
     {
@@ -41,6 +44,9 @@ namespace vis
         /// Process-unique cache key for the contents; 0 means "never stamped".
         /// Call touch() after changing dims, domain or data (resize() does it).
         uint64_t version = 0;
+        /// Set when this is the overview of a volume too large for memory (volumeDetail.h), which
+        /// VolumeRender then draws. touch() lets go of it.
+        std::shared_ptr<const VolumeDetail> detail;
 
         // Exported even under hidden inline visibility: one counter per process, not per DSO.
 #if defined(__GNUC__)
@@ -53,7 +59,11 @@ namespace vis
         }
 
         /// Marks the contents as changed.
-        void touch() { version = nextVersion(); }
+        void touch()
+        {
+            version = nextVersion();
+            detail.reset();
+        }
 
         [[nodiscard]] bool valid() const
         {

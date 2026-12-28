@@ -20,6 +20,7 @@
 #include <optional>
 #include <new>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -28,12 +29,15 @@
 #include <netcdf.h>
 
 #include "../algorithms/resampleGrid3d.h"
+#include "../algorithms/volumeOverview.h"
 
 namespace vis::io
 {
     namespace
     {
         constexpr size_t kMaxSamples = size_t{1} << 31;     // as the other volume readers
+        constexpr size_t kMaxStreamedSamples = size_t{1} << 38;   // when read in parts
+        constexpr size_t kChunkCacheBytes = size_t{64} << 20;
         constexpr size_t kMaxSteps = size_t{1} << 24;
         constexpr size_t kMaxVariables = 100'000;
         constexpr size_t kMaxText = size_t{1} << 16;
@@ -582,7 +586,7 @@ namespace vis::io
             return true;
         }
 
-        Grid gridOf(const Plan& p, const bool coordinates, const File& file)
+        Grid gridOf(const Plan& p, const bool coordinates, const File& file, const size_t maxSamples = kMaxSamples)
         {
             Grid g;
             long long n[3] = {1, 1, 1};
@@ -592,7 +596,10 @@ namespace vis::io
                 if (length > size_t(std::numeric_limits<int>::max())) throw Failure("the variable is over 2^31 samples");
                 n[a] = static_cast<long long>(length);
             }
-            if (!product(n[0], n[1], n[2], kMaxSamples)) throw Failure("the variable is over 2^31 samples");
+            if (!product(n[0], n[1], n[2], maxSamples)) {
+                throw Failure(maxSamples > kMaxSamples ? "the variable is over 2^38 samples"
+                                                       : "the variable is over 2^31 samples: set maxSamples to read it in parts");
+            }
             for (size_t a = 0; a < 3; ++a) {
                 g.dims[a] = int(n[a]);
                 auto& c = g.axes[a];
@@ -1084,46 +1091,80 @@ namespace vis::io
             return out;
         }
 
-        /// The samples, x fastest; missing ones NaN.
-        std::vector<float> readSamples(const Variable& v, const Plan& p, const Grid& g, const File& file)
+        /// Reads boxes of a variable's grid, x fastest; missing samples are NaN.
+        class Samples
         {
-            const auto chunks = checkedChunks(v, g.count(), file);
-            const size_t stride[3] = {1, size_t(g.dims[0]), size_t(g.dims[0]) * size_t(g.dims[1])};
-            std::vector<size_t> start = p.index, count(p.dims.size(), 1);
-            std::vector<int> along;   // the file's order, slowest first
-            for (int i = 0; i < int(p.dims.size()); ++i) {
-                if (p.axisOf(i) < 0) continue;
-                along.push_back(i);
-                count[size_t(i)] = p.dims[size_t(i)].length;
+        public:
+            Samples(const Variable& v, const Plan& p, const Grid& g, const File& file)
+                : _v(v), _start(p.index), _dims(g.dims), _flipped(g.flipped), _chunks(checkedChunks(v, g.count(), file)), _unpack(v, file.id)
+            {
+                for (int i = 0; i < int(p.dims.size()); ++i) if (p.axisOf(i) >= 0) _along.push_back({size_t(i), size_t(p.axisOf(i))});
             }
-            const size_t slow = size_t(along[0]), layers = count[slow], layer = g.count() / layers;
 
-            // Whole chunks at a time: a compressed one is otherwise inflated again for every layer.
-            const size_t chunk = chunks.empty() ? 1 : std::clamp<size_t>(chunks[slow], 1, layers);
-            const size_t thick = std::min({layers, chunk * std::max<size_t>(1, kSlabSamples / layer / chunk),
-                std::max<size_t>(1, kMaxSlabSamples / layer)});
-
-            const Unpacker unpack(v, file.id);
-            std::vector<double> slab(thick * layer);
-            std::vector<float> out(g.count());
-            const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
-                const size_t a = size_t(p.axisOf(along[k]));
-                return (g.flipped[a] ? size_t(g.dims[a]) - 1 - i : i) * stride[a];
-            };
-            const bool three = along.size() == 3;
-            const size_t rows = three ? count[size_t(along[1])] : 1, last = along.size() - 1, columns = count[size_t(along[last])];
-            for (size_t first = 0; first < layers; first += thick) {
-                start[slow] = first;
-                count[slow] = std::min(thick, layers - first);
-                need(nc_get_vara_double(v.group, v.id, start.data(), count.data(), slab.data()), "variable '" + v.name + "'");
-                const double* in = slab.data();
-                for (size_t i = 0; i < count[slow]; ++i) {
-                    for (size_t j = 0; j < rows; ++j) {
-                        const size_t base = place(0, first + i) + (three ? place(1, j) : 0);
-                        for (size_t k = 0; k < columns; ++k) out[base + place(last, k)] = float(unpack(*in++));
+            /// Whole chunks at a time: a compressed one is otherwise inflated again for every layer.
+            void read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const
+            {
+                const size_t stride[3] = {1, size_t(count[0]), size_t(count[0]) * size_t(count[1])};
+                std::vector<size_t> start = _start, size(_start.size(), 1);
+                for (const auto& [dim, a] : _along) {
+                    start[dim] = size_t(_flipped[a] ? _dims[a] - first[a] - count[a] : first[a]);
+                    size[dim] = size_t(count[a]);
+                }
+                const size_t slow = _along[0].dim, begin = start[slow], end = begin + size[slow];
+                const size_t layer = stride[2] * size_t(count[2]) / size[slow];
+                const size_t chunk = chunkAlong(_along[0]);
+                const size_t thick = std::min(chunk * std::max<size_t>(1, kSlabSamples / layer / chunk), std::max<size_t>(1, kMaxSlabSamples / layer));
+                const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
+                    const size_t a = _along[k].axis;
+                    return (_flipped[a] ? size_t(count[a]) - 1 - i : i) * stride[a];
+                };
+                const bool three = _along.size() == 3;
+                const size_t rows = three ? size[_along[1].dim] : 1, last = _along.size() - 1, columns = size[_along[last].dim];
+                std::vector<double> slab;
+                for (size_t at = begin; at < end;) {
+                    start[slow] = at;
+                    size[slow] = std::min(thick < chunk ? at + thick : at / chunk * chunk + thick, end) - at;
+                    slab.resize(size[slow] * layer);
+                    need(nc_get_vara_double(_v.group, _v.id, start.data(), size.data(), slab.data()), "variable '" + _v.name + "'");
+                    const double* in = slab.data();
+                    for (size_t i = 0; i < size[slow]; ++i) {
+                        for (size_t j = 0; j < rows; ++j) {
+                            const size_t base = place(0, at - begin + i) + (three ? place(1, j) : 0);
+                            for (size_t k = 0; k < columns; ++k) out[base + place(last, k)] = float(_unpack(*in++));
+                        }
                     }
+                    at += size[slow];
                 }
             }
+
+            /// Slices along z in a chunk; 1 when not chunked.
+            [[nodiscard]] int slabDepth() const
+            {
+                for (const Along& along : _along) if (along.axis == 2) return int(chunkAlong(along));
+                return 1;
+            }
+
+        private:
+            struct Along { size_t dim, axis; };   // in the file's order, slowest first
+
+            [[nodiscard]] size_t chunkAlong(const Along& along) const
+            {
+                return _chunks.empty() ? 1 : std::clamp<size_t>(_chunks[along.dim], 1, size_t(_dims[along.axis]));
+            }
+
+            Variable _v;
+            std::vector<size_t> _start;
+            Vec3i _dims;
+            std::array<bool, 3> _flipped;
+            std::vector<size_t> _chunks;
+            Unpacker _unpack;
+            std::vector<Along> _along;
+        };
+
+        std::vector<float> readSamples(const Variable& v, const Plan& p, const Grid& g, const File& file)
+        {
+            std::vector<float> out(g.count());
+            Samples(v, p, g, file).read({0, 0, 0}, g.dims, out);
             return out;
         }
 
@@ -1329,6 +1370,58 @@ namespace vis::io
             return std::any_of(all.begin(), all.end(), [](const std::string& w) { return w == "mask" || w == "category" || w == "categories"; });
         }
 
+        Variable selected(const std::vector<Variable>& variables, const NetcdfSelection& select);
+
+        /// An evenly spaced variable read a box at a time, from a file it keeps open. Made under the
+        /// lock, and let go of outside it.
+        class Parts final : public VolumeDetail
+        {
+        public:
+            Parts(const std::string& path, const NetcdfSelection& select, const size_t count) : _file(std::make_unique<File>(path))
+            {
+                const Variable v = selected(variablesOf(*_file), select);
+                const Plan p = planOf(v, select);
+                if (!p.error.empty()) throw Failure(p.error);
+                const Grid g = gridOf(p, select.coordinates, *_file, kMaxStreamedSamples);
+                if (g.count() != count) throw Failure("the file changed while it was read");
+                // Neighbouring bricks share chunks. Not every format has them.
+                (void)nc_set_var_chunk_cache(v.group, v.id, kChunkCacheBytes, 4099, 0.75f);
+                _samples.emplace(v, p, g, *_file);
+                dims = g.dims;
+                domain = evenDomain(g);
+                slabDepth = _samples->slabDepth();
+            }
+
+            ~Parts() override
+            {
+                const std::lock_guard lock(libraryMutex);
+                _file.reset();
+            }
+
+            [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+            {
+                const std::lock_guard lock(libraryMutex);
+                try {
+                    _samples->read(first, count, out);
+                    return true;
+                } catch (const std::exception& e) {
+                    _error = e.what();
+                    return false;
+                }
+            }
+
+            [[nodiscard]] std::string error() const
+            {
+                const std::lock_guard lock(libraryMutex);
+                return _error;
+            }
+
+        private:
+            std::unique_ptr<File> _file;
+            std::optional<Samples> _samples;
+            mutable std::string _error = "it cannot be read";
+        };
+
         Resampling resamplingOf(const NetcdfData& d) { return d.categories ? Resampling::Nearest : Resampling::Linear; }
 
         void describe(NetcdfData& out, const Variable& v, const Plan& p, const std::optional<Columns>& columns,
@@ -1486,14 +1579,24 @@ namespace vis::io
 
     Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
     {
-        return guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
+        std::shared_ptr<Parts> parts;
+        auto result = guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
             const Variable v = selected(variablesOf(file), select);
             Plan p = planOf(v, select);
             if (!p.error.empty()) throw Failure(p.error);
             const auto columns = columnsOf(v, p, select, file);
             describe(out, v, p, columns, select, file);
 
-            Grid g = gridOf(p, select.coordinates && !columns, file);
+            Grid g = gridOf(p, select.coordinates && !columns, file, select.maxSamples > 0 ? kMaxStreamedSamples : kMaxSamples);
+            if (select.maxSamples > 0 && g.count() > select.maxSamples) {
+                const bool flat = std::find(g.dims.begin(), g.dims.end(), 1) != g.dims.end();
+                if (columns || !g.even || flat) {
+                    throw Failure("variable '" + v.name + "' has over maxSamples samples and is " + (flat ? "flat" : "not evenly spaced") +
+                        ": it can only be read whole (maxSamples = 0)" + (flat ? "" : ", or with coordinates = false"));
+                }
+                parts = std::make_shared<Parts>(path, select, g.count());
+                return;
+            }
             auto samples = readSamples(v, p, g, file);
             if (columns) {
                 centre(*columns, g, samples);
@@ -1525,6 +1628,25 @@ namespace vis::io
             volume->markMissing([](const float x) { return !std::isfinite(x); });
             out.volume = std::move(volume);
         });
+        if (!result || !parts) {
+            return result;
+        }
+        // Outside the lock, which every read of a part takes for itself.
+        NetcdfData& out = *result.value;
+        parts->nearest = out.categories;
+        try {
+            out.volume = makeOverview(parts, select.maxSamples);
+        } catch (const std::bad_alloc&) {
+            return Result<NetcdfData>::fail(path + ": not enough memory");
+        }
+        if (!out.volume) {
+            return Result<NetcdfData>::fail(path + ": " + parts->error());
+        }
+        out.volume->quantity = out.variable;
+        out.volume->unit = out.unit;
+        out.volume->axisNames = out.axisNames;
+        out.volume->axisUnits = out.axisUnits;
+        return result;
     }
 
     Result<NetcdfData> readNetcdfDescription(const std::string& path, const NetcdfSelection& select)

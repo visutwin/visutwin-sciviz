@@ -24,27 +24,6 @@ namespace vis
     {
         // Below this the work costs less than the frames of delay a thread adds.
         constexpr size_t kBackgroundBytes = size_t{128} << 20;
-
-        std::shared_ptr<Texture> volumeTexture(GraphicsDevice* device, const Vec3i& size, const PixelFormat format, const FilterMode filter,
-            const char* name)
-        {
-            TextureOptions options;
-            options.width = static_cast<uint32_t>(size[0]);
-            options.height = static_cast<uint32_t>(size[1]);
-            options.depth = static_cast<uint32_t>(size[2]);
-            options.format = format;
-            options.volume = true;
-            options.mipmaps = false;
-            options.numLevels = 1;
-            options.minFilter = filter;
-            options.magFilter = filter;
-            options.name = name;
-            auto texture = std::make_shared<Texture>(device, options);
-            texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-            texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-            texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-            return texture;
-        }
     }
 
     struct BrickedVolume::Packed
@@ -137,9 +116,9 @@ namespace vis
         next->bricks = packed->plan.bricks.size();
         next->bytes = packed->bricks.texels.size();
         for (size_t a = 0; a < 3; ++a) next->atlasTexels[a] = packed->bricks.layout[a] * kBrickSamples;
-        next->atlas = volumeTexture(device, next->atlasTexels, detail_volumeTexture::pixelFormat(packed->precision), FilterMode::FILTER_LINEAR,
+        next->atlas = detail_volumeTexture::plainTexture(device, next->atlasTexels, detail_volumeTexture::pixelFormat(packed->precision), FilterMode::FILTER_LINEAR,
             "VolumeBricks");
-        next->index = volumeTexture(device, next->counts, PixelFormat::PIXELFORMAT_RGBA32F, FilterMode::FILTER_NEAREST, "VolumeBrickIndex");
+        next->index = detail_volumeTexture::plainTexture(device, next->counts, PixelFormat::PIXELFORMAT_RGBA32F, FilterMode::FILTER_NEAREST, "VolumeBrickIndex");
         next->index->setLevelData(0, reinterpret_cast<const uint8_t*>(packed->bricks.index.data()), packed->bricks.index.size() * sizeof(float));
         next->index->upload();
         _nextKept.assign(packed->plan.ranges.size(), 0);

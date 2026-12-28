@@ -347,9 +347,10 @@ namespace
         if (!desc) {
             return VT_OK;
         }
-        if (desc->size < sizeof(vtv_netcdf_read_desc)) {
+        constexpr size_t kFirstSize = offsetof(vtv_netcdf_read_desc, max_samples);   // as of 0.12
+        if (desc->size < kFirstSize) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_netcdf_read_desc.size is " + std::to_string(desc->size) +
-                ", less than this library's " + std::to_string(sizeof(vtv_netcdf_read_desc)));
+                ", less than " + std::to_string(kFirstSize));
         }
         if (desc->index_count > 0 && (!desc->index_dimensions || !desc->indices)) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "index_count without index_dimensions or indices");
@@ -357,6 +358,7 @@ namespace
         if (desc->variable) out.variable = desc->variable;
         out.step = static_cast<size_t>(desc->step);
         out.coordinates = desc->sample_numbers == 0;
+        if (desc->size >= sizeof(vtv_netcdf_read_desc)) out.maxSamples = static_cast<size_t>(desc->max_samples);
         for (size_t i = 0; i < desc->index_count; ++i) {
             if (!desc->index_dimensions[i]) {
                 return fail(VT_ERROR_INVALID_ARGUMENT, "index_dimensions[" + std::to_string(i) + "] is NULL");

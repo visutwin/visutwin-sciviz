@@ -45,6 +45,29 @@ namespace vis
             }
             return precision == VolumePrecision::Normalized8 ? Format::PIXELFORMAT_R8 : Format::PIXELFORMAT_R32F;
         }
+
+        /// One level, clamped at the edges, nothing in it yet.
+        inline std::shared_ptr<visutwin::canvas::Texture> plainTexture(visutwin::canvas::GraphicsDevice* device, const Vec3i& size,
+            const visutwin::canvas::PixelFormat format, const visutwin::canvas::FilterMode filter, const char* name)
+        {
+            using namespace visutwin::canvas;
+            TextureOptions options;
+            options.width = static_cast<uint32_t>(size[0]);
+            options.height = static_cast<uint32_t>(size[1]);
+            options.depth = static_cast<uint32_t>(size[2]);
+            options.format = format;
+            options.volume = true;
+            options.mipmaps = false;
+            options.numLevels = 1;
+            options.minFilter = filter;
+            options.magFilter = filter;
+            options.name = name;
+            auto texture = std::make_shared<Texture>(device, options);
+            texture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            texture->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            return texture;
+        }
     }
 
     /// The longest side of a volume texture on the device.

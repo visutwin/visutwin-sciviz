@@ -43,8 +43,9 @@
 #include "spdlog/spdlog.h"
 
 #include "../algorithms/volumeBricks.h"
-#include "../bridge/brickedVolume.h"
+#include "../algorithms/volumeOverview.h"
 #include "../bridge/sharedVolumeTexture.h"
+#include "../bridge/streamedBricks.h"
 #include "backgroundReads.h"
 #include "../bridge/volumeTexture3d.h"
 #include "../data/transferFunctionPresets.h"
@@ -481,7 +482,7 @@ namespace vis
 
     bool VolumeRender::blending() const
     {
-        return !_bricks && _volume && _volume->valid() && _next && _alpha > 0.0f && _next != _volume && _next->valid() &&
+        return !_bricks && !_streamed && _volume && _volume->valid() && _next && _alpha > 0.0f && _next != _volume && _next->valid() &&
                _next->dims == _volume->dims;
     }
 
@@ -490,7 +491,8 @@ namespace vis
         const auto measure = [](Range& range, const Volume3D* volume) {
             if (range.volume != volume || range.version != (volume ? volume->version : 0)) {
                 range = {volume, volume ? volume->version : 0, 0.0f, 0.0f};
-                if (volume) std::tie(range.min, range.max) = volume->valueRange();
+                if (volume && volume->detail) std::tie(range.min, range.max) = std::pair(volume->detail->min, volume->detail->max);
+                else if (volume) std::tie(range.min, range.max) = volume->valueRange();
             }
         };
         measure(_ownRange, _volume.get());
@@ -768,7 +770,7 @@ namespace vis
             for (Channel& c : _channels) c.uploaded = nullptr;
             _uploadedPrecision = _precision;
         }
-        if (!_bricks && _volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
+        if (!_bricks && !_streamed && _volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
             auto uploaded = sharedVolumeTexture(_volume, device, _precision);
             _material->setBaseColorTexture(uploaded ? uploaded->texture.get() : nullptr);
             _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
@@ -968,7 +970,8 @@ namespace vis
             for (Marked& m : marked) {
                 Ranges& ranges = _ranges[m.ranges];
                 if (ranges.volume != m.volume || ranges.version != m.volume->version || ranges.grid.cells != cells) {
-                    ranges.grid = volumeRangeGrid(*m.volume, cells);
+                    // A channel is drawn from the overview, the volume itself from the detail.
+                    ranges.grid = m.ranges == 0 && m.volume->detail ? detailRangeGrid(*m.volume->detail, cells) : volumeRangeGrid(*m.volume, cells);
                     ranges.volume = m.volume;
                     ranges.version = m.volume->version;
                 }
@@ -1023,12 +1026,12 @@ namespace vis
 
     int VolumeRender::brickCount() const
     {
-        return _drawBricks ? static_cast<int>(_bricks->shown()->bricks) : 0;
+        return _drawBricks ? static_cast<int>(shownBricks()->bricks) : 0;
     }
 
-    bool VolumeRender::computing() const { return _lightWork.valid() || (_bricks && _bricks->busy()); }
+    bool VolumeRender::computing() const { return _lightWork.valid() || (_bricks && _bricks->busy()) || (_streamed && _streamed->busy()); }
 
-    int VolumeRender::brickLevel() const { return _drawBricks ? _bricks->shown()->level : 0; }
+    int VolumeRender::brickLevel() const { return _drawBricks ? shownBricks()->level : 0; }
 
     VolumeVisibility VolumeRender::ownVisibility() const
     {
@@ -1056,6 +1059,44 @@ namespace vis
         return std::make_shared<Volume3D>(coarseVolume(*volume, step));
     }
 
+    const BrickedVolume::Shown* VolumeRender::shownBricks() const
+    {
+        return _streamed ? _streamed->shown() : _bricks ? _bricks->shown() : nullptr;
+    }
+
+    BrickView VolumeRender::brickView() const
+    {
+        BrickView view;
+        Entity* cameraEntity = findCamera();
+        auto* component = cameraEntity ? cameraEntity->findComponent<CameraComponent>() : nullptr;
+        Camera* camera = component ? component->camera() : nullptr;
+        if (!camera) {
+            return view;
+        }
+        const VolumeDetail& detail = *_volume->detail;
+        const Matrix4& world = entity()->worldTransform();
+        const Matrix4 projection = camera->projectionMatrix();
+        float lens[16];
+        projection.store(lens);
+        (projection * cameraEntity->worldTransform().inverse() * world).store(view.toClip.data());
+        // From samples to the volume's space first.
+        float largest = 0.0f;
+        for (size_t a = 0; a < 3; ++a) {
+            const float step = (detail.domain.max[a] - detail.domain.min[a]) / static_cast<float>(std::max(detail.dims[a] - 1, 1));
+            const Vector4 axis = world.getColumn(static_cast<int>(a));
+            largest = std::max(largest, step * Vector3(axis.getX(), axis.getY(), axis.getZ()).length());
+            for (size_t r = 0; r < 4; ++r) {
+                view.toClip[12 + r] += view.toClip[4 * a + r] * detail.domain.min[a];
+                view.toClip[4 * a + r] *= step;
+            }
+        }
+        const auto& target = camera->renderTarget();
+        const int height = target ? target->height() : entity()->findEngine()->graphicsDevice()->size().second;
+        view.pixels = std::abs(lens[5]) * 0.5f * static_cast<float>(height) * largest;
+        view.known = view.pixels > 0.0f;
+        return view;
+    }
+
     void VolumeRender::syncBricks()
     {
         Engine* engine = entity() ? entity()->findEngine() : nullptr;
@@ -1064,8 +1105,9 @@ namespace vis
             return;
         }
         const size_t budget = static_cast<size_t>(static_cast<double>(_textureBudget) * 1048576.0);
+        const bool streamed = _volume && _volume->valid() && _volume->detail;
         bool cut = false;
-        if (_volume && _volume->valid()) {
+        if (_volume && _volume->valid() && !streamed) {
             if (_precision != VolumePrecision::Full && (_gapsOf != _volume.get() || _gapsOfVersion != _volume->version)) {
                 _gaps = hasGaps(*_volume);
                 _gapsOf = _volume.get();
@@ -1075,32 +1117,43 @@ namespace vis
             cut = _volume->data.size() * bytesPerSample(precision) > budget ||
                   std::max({_volume->dims[0], _volume->dims[1], _volume->dims[2]}) > maxVolumeTextureSize(*device);
         }
-        if (cut) {
-            if (!_bricks) _bricks = std::make_unique<BrickedVolume>();
+        const auto look = [this] {
             syncRange();
-            BrickedVolume::Want want{_volume, _precision, budget, ownVisibility()};
+            VolumeVisibility out = ownVisibility();
             if (_mode == Mode::Maximum) {
                 // The largest value counts whether or not it shows, unless it is a ramp's.
-                want.look.isosurface = false;
-                want.look.density = 1.0f;
-                if (want.look.alphaFromTransfer) {
-                    want.look.alphaFromTransfer = false;
-                    want.look.threshold = -1.0f;
+                out.isosurface = false;
+                out.density = 1.0f;
+                if (out.alphaFromTransfer) {
+                    out.alphaFromTransfer = false;
+                    out.threshold = -1.0f;
                 }
-            } else if (want.look.alphaFromTransfer) {
-                want.look.setTransferTable(transferTable());
+            } else if (out.alphaFromTransfer) {
+                out.setTransferTable(transferTable());
             }
-            _bricks->update(want, device);
-            _drawBricks = _bricks->shown() != nullptr;
-        } else if (_bricks) {
+            return out;
+        };
+        if (streamed) {
+            if (!_streamed) _streamed = std::make_unique<StreamedBricks>();
+            const auto memory = static_cast<size_t>(static_cast<double>(_brickMemory) * 1048576.0);
+            _streamed->update({_volume->detail, _precision, budget, memory, look(), brickView()}, device);
+            _drawBricks = shownBricks() != nullptr;
+        } else if (cut) {
+            if (!_bricks) _bricks = std::make_unique<BrickedVolume>();
+            _streamed.reset();
+            _bricks->update({_volume, _precision, budget, look()}, device);
+            _drawBricks = shownBricks() != nullptr;
+        } else if (_bricks || _streamed) {
             _drawBricks = false;
             _uploadedVolume = nullptr;
             bindVolume();
             _bricks.reset();
+            _streamed.reset();
         }
+        if (streamed) _bricks.reset();
         if (_drawBricks) {
-            _drawnDims = _bricks->shown()->dims;
-            _drawnDomain = _bricks->shown()->domain;
+            _drawnDims = shownBricks()->dims;
+            _drawnDomain = shownBricks()->domain;
         }
         if (_material && _shaderKey == wantedVariant()) {
             bindVolume();
@@ -1110,7 +1163,7 @@ namespace vis
     void VolumeRender::bindVolume()
     {
         if (_drawBricks) {
-            const BrickedVolume::Shown& shown = *_bricks->shown();
+            const BrickedVolume::Shown& shown = *shownBricks();
             if (_material) {
                 _material->setBaseColorTexture(shown.atlas.get());
                 _material->setComponentTexture(kNextSlot, shown.index.get());
@@ -1729,8 +1782,8 @@ namespace vis
         }
         syncTextures();
         if (_drawBricks) {
-            _precisionInUse = _bricks->shown()->precision;
-            _textureMemory = static_cast<float>(static_cast<double>(_bricks->shown()->bytes) / 1048576.0);
+            _precisionInUse = shownBricks()->precision;
+            _textureMemory = static_cast<float>(static_cast<double>(shownBricks()->bytes) / 1048576.0);
         } else {
             _precisionInUse = _volumeTexture ? _volumeTexture->precision : VolumePrecision::Full;
             _textureMemory = _volumeTexture ? static_cast<float>(static_cast<double>(_drawnDims[0]) * _drawnDims[1] * _drawnDims[2] *
@@ -1862,7 +1915,7 @@ namespace vis
         };
         for (int i = 0; i < 11; ++i) decodeWith(i, {});
         if (_drawBricks) {
-            const BrickedVolume::Shown& shown = *_bricks->shown();
+            const BrickedVolume::Shown& shown = *shownBricks();
             decodeWith(0, shown.decode);
             for (size_t a = 0; a < 3; ++a) {
                 d.bricks[a] = static_cast<float>(shown.counts[a]);

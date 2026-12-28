@@ -15,6 +15,10 @@
 #include "visutwin/visutwin.h"
 #include "visutwin/viz.h"
 
+#ifdef VTV_TEST_NETCDF
+#include <netcdf.h>
+#endif
+
 #define WIDTH 240
 #define HEIGHT 180
 #define BYTES ((size_t)WIDTH * HEIGHT * 4)
@@ -648,9 +652,144 @@ static void casting(void)
     free(b);
 }
 
+#ifdef VTV_TEST_NETCDF
+/* A braid of three strands along x, longer than a texture can be. */
+static int writeBraid(const char* path, size_t nx, size_t ny, size_t nz)
+{
+    int id, var, dims[3], bad;
+    size_t x, y, z, i = 0;
+    int s;
+    float* data = (float*)malloc(sizeof(float) * nx * ny * nz);
+    for (z = 0; z < nz; ++z) {
+        for (y = 0; y < ny; ++y) {
+            for (x = 0; x < nx; ++x, ++i) {
+                float most = 0.0f;
+                for (s = 0; s < 3; ++s) {
+                    const float turn = 0.02f * (float)x + 2.0944f * (float)s;
+                    const float dy = (float)y / (float)(ny - 1) - 0.5f - 0.28f * cosf(turn);
+                    const float dz = (float)z / (float)(nz - 1) - 0.5f - 0.28f * sinf(turn);
+                    most = fmaxf(most, (1.0f - sqrtf(dy * dy + dz * dz) / 0.2f) * (0.75f + 0.25f * sinf(0.4f * (float)x)));
+                }
+                data[i] = most;
+            }
+        }
+    }
+    if (nc_create(path, NC_CLOBBER | NC_NETCDF4, &id) != NC_NOERR) return 0;
+    bad = nc_def_dim(id, "z", nz, &dims[0]) | nc_def_dim(id, "y", ny, &dims[1]) | nc_def_dim(id, "x", nx, &dims[2]);
+    bad |= nc_def_var(id, "braid", NC_FLOAT, 3, dims, &var) | nc_enddef(id) | nc_put_var_float(id, var, data) | nc_close(id);
+    free(data);
+    return bad == NC_NOERR;
+}
+
+static void fromFile(void)
+{
+    /* CTest runs this program twice, perhaps at once. */
+    const char* path = getenv("VISUTWIN_VIZ_FLOAT_FILTER") ? "viz-capi-braid-blend.nc" : "viz-capi-braid.nc";
+    scene s;
+    vtv_netcdf file = 0;
+    vtv_netcdf_read_desc desc;
+    vtv_volume whole = 0, parts = 0;
+    vtv_volume_info info;
+    vt_entity cloud;
+    uint8_t *full = (uint8_t*)malloc(BYTES), *other = (uint8_t*)malloc(BYTES), *first = (uint8_t*)malloc(BYTES);
+    int32_t bricks = 0, level = 0, computing = 0, quit = 0;
+    uint32_t w, h;
+    int i, k, most;
+    float memory = 0.0f;
+    double apart, coarse;
+    static const char* const precisions[] = {"full", "half", "normalized8"};
+
+    printf("\nread from its file as it is drawn\n");
+    if (!writeBraid(path, 2100, 70, 70)) {
+        check(0, "the test file is written");
+        return;
+    }
+    if (!start(&s, (vt_vec3){100, 35, 90})) return;
+    vt_set_float(s.engine, s.camera, property("camera.farClip"), 5000.0f);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    check(vtv_netcdf_open(s.engine, path, &file) == VT_OK && vtv_netcdf_read_volume(s.engine, file, &desc, &whole) == VT_OK, "read whole");
+    desc.max_samples = 200000;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    check(vtv_netcdf_read_volume(s.engine, file, &desc, &parts) == VT_OK && vtv_volume_get_info(s.engine, parts, &info) == VT_OK &&
+        info.dims[0] == 526, "and in parts, with every fourth sample in memory");
+    cloud = cloudOf(&s, whole);
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 0.3f);
+    vt_set_int(s.engine, cloud, property("volumeRender.steps"), 1500);
+    for (k = 0; k < 3; ++k) {
+        vt_set_text(s.engine, cloud, property("volumeRender.precision"), precisions[k]);
+        vtv_entity_set_volume(s.engine, cloud, whole);
+        draw(&s, full, "braid-whole");
+        vtv_entity_set_volume(s.engine, cloud, parts);
+        vt_frame(s.engine, 1.0f / 60.0f, &quit);
+        vt_get_bool(s.engine, cloud, property("volumeRender.computing"), &computing);
+        vt_camera_read_pixels(s.engine, s.camera, first, BYTES, &w, &h);
+        draw(&s, other, "braid-parts");
+        vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &bricks);
+        vt_get_int(s.engine, cloud, property("volumeRender.brickLevel"), &level);
+        coarse = difference(full, first, &most);
+        apart = difference(full, other, &most);
+        printf("  %s: %d bricks, level %d: differs by %.2f on average, %d at most; %.2f at first\n", precisions[k], (int)bricks, (int)level,
+            apart, most, coarse);
+        check(computing && brightness(first, 0, 0, 1, 1) > 15.0 && coarse > apart, "drawn coarse at once, while the bricks are read");
+        check(bricks > 20 && level == 0 && apart < 1.5, "then as the volume in memory is");
+    }
+    vt_set_text(s.engine, cloud, property("volumeRender.precision"), "full");
+
+    /* Far away, the coarser bricks do. */
+    draw(&s, other, "braid-near");
+    vt_set_vec3(s.engine, s.camera, property("node.position"), (vt_vec3){1050, 35, 1500});
+    draw(&s, other, "braid-far-parts");
+    vt_get_int(s.engine, cloud, property("volumeRender.brickLevel"), &level);
+    vtv_entity_set_volume(s.engine, cloud, whole);
+    draw(&s, full, "braid-far");
+    apart = difference(full, other, &most);
+    printf("  from afar: level %d, differs by %.2f on average\n", (int)level, apart);
+    check(level > 0 && apart < 6.0, "from afar, coarser bricks");
+
+    /* Little room on the GPU and none in main memory, along the whole length and back. */
+    vtv_entity_set_volume(s.engine, cloud, parts);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 6.0f);
+    vt_set_float(s.engine, cloud, property("volumeRender.brickMemory"), 0.0f);
+    for (i = 0; i <= 120; ++i) {
+        const float x = 100.0f + 1900.0f * (i <= 60 ? (float)i / 60.0f : (float)(120 - i) / 60.0f);
+        vt_set_vec3(s.engine, s.camera, property("node.position"), (vt_vec3){x, 35, 90});
+        vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    }
+    draw(&s, other, "braid-small");
+    vtv_entity_set_volume(s.engine, cloud, whole);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 2048.0f);
+    draw(&s, full, "braid-whole");
+    vtv_entity_set_volume(s.engine, cloud, parts);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 6.0f);
+    draw(&s, first, "braid-small-again");
+    vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &memory);
+    vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &bricks);
+    apart = difference(full, other, &most);
+    printf("  after a flight, in %.1f MiB: %d bricks, differs by %.2f on average\n", memory, (int)bricks, apart);
+    check(memory <= 6.0f && apart < 6.0 && difference(first, other, &most) < 0.5, "a flight within a small budget ends where it began");
+
+    /* Let go of while its bricks are read. */
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 512.0f);
+    vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    check(vtv_netcdf_release(s.engine, file) == VT_OK && vtv_volume_release(s.engine, parts) == VT_OK, "the file and the volume released");
+    vt_entity_destroy(s.engine, cloud);
+    vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    vt_engine_destroy(s.engine);
+    remove(path);
+    free(full);
+    free(other);
+    free(first);
+}
+#endif
+
 int main(void)
 {
     vtv_register_types();
+#ifdef VTV_TEST_NETCDF
+    fromFile();
+#endif
     formatsAndBricks();
     slices();
     lights();

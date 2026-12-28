@@ -20,6 +20,8 @@
 // and depths, also at the cells' sides. Packed values are unpacked; fill values, values outside the valid range
 // and NaN are missing.
 //
+// A variable too large for memory is read in parts with NetcdfSelection::maxSamples.
+//
 // Calls are serialized, as netcdf-c is not thread-safe: do not use it elsewhere at the same time.
 // An HDF5 file can refer to other files on this machine, which are then read as part of it, and its
 // structure is only checked by the libraries: open files from strangers in a separate process. One
@@ -67,6 +69,11 @@ namespace vis::io
         std::map<std::string, size_t> at;
         /// False: sample numbers in place of the file's coordinates.
         bool coordinates = true;
+        /// readNetcdf() does not keep a variable of more samples in memory: the volume is a coarser
+        /// one of at most this many, and VolumeRender reads the rest from the file as the view needs
+        /// it (volumeDetail.h). The file is read through once and stays open, and about as much
+        /// memory again is used. Only for evenly spaced data of three axes; other data fails. 0: always read whole.
+        size_t maxSamples = 0;
     };
 
     /// Evenly spaced data is a volume or a vectorField, other data rectilinear or, placed by

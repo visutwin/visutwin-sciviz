@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 12
+#define VTV_API_VERSION_MINOR 13
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -278,11 +278,16 @@ typedef struct vtv_netcdf_read_desc
     const char* const* index_dimensions;    /* the other dimensions to read one index of, by name */
     const uint64_t* indices;                /* and that index of each (an ensemble member, say) */
     size_t index_count;
+    uint64_t max_samples;       /* since 0.13, for vtv_netcdf_read_volume: see there; 0 reads everything */
 } vtv_netcdf_read_desc;
 
 /** One variable at one step as a new volume, with its quantity, unit and axes; NULL desc for the
  *  default variable's first step. Uneven and curved grids are resampled as by vtv_volume_load, and
- *  fill values are missing. VT_ERROR_INVALID_ARGUMENT for no such variable, step or index. */
+ *  fill values are missing. VT_ERROR_INVALID_ARGUMENT for no such variable, step or index.
+ *
+ *  With desc->max_samples, a variable of more samples is not kept in memory: the volume is a coarser
+ *  one of at most that many, and a volumeRender reads the rest from the file as the view needs it.
+ *  Only for evenly spaced data of three axes; other data is refused. */
 VTV_API vt_status vtv_netcdf_read_volume(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
     vtv_volume* out);
 

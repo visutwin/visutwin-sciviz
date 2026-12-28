@@ -40,62 +40,85 @@ namespace vis
         return counts;
     }
 
+    namespace detail_bricks
+    {
+        /// The samples along an axis that one coarser sample is the mean of, or a brick's range covers.
+        struct Reads { int first, last; };
+
+        /// `to` samples spread evenly over `from`, both ends kept.
+        inline std::array<std::vector<Reads>, 3> coarseReads(const Vec3i& from, const Vec3i& to)
+        {
+            std::array<std::vector<Reads>, 3> reads;
+            for (size_t a = 0; a < 3; ++a) {
+                const double spacing = to[a] > 1 ? double(from[a] - 1) / double(to[a] - 1) : 1.0;
+                for (int i = 0; i < to[a]; ++i) {
+                    const double at = i * spacing;
+                    const int first = std::clamp(int(std::ceil(at - spacing * 0.5 - 1.0e-9)), 0, from[a] - 1);
+                    reads[a].push_back({first, std::clamp(int(std::floor(at + spacing * 0.5 + 1.0e-9)), first, from[a] - 1)});
+                }
+            }
+            return reads;
+        }
+
+        /// Of brick b along an axis of n samples: two beyond it, so what a gradient at a sample that
+        /// shows reads is in a brick that is kept.
+        inline Reads brickReads(const int b, const int n)
+        {
+            return {std::max(b * kBrickCells - 2, 0), std::min((b + 1) * kBrickCells + 2, n - 1)};
+        }
+
+        /// Each sample the mean of those it reads, missing where most of them are.
+        inline Volume3D meansOf(const Volume3D& volume, const std::array<std::vector<Reads>, 3>& reads, const Vec3i& dims)
+        {
+            Volume3D out;
+            out.resize(dims);
+            const size_t slice = size_t(dims[0]) * size_t(dims[1]);
+            std::vector<uint8_t> gaps(slice * size_t(dims[2]), 0);
+            parallelFor(size_t(dims[2]), [&](const size_t z) {
+                size_t o = z * slice;
+                for (int y = 0; y < dims[1]; ++y) {
+                    for (int x = 0; x < dims[0]; ++x, ++o) {
+                        double sum = 0.0;
+                        size_t present = 0, all = 0;
+                        for (int k = reads[2][z].first; k <= reads[2][z].last; ++k) {
+                            for (int j = reads[1][size_t(y)].first; j <= reads[1][size_t(y)].last; ++j) {
+                                size_t i = volume.index(reads[0][size_t(x)].first, j, k);
+                                for (int n = reads[0][size_t(x)].first; n <= reads[0][size_t(x)].last; ++n, ++i, ++all) {
+                                    if (volume.isMissing(i) || !std::isfinite(volume.data[i])) continue;
+                                    sum += volume.data[i];
+                                    ++present;
+                                }
+                            }
+                        }
+                        gaps[o] = present * 2 < all ? 1 : 0;
+                        out.data[o] = present ? float(sum / double(present)) : 0.0f;
+                    }
+                }
+            });
+            if (std::any_of(gaps.begin(), gaps.end(), [](const uint8_t g) { return g != 0; })) {
+                out.missing = std::move(gaps);
+            }
+            out.touch();
+            return out;
+        }
+    }
+
     /// The volume with about every `step`-th sample along each axis, over the same box: each is
     /// the mean of the samples nearest it, missing where most of those are.
     [[nodiscard]] inline Volume3D coarseVolume(const Volume3D& volume, const int step)
     {
-        Volume3D out;
         Vec3i dims = volume.dims;
         for (int& n : dims) n = n > 1 ? (n - 2 + step) / step + 1 : 1;
-        out.resize(dims);
+        Volume3D out;
+        if (volume.valid()) out = detail_bricks::meansOf(volume, detail_bricks::coarseReads(volume.dims, dims), dims);
+        else out.resize(dims);
         out.domain = volume.domain;
         out.quantity = volume.quantity;
         out.unit = volume.unit;
-        if (!volume.valid()) {
-            return out;
-        }
-        struct Reads { int first, last; };
-        std::array<std::vector<Reads>, 3> reads;
-        for (size_t a = 0; a < 3; ++a) {
-            const double spacing = dims[a] > 1 ? double(volume.dims[a] - 1) / double(dims[a] - 1) : 1.0;
-            for (int i = 0; i < dims[a]; ++i) {
-                const double at = i * spacing;
-                const int first = std::clamp(int(std::ceil(at - spacing * 0.5 - 1.0e-9)), 0, volume.dims[a] - 1);
-                reads[a].push_back({first, std::clamp(int(std::floor(at + spacing * 0.5 + 1.0e-9)), first, volume.dims[a] - 1)});
-            }
-        }
-        const size_t slice = size_t(dims[0]) * size_t(dims[1]);
-        std::vector<uint8_t> gaps(slice * size_t(dims[2]), 0);
-        parallelFor(size_t(dims[2]), [&](const size_t z) {
-            size_t o = z * slice;
-            for (int y = 0; y < dims[1]; ++y) {
-                for (int x = 0; x < dims[0]; ++x, ++o) {
-                    double sum = 0.0;
-                    size_t present = 0, all = 0;
-                    for (int k = reads[2][z].first; k <= reads[2][z].last; ++k) {
-                        for (int j = reads[1][size_t(y)].first; j <= reads[1][size_t(y)].last; ++j) {
-                            size_t i = volume.index(reads[0][size_t(x)].first, j, k);
-                            for (int n = reads[0][size_t(x)].first; n <= reads[0][size_t(x)].last; ++n, ++i, ++all) {
-                                if (volume.isMissing(i) || !std::isfinite(volume.data[i])) continue;
-                                sum += volume.data[i];
-                                ++present;
-                            }
-                        }
-                    }
-                    gaps[o] = present * 2 < all ? 1 : 0;
-                    out.data[o] = present ? float(sum / double(present)) : 0.0f;
-                }
-            }
-        });
-        if (std::any_of(gaps.begin(), gaps.end(), [](const uint8_t g) { return g != 0; })) {
-            out.missing = std::move(gaps);
-        }
-        out.touch();
         return out;
     }
 
-    /// The range of the values read in and next to each brick: two samples beyond it, so what a
-    /// gradient at a sample that shows reads is in a brick that is kept.
+    /// The range of the values in and next to each brick (detail_bricks::brickReads).
     [[nodiscard]] inline VolumeRangeGrid brickRanges(const Volume3D& volume)
     {
         VolumeRangeGrid grid;
@@ -104,7 +127,7 @@ namespace vis
         grid.lo.assign(nx * ny * nz, std::numeric_limits<float>::infinity());
         grid.hi.assign(nx * ny * nz, -std::numeric_limits<float>::infinity());
         const auto span = [&volume](const size_t b, const size_t a) {
-            return std::pair{std::max(int(b) * kBrickCells - 2, 0), std::min((int(b) + 1) * kBrickCells + 2, volume.dims[a] - 1)};
+            return detail_bricks::brickReads(int(b), volume.dims[a]);
         };
         parallelFor(nx * ny * nz, [&](const size_t b) {
             const auto [x0, x1] = span(b % nx, 0);

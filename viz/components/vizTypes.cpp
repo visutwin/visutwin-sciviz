@@ -358,12 +358,17 @@ namespace vis
                     .range(16.0f, 16384.0f, 16.0f)
                     .describe("MiB the volume's texture may take. A larger volume is cut into bricks, and only those "
                         "that show are kept; a coarser volume is drawn when those do not fit.")
+                .property("brickMemory", &VolumeRender::brickMemory, &VolumeRender::setBrickMemory)
+                    .range(0.0f, 16384.0f, 16.0f)
+                    .describe("MiB of main memory for bricks of a volume that is read from its file as it is drawn, kept "
+                        "for when the view comes back to them.")
                 .property("textureMemory", &VolumeRender::textureMemory)
                     .describe("MiB it takes now.")
                 .property("brickCount", &VolumeRender::brickCount)
                     .describe("Bricks kept; 0 when the volume is drawn from one texture.")
                 .property("brickLevel", &VolumeRender::brickLevel)
-                    .describe("How coarse the volume drawn is: every 2^level-th sample along each axis.")
+                    .describe("How coarse the volume drawn is: every 2^level-th sample along each axis. The finest brick's, of a "
+                        "volume read from its file as it is drawn.")
                 .property("interactiveQuality", &VolumeRender::interactiveQuality, &VolumeRender::setInteractiveQuality)
                     .range(0.1f, 1.0f, 0.05f)
                     .describe("The fraction of steps a ray takes while the camera or the entity moves; all of them "

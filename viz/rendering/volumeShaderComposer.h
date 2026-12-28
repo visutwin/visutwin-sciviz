@@ -314,10 +314,11 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
     const float3 p = clamp(uvw * dims - 0.5, float3(0.0, 0.0, 0.0), dims - 1.0);
     const float3 brick = min(floor(p / volumeData.bricks.w), volumeData.bricks.xyz - 1.0);
     const float4 entry = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, (brick + 0.5) / volumeData.bricks.xyz, 0.0);
-    if (entry.w < 0.5) {
+    if (entry.w <= 0.0) {
         return entry.x;     // not kept, since nothing in it shows: a value from its range
     }
-    const float3 texel = entry.xyz + (p - brick * volumeData.bricks.w) + 0.5;
+    // w: the scale of a coarser brick, that holds this one among others (streamedBricks.h).
+    const float3 texel = entry.xyz + (p - brick * volumeData.bricks.w) * entry.w + 0.5;
     return vizSampleVolume(VT_MAP_LANE_baseColorMap, texel * volumeData.brickAtlas.xyz, volumeData.decode[0]);
 }
 )slang";

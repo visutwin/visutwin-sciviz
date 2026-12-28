@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 Arnis Lektauers
+//
+// Created by Arnis Lektauers on 28.12.2026
+//
+// The levels of a volume read in parts (volumeDetail.h). Sample i of level k stands at sample
+// i * 2^k of the full volume, so a coarse brick covers whole finer ones. The last one may stand
+// past the end, where the volume's last sample repeats.
+//
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "parallel.h"
+#include "volumeBricks.h"
+#include "../volumeDetail.h"
+
+namespace vis
+{
+    [[nodiscard]] inline Vec3i levelDims(Vec3i dims, const int level)
+    {
+        const int64_t step = int64_t{1} << level;
+        for (int& n : dims) n = n > 1 ? int((n - 2 + step) / step) + 1 : 1;
+        return dims;
+    }
+
+    namespace detail_bricks
+    {
+        /// How far around its place a sample of a level is the mean.
+        inline int64_t reach(const int level, const bool nearest) { return level > 0 && !nearest ? int64_t{1} << (level - 1) : 0; }
+
+        inline std::array<std::vector<Reads>, 3> levelReads(const Vec3i& dims, const int level, const bool nearest)
+        {
+            std::array<std::vector<Reads>, 3> out;
+            const Vec3i to = levelDims(dims, level);
+            const int64_t half = reach(level, nearest);
+            for (size_t a = 0; a < 3; ++a) {
+                const int64_t last = dims[a] - 1;
+                for (int64_t i = 0; i < to[a]; ++i) {
+                    const int64_t at = i << level;
+                    out[a].push_back({int(std::clamp(at - half, int64_t{0}, last)), int(std::min(at + half, last))});
+                }
+            }
+            return out;
+        }
+
+        inline std::array<std::vector<Reads>, 3> rangeReads(const Vec3i& dims)
+        {
+            std::array<std::vector<Reads>, 3> out;
+            const Vec3i counts = brickCounts(dims);
+            for (size_t a = 0; a < 3; ++a) for (int b = 0; b < counts[a]; ++b) out[a].push_back(brickReads(b, dims[a]));
+            return out;
+        }
+
+        /// The outputs that read each input: [first, last], with first > last for none.
+        inline std::vector<Reads> readers(const std::vector<Reads>& reads, const int inputs)
+        {
+            std::vector<Reads> out(size_t(inputs), Reads{std::numeric_limits<int>::max(), -1});
+            for (int i = 0; i < int(reads.size()); ++i) {
+                for (int n = reads[size_t(i)].first; n <= reads[size_t(i)].last; ++n) {
+                    out[size_t(n)].first = std::min(out[size_t(n)].first, i);
+                    out[size_t(n)].last = std::max(out[size_t(n)].last, i);
+                }
+            }
+            return out;
+        }
+
+        /// Gathers a volume that arrives in slabs along z: reduce() each slice, then merge() the slab.
+        /// Cell gives what an output keeps, how a sample joins it, and how two join.
+        template <class Cell>
+        class SlabGather
+        {
+        public:
+            SlabGather(const Vec3i& dims, std::array<std::vector<Reads>, 3> reads)
+                : _reads(std::move(reads)), _nx(size_t(dims[0])), _ny(size_t(dims[1])), _intoY(readers(_reads[1], dims[1])),
+                  _outX(_reads[0].size()), _plane(_reads[0].size() * _reads[1].size()) {}
+
+            void begin(const int first, const int count)
+            {
+                _first = first;
+                _count = count;
+                _slices.assign(size_t(count) * _plane, Cell{});
+            }
+
+            /// Slice `k` of the slab; slices may come from several threads.
+            void reduce(const int k, const float* slice)
+            {
+                Cell* const out = _slices.data() + size_t(k) * _plane;
+                std::vector<Cell> row(_outX);
+                for (size_t y = 0; y < _ny; ++y, slice += _nx) {
+                    if (_intoY[y].first > _intoY[y].last) continue;
+                    for (size_t x = 0; x < _outX; ++x) {
+                        Cell cell;
+                        for (int i = _reads[0][x].first; i <= _reads[0][x].last; ++i) cell.add(slice[i]);
+                        row[x] = cell;
+                    }
+                    for (int j = _intoY[y].first; j <= _intoY[y].last; ++j) {
+                        Cell* const to = out + size_t(j) * _outX;
+                        for (size_t x = 0; x < _outX; ++x) to[x].join(row[x]);
+                    }
+                }
+            }
+
+            /// `done(z, cells)` for each output plane that has all its slices.
+            template <class Done>
+            void merge(const Done& done)
+            {
+                const int end = _first + _count;
+                std::vector<int> touched;
+                for (int z = 0; z < int(_reads[2].size()); ++z) {
+                    if (_reads[2][size_t(z)].first < end && _reads[2][size_t(z)].last >= _first) {
+                        touched.push_back(z);
+                        _open.try_emplace(z, _plane, Cell{});
+                    }
+                }
+                parallelFor(touched.size(), [&](const size_t n) {
+                    const Reads r = _reads[2][size_t(touched[n])];
+                    std::vector<Cell>& cells = _open.find(touched[n])->second;
+                    for (int s = std::max(r.first, _first); s <= std::min(r.last, end - 1); ++s) {
+                        const Cell* const from = _slices.data() + size_t(s - _first) * _plane;
+                        for (size_t i = 0; i < _plane; ++i) cells[i].join(from[i]);
+                    }
+                    if (r.last < end) done(touched[n], cells);
+                });
+                std::erase_if(_open, [&](const auto& plane) { return _reads[2][size_t(plane.first)].last < end; });
+            }
+
+            [[nodiscard]] const std::array<std::vector<Reads>, 3>& reads() const { return _reads; }
+
+        private:
+            std::array<std::vector<Reads>, 3> _reads;
+            size_t _nx, _ny;
+            std::vector<Reads> _intoY;
+            size_t _outX, _plane;
+            int _first = 0, _count = 0;
+            std::vector<Cell> _slices;
+            std::map<int, std::vector<Cell>> _open;
+        };
+
+        struct MeanCell
+        {
+            float sum = 0.0f;
+            uint32_t present = 0;
+
+            void add(const float v)
+            {
+                const bool there = std::isfinite(v);
+                sum += there ? v : 0.0f;
+                present += there ? 1u : 0u;
+            }
+            void join(const MeanCell& other)
+            {
+                sum += other.sum;
+                present += other.present;
+            }
+        };
+
+        struct RangeCell
+        {
+            float lo = std::numeric_limits<float>::infinity(), hi = -std::numeric_limits<float>::infinity();
+
+            void add(const float v)
+            {
+                const bool there = std::isfinite(v);
+                lo = there && v < lo ? v : lo;
+                hi = there && v > hi ? v : hi;
+            }
+            void join(const RangeCell& other)
+            {
+                lo = std::min(lo, other.lo);
+                hi = std::max(hi, other.hi);
+            }
+        };
+
+        inline int count(const Reads& r) { return r.last - r.first + 1; }
+
+        /// The means of a plane, into slice z of a volume and its gaps.
+        inline void storeMeans(const std::array<std::vector<Reads>, 3>& reads, const int z, const std::vector<MeanCell>& cells, Volume3D& out,
+            std::vector<uint8_t>& gaps)
+        {
+            size_t o = size_t(z) * cells.size(), i = 0;
+            for (const Reads& y : reads[1]) {
+                for (const Reads& x : reads[0]) {
+                    const size_t all = size_t(count(x)) * size_t(count(y)) * size_t(count(reads[2][size_t(z)]));
+                    const MeanCell& cell = cells[i++];
+                    out.data[o] = cell.present ? cell.sum / float(cell.present) : 0.0f;
+                    gaps[o++] = size_t(cell.present) * 2 < all ? 1 : 0;
+                }
+            }
+        }
+
+        inline void settleGaps(Volume3D& v, std::vector<uint8_t>&& gaps)
+        {
+            if (std::any_of(gaps.begin(), gaps.end(), [](const uint8_t g) { return g != 0; })) v.missing = std::move(gaps);
+            v.touch();
+        }
+    }
+
+    /// The next level of one already in memory.
+    [[nodiscard]] inline Volume3D nextLevel(const Volume3D& volume, const bool nearest = false)
+    {
+        Volume3D out = detail_bricks::meansOf(volume, detail_bricks::levelReads(volume.dims, 1, nearest), levelDims(volume.dims, 1));
+        out.domain = volume.domain;
+        return out;
+    }
+
+    /// Reads the whole of `detail` once, a slab at a time, and returns its overview: every 2nd, 4th,
+    /// ... sample, the first that is at most `maxSamples`, over the same box. Fills in the rest of
+    /// `detail` on the way, which takes a little more than the same memory again. Null when it
+    /// cannot be read, or an axis has fewer than two samples.
+    [[nodiscard]] inline std::shared_ptr<Volume3D> makeOverview(const std::shared_ptr<VolumeDetail>& detail, const size_t maxSamples)
+    {
+        using namespace detail_bricks;
+        constexpr size_t kSlabSamples = size_t{1} << 26, kRootBricks = 64;
+        VolumeDetail& d = *detail;
+        if (d.dims[0] < 2 || d.dims[1] < 2 || d.dims[2] < 2) return nullptr;
+        const auto samples = [](const Vec3i& n) { return size_t(n[0]) * size_t(n[1]) * size_t(n[2]); };
+        int level = 1;
+        while (level < 30 && samples(levelDims(d.dims, level)) > std::max<size_t>(maxSamples, 8)) ++level;
+
+        auto overview = std::make_shared<Volume3D>();
+        overview->resize(levelDims(d.dims, level));
+        overview->domain = d.domain;
+        d.coarseLevel = level;
+        d.coarse.assign(1, {});
+        Volume3D& coarse = d.coarse.front();
+        coarse.resize(levelDims(d.dims, level));
+        coarse.domain = d.domain;
+        for (size_t a = 0; a < 3; ++a) {
+            overview->spacing[a] = (d.domain.max[a] - d.domain.min[a]) / float(overview->dims[a] - 1);
+        }
+        std::vector<uint8_t> gaps(overview->data.size(), 0), coarseGaps(coarse.data.size(), 0);
+        d.ranges.cells = brickCounts(d.dims);
+        d.ranges.lo.assign(samples(d.ranges.cells), 0.0f);
+        d.ranges.hi.assign(d.ranges.lo.size(), 0.0f);
+
+        auto even = coarseReads(d.dims, overview->dims);
+        if (d.nearest) for (auto& axis : even) for (Reads& r : axis) r.first = r.last = (r.first + r.last) / 2;
+        SlabGather<MeanCell> over(d.dims, std::move(even)), exact(d.dims, levelReads(d.dims, level, d.nearest));
+        SlabGather<RangeCell> ranges(d.dims, rangeReads(d.dims));
+        const size_t slice = size_t(d.dims[0]) * size_t(d.dims[1]);
+        const int chunk = std::max(d.slabDepth, 1);
+        int depth = int(std::clamp<size_t>(kSlabSamples / slice, 1, size_t(d.dims[2])));
+        if (depth > chunk) depth -= depth % chunk;
+        std::vector<float> slab(size_t(depth) * slice);
+        std::vector<uint8_t> holes(size_t(depth), 0);
+        for (int z = 0; z < d.dims[2]; z += depth) {
+            const int now = std::min(depth, d.dims[2] - z);
+            if (!d.read({0, 0, z}, {d.dims[0], d.dims[1], now}, std::span(slab).first(size_t(now) * slice))) return nullptr;
+            over.begin(z, now);
+            exact.begin(z, now);
+            ranges.begin(z, now);
+            parallelFor(size_t(now), [&](const size_t k) {
+                const float* const from = slab.data() + k * slice;
+                over.reduce(int(k), from);
+                exact.reduce(int(k), from);
+                ranges.reduce(int(k), from);
+                if (!holes[k]) holes[k] = std::all_of(from, from + slice, [](const float v) { return std::isfinite(v); }) ? 0 : 1;
+            });
+            over.merge([&](const int out, const std::vector<MeanCell>& cells) { storeMeans(over.reads(), out, cells, *overview, gaps); });
+            exact.merge([&](const int out, const std::vector<MeanCell>& cells) { storeMeans(exact.reads(), out, cells, coarse, coarseGaps); });
+            ranges.merge([&](const int out, const std::vector<RangeCell>& cells) {
+                for (size_t i = 0; i < cells.size(); ++i) {
+                    d.ranges.lo[size_t(out) * cells.size() + i] = cells[i].lo;
+                    d.ranges.hi[size_t(out) * cells.size() + i] = cells[i].hi;
+                }
+            });
+        }
+        settleGaps(*overview, std::move(gaps));
+        settleGaps(coarse, std::move(coarseGaps));
+        while (samples(brickCounts(d.coarse.back().dims)) > kRootBricks) {
+            Volume3D next = nextLevel(d.coarse.back(), d.nearest);
+            d.coarse.push_back(std::move(next));
+        }
+        d.gaps = std::any_of(holes.begin(), holes.end(), [](const uint8_t h) { return h != 0; });
+        d.min = std::numeric_limits<float>::infinity();
+        d.max = -d.min;
+        for (size_t b = 0; b < d.ranges.size(); ++b) {
+            d.min = std::min(d.min, d.ranges.lo[b]);
+            d.max = std::max(d.max, d.ranges.hi[b]);
+        }
+        if (d.min > d.max) d.min = d.max = 0.0f;
+        overview->detail = detail;
+        return overview;
+    }
+
+    /// The samples of one brick at `level`, kBrickSamples a side, missing ones kVolumeMissingValue;
+    /// empty when they cannot be read.
+    [[nodiscard]] inline std::vector<float> readBrick(const VolumeDetail& detail, const int level, const Vec3i& brick)
+    {
+        using namespace detail_bricks;
+        const Vec3i dims = levelDims(detail.dims, level);
+        if (level >= detail.coarseLevel) {
+            const Volume3D& from = detail.coarse[size_t(level - detail.coarseLevel)];
+            std::vector<float> out(size_t(kBrickSamples) * kBrickSamples * kBrickSamples);
+            for (size_t i = 0; i < out.size(); ++i) {
+                const size_t at = from.index(std::min(brick[0] * kBrickCells + int(i % kBrickSamples), dims[0] - 1),
+                    std::min(brick[1] * kBrickCells + int(i / kBrickSamples % kBrickSamples), dims[1] - 1),
+                    std::min(brick[2] * kBrickCells + int(i / (kBrickSamples * kBrickSamples)), dims[2] - 1));
+                out[i] = from.isMissing(at) ? kVolumeMissingValue : from.data[at];
+            }
+            return out;
+        }
+        const int64_t half = reach(level, detail.nearest);
+        std::array<std::array<Reads, size_t(kBrickSamples)>, 3> reads;
+        Vec3i first{}, count{};
+        for (size_t a = 0; a < 3; ++a) {
+            const int64_t last = detail.dims[a] - 1;
+            for (int i = 0; i < kBrickSamples; ++i) {
+                const int64_t at = int64_t(std::min(brick[a] * kBrickCells + i, dims[a] - 1)) << level;
+                reads[a][size_t(i)] = {int(std::clamp(at - half, int64_t{0}, last)), int(std::min(at + half, last))};
+            }
+            first[a] = reads[a].front().first;
+            count[a] = reads[a].back().last - first[a] + 1;
+        }
+        const size_t row = size_t(count[0]), slice = row * size_t(count[1]);
+        std::vector<float> box(slice * size_t(count[2]));
+        if (!detail.read(first, count, box)) return {};
+
+        std::vector<float> out(size_t(kBrickSamples) * kBrickSamples * kBrickSamples);
+        parallelFor(size_t(kBrickSamples), [&](const size_t z) {
+            size_t o = z * kBrickSamples * kBrickSamples;
+            for (const Reads& y : reads[1]) {
+                for (const Reads& x : reads[0]) {
+                    double sum = 0.0;
+                    size_t present = 0, all = 0;
+                    for (int k = reads[2][z].first; k <= reads[2][z].last; ++k) {
+                        for (int j = y.first; j <= y.last; ++j) {
+                            const float* v = box.data() + size_t(k - first[2]) * slice + size_t(j - first[1]) * row + size_t(x.first - first[0]);
+                            for (int i = x.first; i <= x.last; ++i, ++v, ++all) {
+                                if (!std::isfinite(*v)) continue;
+                                sum += *v;
+                                ++present;
+                            }
+                        }
+                    }
+                    out[o++] = present * 2 < all || present == 0 ? kVolumeMissingValue : float(sum / double(present));
+                }
+            }
+        }, level > 0 ? 1 : size_t(kBrickSamples));
+        return out;
+    }
+
+    /// The ranges of a detailed volume over other cells, as volumeRangeGrid() has them (or wider).
+    [[nodiscard]] inline VolumeRangeGrid detailRangeGrid(const VolumeDetail& detail, const Vec3i& cells)
+    {
+        VolumeRangeGrid out;
+        out.cells = cells;
+        std::array<std::vector<detail_bricks::Reads>, 3> reads;
+        for (size_t a = 0; a < 3; ++a) {
+            for (int c = 0; c < cells[a]; ++c) {
+                const auto [first, last] = detail_occupancy::samplesOfCell(c, cells[a], detail.dims[a]);
+                const int most = detail.ranges.cells[a] - 1;
+                reads[a].push_back({std::min(first / kBrickCells, most), std::min(last / kBrickCells, most)});
+            }
+        }
+        for (const auto& z : reads[2]) for (const auto& y : reads[1]) for (const auto& x : reads[0]) {
+            detail_bricks::RangeCell cell;
+            for (int k = z.first; k <= z.last; ++k) for (int j = y.first; j <= y.last; ++j) for (int i = x.first; i <= x.last; ++i) {
+                const size_t b = (size_t(k) * size_t(detail.ranges.cells[1]) + size_t(j)) * size_t(detail.ranges.cells[0]) + size_t(i);
+                cell.join({detail.ranges.lo[b], detail.ranges.hi[b]});
+            }
+            out.lo.push_back(cell.lo);
+            out.hi.push_back(cell.hi);
+        }
+        return out;
+    }
+}
