@@ -251,12 +251,14 @@ jobs:
         run: cmake --build --preset standalone
       - name: Install
         run: cmake --install build-standalone --prefix "$PWD/prefix"
+      # The engine is installed as Debug, which vcpkg's toolchain does not offer to RelWithDebInfo.
       - name: Build the component and C API tests under TSan
         run: |
           cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF \
             -DCMAKE_PREFIX_PATH="$PWD/prefix;$PWD/build-standalone/vcpkg_installed/arm64-osx" \
             -DVISUTWIN_VIZ_ENGINE=INSTALLED -DVISUTWIN_VIZ_BUILD_BENCHMARKS=OFF \
+            "-DCMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO=RelWithDebInfo;Debug;Release;None;" \
             -DCMAKE_C_FLAGS=-fsanitize=thread "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build-tsan

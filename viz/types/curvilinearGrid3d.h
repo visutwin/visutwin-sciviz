@@ -79,6 +79,15 @@ namespace vis
                 return interpolate(ci, cj, ck, std::clamp(u, 0.0f, 1.0f), std::clamp(v, 0.0f, 1.0f), std::clamp(w, 0.0f, 1.0f), values);
             }
 
+            /// Of the containing cell's corners; zero outside the grid.
+            [[nodiscard]] Value sampleNearest(const Vec3f& worldPos) const
+            {
+                int ci = 0, cj = 0, ck = 0;
+                float u = 0.5f, v = 0.5f, w = 0.5f;
+                if (!locate(worldPos, ci, cj, ck, u, v, w)) return vecmath::zeroValue<Value>();
+                return valueAt(ci + (u >= 0.5f), cj + (v >= 0.5f), ck + (w >= 0.5f));
+            }
+
             /// Diagonal of the containing cell's bounding box; 0 outside the grid.
             [[nodiscard]] float cellLengthAt(const Vec3f& worldPos) const
             {

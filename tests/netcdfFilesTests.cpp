@@ -504,6 +504,104 @@ int main()
         check(helpers, "coordinates told from fields, and WRF's descriptions");
     }
 
+    std::cout << "ROMS output\n";
+    {
+        constexpr int nx = 5, ny = 4, nz = 3;
+        const auto bottom = [](const double i, const double j) { return 100.0 + 10 * i + 4 * j; };
+        const auto level = [](const double k) { return (k + 0.5) / nz - 1.0; };
+        const double turn = 0.5;
+        const auto write = [&](const std::string& name, const bool global) {
+            const Writer w(name);
+            const int t = w.dim("ocean_time", 2), sr = w.dim("s_rho", nz), sw = w.dim("s_w", nz + 1), er = w.dim("eta_rho", ny), xr = w.dim("xi_rho", nx),
+                      eu = w.dim("eta_u", ny), xu = w.dim("xi_u", nx - 1), ev = w.dim("eta_v", ny - 1), xv = w.dim("xi_v", nx);
+            const int s = w.var("s_rho", NC_DOUBLE, {sr}), cs = w.var("Cs_r", NC_DOUBLE, {sr}), hc = w.var("hc", NC_DOUBLE, {}), h = w.var("h", NC_DOUBLE, {er, xr}),
+                      zeta = w.var("zeta", NC_FLOAT, {t, er, xr}), lon = w.var("lon_rho", NC_DOUBLE, {er, xr}), lat = w.var("lat_rho", NC_DOUBLE, {er, xr}),
+                      angle = w.var("angle", NC_DOUBLE, {er, xr}), mask = w.var("mask_rho", NC_DOUBLE, {er, xr}), u = w.var("u", NC_FLOAT, {t, sr, eu, xu}),
+                      v = w.var("v", NC_FLOAT, {t, sr, ev, xv}), up = w.var("w", NC_FLOAT, {t, sw, er, xr});
+            w.att(s, "standard_name", "ocean_s_coordinate_g2");
+            w.att(s, "formula_terms", "s: s_rho C: Cs_r eta: zeta depth: h depth_c: hc");
+            w.att(s, "positive", "up");
+            w.att(h, "units", "meter");
+            w.att(angle, "units", "radians");
+            w.att(mask, "long_name", "mask on RHO-points");
+            w.att(u, "_FillValue", NC_FLOAT, {1e37});
+            if (global) w.att(NC_GLOBAL, "coordinates", "lon_rho lat_rho");
+            else for (const int each : {u, v, up, mask}) w.att(each, "coordinates", "lon_rho lat_rho s_rho ocean_time");
+            w.end();
+            std::vector<double> d[8], us, vs, ws;
+            for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+                d[0].push_back(bottom(i, j));
+                d[1].push_back(-90 + 0.1 * i + 0.02 * j);
+                d[2].push_back(28 + 0.1 * j);
+                d[3].push_back(turn);
+                d[4].push_back(i > 2);
+            }
+            for (int k = 0; k < nz; ++k) d[5].push_back(level(k));
+            for (int step = 0; step < 2; ++step) {
+                for (int n = 0; n < nx * ny; ++n) d[6].push_back(step);
+                for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx - 1; ++i) {
+                    us.push_back(k == 0 && j == 1 && i == 0 ? 1e37 : step * 100 + 10 * k + i);   // one side on land
+                }
+                for (int k = 0; k < nz; ++k) for (int j = 0; j < ny - 1; ++j) for (int i = 0; i < nx; ++i) vs.push_back(2 * j);
+                for (int k = 0; k <= nz; ++k) for (int n = 0; n < nx * ny; ++n) ws.push_back(k);
+            }
+            w.put(s, d[5]);
+            w.put(cs, d[5]);
+            w.put(hc, {20});
+            w.put(h, d[0]);
+            w.put(zeta, d[6]);
+            w.put(lon, d[1]);
+            w.put(lat, d[2]);
+            w.put(angle, d[3]);
+            w.put(mask, d[4]);
+            w.put(u, us);
+            w.put(v, vs);
+            w.put(up, ws);
+        };
+        const auto depth = [&](const double i, const double j, const int k, const double eta) {
+            return eta + (eta + bottom(i, j)) * level(k);   // with C = s, whatever hc
+        };
+        for (const bool global : {false, true}) {
+            const std::string name = global ? "roms-global.nc" : "roms.nc";
+            write(name, global);
+            std::cout << (global ? "  longitudes named for the whole file\n" : "  longitudes named by the variable\n");
+            const auto u = readNetcdf(file(name), {.variable = "u", .step = 1});
+            if (check(u && u.value->curvilinearScalars && u.value->axisNames[2] == "z", "  u stands at its depths" + (u ? "" : ": " + u.error))) {
+                const auto& g = *u.value->curvilinearScalars;
+                check(g.dims == Vec3i{nx - 1, ny, nz} && g.valueAt(2, 1, 2) == 122.0f, "  on its own points");
+                check(std::abs(g.positionAt(2, 1, 0)[2] + g.domain.origin[2] - depth(2.5, 1, 0, 1)) < 1e-4, "  between the centres' depths");
+            }
+            const auto flow = readNetcdfVectors(file(name), {"u", "v", "w"}, {.step = 1});
+            if (!check(flow && flow.value->curvilinearVectors, "  u, v and w together" + (flow ? "" : ": " + flow.error))) continue;
+            const auto& g = *flow.value->curvilinearVectors;
+            const auto is = [&](const int i, const int j, const int k, const double x, const double y, const double z) {
+                const Vec3f& got = g.valueAt(i, j, k);
+                return std::abs(got[0] - (x * std::cos(turn) - y * std::sin(turn))) < 1e-4 && std::abs(got[1] - (x * std::sin(turn) + y * std::cos(turn))) < 1e-4 &&
+                       std::abs(got[2] - z) < 1e-5;
+            };
+            check(g.dims == Vec3i{nx, ny, nz} && flow.value->axisNames[0] == "lon_rho" && flow.value->times.size() == 2, "  at the cells' centres");
+            check(is(2, 1, 1, 111.5, 1, 1.5), "  averaged, and turned to east and north");
+            check(is(0, 0, 2, 120, 0, 2.5) && is(nx - 1, ny - 1, 2, 123, 4, 2.5), "  the outermost take the side they have");
+            check(is(1, 1, 0, 0.5 * 101, 1, 0.5), "  a side on land lets nothing through");
+            const Vec3f& p = g.positionAt(3, 2, 1);
+            check(std::abs(p[0] + g.domain.origin[0] + 89.66) < 1e-4 && std::abs(p[2] + g.domain.origin[2] - depth(3, 2, 1, 1)) < 1e-4, "  placed there");
+            const auto mask = readNetcdf(file(name), {.variable = "mask_rho"});
+            bool whole = mask && mask.value->categories && mask.value->volume;
+            for (size_t i = 0; whole && i < mask.value->volume->data.size(); ++i) {
+                const float x = mask.value->volume->data[i];
+                whole = x == 0.0f || x == 1.0f || mask.value->volume->isMissing(i);
+            }
+            check(whole, "  a mask is not blended");
+        }
+        const auto raw = readNetcdfVectors(file("roms.nc"), {"u", "v", ""}, {.coordinates = false});
+        check(raw && raw.value->vectorField && std::abs(raw.value->vectorField->values[size_t(nx * ny + nx + 2)][0] - 11.5f) < 1e-5f,
+            "along the grid's own lines without coordinates");
+        const auto c = readNetcdfContents(file("roms-global.nc"));
+        bool helper = false;
+        for (size_t i = 0; c && i < c.value->variables.size(); ++i) helper = helper || (c.value->variables[i].name == "lon_rho" && c.value->variables[i].helper);
+        check(helper, "coordinates of the whole file are helpers");
+    }
+
     std::cout << "groups, chunks and vectors\n";
     {
         {

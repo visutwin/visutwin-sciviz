@@ -220,7 +220,8 @@ namespace vis
         /// A grid of columns over the lattice, `outside` where it is not; false when it is no such
         /// grid, or feetOf() gives up.
         template <class Grid, class Value>
-        bool resampleColumns(const Grid& g, const Lattice& l, const Value& outside, std::vector<Value>& out)
+        bool resampleColumns(const Grid& g, const Lattice& l, const Value& outside, std::vector<Value>& out,
+            const Resampling how = Resampling::Linear)
         {
             const int direction = columnDirection(g);
             if (direction == 0 || g.positions.size() > UINT32_MAX || !(l.step[0] > 0.0f) || !(l.step[1] > 0.0f)) return false;
@@ -241,7 +242,9 @@ namespace vis
                     for (int c = 0; c < 4; ++c) z += weight[c] * g.positions[layerOf(k) + at[c]][2];
                     return z;
                 };
+                const size_t closest = at[(u >= 0.5f ? 1 : 0) + (v >= 0.5f ? 2 : 0)];
                 const auto value = [&](const size_t k) {
+                    if (how == Resampling::Nearest) return g.values[layerOf(k) + closest];
                     Value sum = vecmath::zeroValue<Value>();
                     // A missing corner of no weight does not count.
                     for (int c = 0; c < 4; ++c) if (weight[c] > 0.0f) vecmath::addWeighted(sum, weight[c], g.values[layerOf(k) + at[c]]);
@@ -267,7 +270,8 @@ namespace vis
                         valued = k;
                     }
                     const float t = above > below ? std::clamp((z - below) / (above - below), 0.0f, 1.0f) : 0.0f;
-                    out[s * columns + n] = t <= 0.0f ? low : t >= 1.0f ? high : vecmath::lerp(low, high, t);
+                    out[s * columns + n] = how == Resampling::Nearest ? (t < 0.5f ? low : high)
+                                           : t <= 0.0f ? low : t >= 1.0f ? high : vecmath::lerp(low, high, t);
                 }
             }, 64);
             return true;
@@ -302,28 +306,31 @@ namespace vis
     Vec3i resampleDims(const CurvilinearScalarField3D& grid, const size_t maxPoints) { return curvilinearDims(grid, maxPoints); }
     Vec3i resampleDims(const CurvilinearVectorField3D& grid, const size_t maxPoints) { return curvilinearDims(grid, maxPoints); }
 
-    std::shared_ptr<Volume3D> resampleToVolume(const RectilinearScalarField3D& grid, Vec3i dims)
+    std::shared_ptr<Volume3D> resampleToVolume(const RectilinearScalarField3D& grid, Vec3i dims, const Resampling how)
     {
         if (dims == Vec3i{0, 0, 0}) dims = resampleDims(grid);
         if (!grid.valid() || !usable(dims)) return nullptr;
         const Lattice l(grid.domain, dims);
         std::vector<float> data(count(dims));
-        parallelFor(data.size(), [&](const size_t i) { data[i] = grid.sampleTrilinear(l.point(i)); }, 4096);
+        parallelFor(data.size(), [&](const size_t i) {
+            data[i] = how == Resampling::Nearest ? grid.sampleNearest(l.point(i)) : grid.sampleTrilinear(l.point(i));
+        }, 4096);
         return volumeOver(l, std::move(data));
     }
 
-    std::shared_ptr<Volume3D> resampleToVolume(const CurvilinearScalarField3D& grid, Vec3i dims)
+    std::shared_ptr<Volume3D> resampleToVolume(const CurvilinearScalarField3D& grid, Vec3i dims, const Resampling how)
     {
         if (dims == Vec3i{0, 0, 0}) dims = resampleDims(grid);
         if (!grid.valid() || !usable(dims)) return nullptr;
         const Lattice l(grid.domain, dims);
         std::vector<float> data;
-        if (resampleColumns(grid, l, std::numeric_limits<float>::quiet_NaN(), data)) return volumeOver(l, std::move(data));
+        if (resampleColumns(grid, l, std::numeric_limits<float>::quiet_NaN(), data, how)) return volumeOver(l, std::move(data));
         data.assign(count(dims), 0.0f);
         parallelFor(data.size(), [&](const size_t i) {
             // cellLengthAt is 0 outside the cells, where sampleTrilinear's 0 would pass for data.
             const Vec3f p = l.point(i);
-            data[i] = grid.cellLengthAt(p) > 0.0f ? grid.sampleTrilinear(p) : std::numeric_limits<float>::quiet_NaN();
+            data[i] = !(grid.cellLengthAt(p) > 0.0f) ? std::numeric_limits<float>::quiet_NaN()
+                      : how == Resampling::Nearest ? grid.sampleNearest(p) : grid.sampleTrilinear(p);
         }, 1024);
         return volumeOver(l, std::move(data));
     }

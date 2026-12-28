@@ -16,7 +16,8 @@
 // longitudes and latitudes the variable names are used, and levels that follow the ground or the
 // sea floor (formula_terms: ocean sigma and s-coordinates, atmosphere hybrid sigma pressure) are
 // placed by their formula. WRF output is placed by its XLONG, XLAT and geopotential height, its
-// staggered variables averaged to the cells' centres. Packed values are unpacked; fill values, values outside the valid range
+// staggered variables averaged to the cells' centres; ROMS output by its own longitudes, latitudes
+// and depths, also at the cells' sides. Packed values are unpacked; fill values, values outside the valid range
 // and NaN are missing.
 //
 // Calls are serialized, as netcdf-c is not thread-safe: do not use it elsewhere at the same time.
@@ -78,6 +79,7 @@ namespace vis::io
         std::vector<double> times;   ///< Of every step, in timeUnit; step numbers without a time coordinate.
         std::string timeUnit;        ///< As the file has it: "hours since 2020-01-01".
         std::array<std::string, 3> axisNames, axisUnits;
+        bool categories = false;     ///< Values name kinds (land use, a mask): resampled to the nearest.
         bool zDown = false;          ///< z grows downwards (depth, pressure).
 
         std::shared_ptr<Volume3D> volume;
@@ -105,7 +107,8 @@ namespace vis::io
     /// the first alone when it has a dimension of three components. NetcdfSelection::variable is
     /// not used. A vector with a missing component is zero. Components are taken as they are: those
     /// along the lines of a curved grid are not turned to east and north, but for WRF's U and V
-    /// (U10 and V10).
+    /// (U10 and V10) and for ROMS's, by its variable `angle`. ROMS's components, which stand at
+    /// different sides of the cells, are averaged to the centres, zero on land.
     [[nodiscard]] Result<NetcdfData> readNetcdfVectors(const std::string& path, const std::array<std::string, 3>& components,
         const NetcdfSelection& select = {});
 }

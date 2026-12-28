@@ -10,11 +10,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <new>
 #include <set>
@@ -404,21 +406,34 @@ namespace vis::io
             return std::nullopt;
         }
 
+        Dim describeDim(const Variable& v, const int id)
+        {
+            Dim d;
+            d.id = id;
+            char name[NC_MAX_NAME + 1] = {};
+            need(nc_inq_dim(v.group, id, name, &d.length), "a dimension of '" + v.name + "'");
+            d.name = name;
+            d.coordinate = coordinateOf(v.group, id, d.name);
+            if (d.coordinate) d.unit = text(d.coordinate->group, d.coordinate->id, "units");
+            d.role = roleOf(d);
+            return d;
+        }
+
         std::vector<Dim> describeDims(const Variable& v)
         {
             std::vector<Dim> out;
-            for (const int id : dimsOf(v)) {
-                Dim d;
-                d.id = id;
-                char name[NC_MAX_NAME + 1] = {};
-                need(nc_inq_dim(v.group, id, name, &d.length), "a dimension of '" + v.name + "'");
-                d.name = name;
-                d.coordinate = coordinateOf(v.group, id, d.name);
-                if (d.coordinate) d.unit = text(d.coordinate->group, d.coordinate->id, "units");
-                d.role = roleOf(d);
-                out.push_back(std::move(d));
-            }
+            for (const int id : dimsOf(v)) out.push_back(describeDim(v, id));
             return out;
+        }
+
+        /// "xi_rho" of "xi_u": what ROMS calls the same axis at the cells' centres. Empty when the
+        /// name is of no such pattern.
+        std::string romsCentre(const std::string& name)
+        {
+            for (const char* end : {"_u", "_v", "_w", "_psi", "_rho"}) {
+                if (name.size() > std::strlen(end) && name.ends_with(end)) return name.substr(0, name.size() - std::strlen(end)) + "_rho";
+            }
+            return {};
         }
 
         /// How a variable's dimensions make a field: at most three along axes, the rest at one index.
@@ -631,31 +646,48 @@ namespace vis::io
             return std::nullopt;
         }
 
-        /// Nothing when it varies along a dimension the plan does not have.
-        std::optional<Term> readTerm(const Variable& v, const Plan& p, const File& file)
+        /// For each axis, whether a plan's samples stand between those of the terms read for it;
+        /// nothing while no term varies along it.
+        using Between = std::array<std::optional<bool>, 3>;
+
+        /// Nothing when it varies along a dimension the plan does not have. With `between`, one at
+        /// ROMS's cell centres will do for samples at its cells' sides, if all terms agree.
+        std::optional<Term> readTerm(const Variable& v, const Plan& p, const File& file, Between* between = nullptr)
         {
             const auto ids = dimsOf(v);
             std::vector<size_t> start(ids.size(), 0), count(ids.size(), 1);
             Term out;
             size_t total = 1;
             for (size_t n = ids.size(); n-- > 0;) {
-                const auto dim = std::find_if(p.dims.begin(), p.dims.end(), [&](const Dim& d) { return d.id == ids[n]; });
+                auto dim = std::find_if(p.dims.begin(), p.dims.end(), [&](const Dim& d) { return d.id == ids[n]; });
+                size_t length = 0;
+                char name[NC_MAX_NAME + 1] = {};
+                need(nc_inq_dim(v.group, ids[n], name, &length), "variable '" + v.name + "'");
+                if (dim == p.dims.end() && between) {
+                    dim = std::find_if(p.dims.begin(), p.dims.end(), [&](const Dim& d) {
+                        const int a = p.axisOf(int(&d - p.dims.data()));
+                        return (a == 0 || a == 1) && romsCentre(d.name) == name && (length == d.length || length == d.length + 1);
+                    });
+                }
                 if (dim == p.dims.end()) {
-                    size_t length = 0;
-                    need(nc_inq_dimlen(v.group, ids[n], &length), "variable '" + v.name + "'");
                     if (length != 1) return std::nullopt;
                     continue;
                 }
                 const int at = int(dim - p.dims.begin()), a = p.axisOf(at);
-                if (dim->length == 0) return std::nullopt;
+                if (length == 0) return std::nullopt;
                 if (a < 0) {
                     start[n] = p.index[size_t(at)];
                     continue;
                 }
-                if (out.stride[a] != 0 || dim->length > kMaxSamples / total) return std::nullopt;
-                count[n] = dim->length;
+                if (out.stride[a] != 0 || length > kMaxSamples / total) return std::nullopt;
+                if (between) {
+                    auto& agreed = (*between)[size_t(a)];
+                    if (agreed.value_or(length != dim->length) != (length != dim->length)) return std::nullopt;
+                    agreed = length != dim->length;
+                }
+                count[n] = length;
                 out.stride[a] = total;
-                total *= dim->length;
+                total *= length;
             }
             (void)checkedChunks(v, total, file);
             out.data.resize(total);
@@ -697,7 +729,7 @@ namespace vis::io
                 for (size_t i = 0; i + 1 < list.size(); i += 2) {
                     if (!list[i].ends_with(':')) return std::nullopt;
                     const auto v = nearest(z.group, list[i + 1]);
-                    auto term = v ? readTerm(*v, p, file) : std::nullopt;
+                    auto term = v ? readTerm(*v, p, file, &out._between) : std::nullopt;
                     if (!term) return std::nullopt;
                     const std::string name = list[i].substr(0, list[i].size() - 1);
                     if (name == height) out.unit = text(v->group, v->id, "units");
@@ -720,6 +752,18 @@ namespace vis::io
 
             [[nodiscard]] double at(const size_t i, const size_t j, const size_t k) const
             {
+                const size_t di = _between[0].value_or(false), dj = _between[1].value_or(false);
+                if (di + dj == 0) return centre(i, j, k);
+                if (di + dj == 1) return 0.5 * (centre(i, j, k) + centre(i + di, j + dj, k));
+                return 0.25 * (centre(i, j, k) + centre(i + di, j, k) + centre(i, j + dj, k) + centre(i + di, j + dj, k));
+            }
+
+            std::string unit;
+            bool pressure = false;
+
+        private:
+            [[nodiscard]] double centre(const size_t i, const size_t j, const size_t k) const
+            {
                 const auto term = [&](const char* name) { return _terms.find(name)->second.at(i, j, k); };
                 if (_formula == Formula::HybridPressure) {
                     return (_terms.contains("ap") ? term("ap") : term("a") * term("p0")) + term("b") * term("ps");
@@ -736,13 +780,10 @@ namespace vis::io
                 return eta + (eta + depth) * (critical * s + depth * c) / (critical + depth);
             }
 
-            std::string unit;
-            bool pressure = false;
-
-        private:
             enum class Formula : uint8_t { OceanSigma, OceanS1, OceanS2, HybridPressure };
             Formula _formula = Formula::OceanSigma;
             std::map<std::string, Term, std::less<>> _terms;
+            Between _between;
         };
 
         /// Longitudes made continuous where the grid passes the date line. A grid around a pole
@@ -947,17 +988,31 @@ namespace vis::io
 
             bool curved = false;
             std::optional<Variable> lon, lat;
-            for (const std::string& name : words(text(v.group, v.id, "coordinates"))) {
-                const auto c = nearest(v.group, name);
-                if (!c || dimsOf(*c).size() < 2) continue;
-                Dim as;
-                as.name = c->name;
-                as.coordinate = c;
-                as.unit = text(c->group, c->id, "units");
-                const Role role = roleOf(as);
-                if (role == Role::X && !lon) lon = c;
-                if (role == Role::Y && !lat) lat = c;
-            }
+            const auto look = [&](const std::string& names) {
+                lon.reset();
+                lat.reset();
+                for (const std::string& name : words(names)) {
+                    const auto c = nearest(v.group, name);
+                    if (!c) continue;
+                    const auto ids = dimsOf(*c);
+                    if (ids.size() < 2 || !std::all_of(ids.begin(), ids.end(), [&](const int id) {
+                            return std::any_of(p.dims.begin(), p.dims.end(), [&](const Dim& d) { return d.id == id; });
+                        })) continue;
+                    Dim as;
+                    as.name = c->name;
+                    as.coordinate = c;
+                    as.unit = text(c->group, c->id, "units");
+                    Role role = roleOf(as);
+                    const std::string plain = lower(name);
+                    if (role == Role::None && plain.starts_with("lon_")) role = Role::X;
+                    if (role == Role::None && plain.starts_with("lat_")) role = Role::Y;
+                    if (role == Role::X && !lon) lon = c;
+                    if (role == Role::Y && !lat) lat = c;
+                }
+                return lon && lat;
+            };
+            // xarray lists those it could not give to a variable for the whole file.
+            if (!look(text(v.group, v.id, "coordinates"))) look(text(file.id, NC_GLOBAL, "coordinates"));
             if (lon && lat) {
                 // The two axes they vary along, the later one x.
                 std::vector<int> along;
@@ -1192,6 +1247,58 @@ namespace vis::io
             return one;
         }
 
+        /// A plan at ROMS's cell centres for samples at the cells' sides, as u, v and w stand.
+        std::optional<Plan> centredPlan(const Variable& v, Plan p)
+        {
+            for (const int axis : p.axis) {
+                if (axis < 0) continue;
+                Dim& d = p.dims[size_t(axis)];
+                const std::string name = romsCentre(d.name);
+                if (name.empty()) return std::nullopt;
+                if (name == d.name) continue;
+                int id = -1;
+                if (nc_inq_dimid(v.group, name.c_str(), &id) != NC_NOERR) return std::nullopt;
+                Dim centre = describeDim(v, id);
+                if (centre.length + 1 < d.length || centre.length > d.length + 1) return std::nullopt;
+                d = std::move(centre);
+            }
+            return p;
+        }
+
+        /// Samples at the cells' sides averaged to `to` centres along each axis. Missing ones count
+        /// as zero: no water passes the side of a cell on land. The outermost centres, with no side
+        /// beyond them, take the one they have.
+        std::vector<float> toCentres(std::vector<float> values, Vec3i from, const Vec3i& to)
+        {
+            for (float& x : values) if (!std::isfinite(x)) x = 0.0f;
+            for (size_t a = 0; a < 3; ++a) {
+                if (from[a] == to[a]) continue;
+                const size_t stride = a == 0 ? 1 : a == 1 ? size_t(from[0]) : size_t(from[0]) * size_t(from[1]);
+                const size_t n = size_t(from[a]), m = size_t(to[a]), blocks = values.size() / (stride * n);
+                std::vector<float> out(stride * m * blocks);
+                for (size_t b = 0; b < blocks; ++b) for (size_t i = 0; i < m; ++i) for (size_t s = 0; s < stride; ++s) {
+                    const size_t low = m < n ? i : std::max<size_t>(i, 1) - 1, high = m < n ? i + 1 : std::min(i, n - 1);
+                    const float* line = &values[b * stride * n + s];
+                    out[(b * m + i) * stride + s] = 0.5f * (line[low * stride] + line[high * stride]);
+                }
+                values = std::move(out);
+                from[a] = to[a];
+            }
+            return values;
+        }
+
+        /// The sine and cosine of ROMS's angle between its x and east.
+        void readRomsAngle(const Variable& v, const Plan& p, const File& file, Columns& c)
+        {
+            const auto angle = nearest(v.group, "angle");
+            auto term = angle ? readTerm(*angle, p, file) : std::nullopt;
+            if (!term || !term->stride[0] || !term->stride[1] || term->stride[2]) return;
+            const double scale = lower(text(angle->group, angle->id, "units")).starts_with("degree") ? std::numbers::pi / 180.0 : 1.0;
+            c.sine = c.cosine = std::move(term);
+            for (double& x : c.sine->data) x = std::isfinite(x) ? std::sin(x * scale) : 0.0;
+            for (double& x : c.cosine->data) x = std::isfinite(x) ? std::cos(x * scale) : 1.0;
+        }
+
         Domain3D evenDomain(const Grid& g)
         {
             Vec3d first{}, step{};
@@ -1209,11 +1316,27 @@ namespace vis::io
             return gridDomain(first, step, g.dims);
         }
 
+        /// Whether the values name kinds (land use, a mask): averages of them mean nothing.
+        bool categoriesOf(const Variable& v)
+        {
+            for (const char* name : {"flag_values", "flag_meanings", "flag_masks"}) {
+                int id = -1;
+                if (nc_inq_attid(v.group, v.id, name, &id) == NC_NOERR) return true;
+            }
+            const std::string says = lower(text(v.group, v.id, "long_name") + " " + text(v.group, v.id, "description"));
+            if (says.find("fraction") != std::string::npos) return false;
+            const auto all = words(says);
+            return std::any_of(all.begin(), all.end(), [](const std::string& w) { return w == "mask" || w == "category" || w == "categories"; });
+        }
+
+        Resampling resamplingOf(const NetcdfData& d) { return d.categories ? Resampling::Nearest : Resampling::Linear; }
+
         void describe(NetcdfData& out, const Variable& v, const Plan& p, const std::optional<Columns>& columns,
             const NetcdfSelection& select, const File& file)
         {
             out.variable = v.name;
             out.unit = text(v.group, v.id, "units");
+            out.categories = categoriesOf(v);
             for (size_t a = 0; a < 3; ++a) {
                 if (p.axis[a] < 0) continue;
                 const Dim& d = p.dims[size_t(p.axis[a])];
@@ -1271,13 +1394,14 @@ namespace vis::io
         {
             NetcdfContents out;
             std::set<std::string> helpers;   // coordinates and cell bounds
+            const auto add = [&](const std::string& names) { for (const std::string& name : words(names)) helpers.insert(name); };
             for (const Variable& v : variables) {
-                for (const char* name : {"coordinates", "bounds", "climatology"}) {
-                    std::string list = text(v.group, v.id, name) + " ";
-                    for (size_t at = 0, end; (end = list.find(' ', at)) != std::string::npos; at = end + 1) {
-                        helpers.insert(list.substr(at, end - at));
-                    }
-                }
+                for (const char* name : {"coordinates", "bounds", "climatology"}) add(text(v.group, v.id, name));
+            }
+            if (!variables.empty()) {
+                int root = variables[0].group;
+                while (nc_inq_grp_parent(root, &root) == NC_NOERR) {}
+                add(text(root, NC_GLOBAL, "coordinates"));
             }
             size_t most = 0;
             for (const Variable& v : variables) {
@@ -1330,8 +1454,8 @@ namespace vis::io
     std::shared_ptr<Volume3D> asVolume(const NetcdfData& data)
     {
         if (data.volume) return data.volume;
-        auto v = data.rectilinearScalars ? resampleToVolume(*data.rectilinearScalars)
-                 : data.curvilinearScalars ? resampleToVolume(*data.curvilinearScalars) : nullptr;
+        auto v = data.rectilinearScalars ? resampleToVolume(*data.rectilinearScalars, {0, 0, 0}, resamplingOf(data))
+                 : data.curvilinearScalars ? resampleToVolume(*data.curvilinearScalars, {0, 0, 0}, resamplingOf(data)) : nullptr;
         if (v) {
             v->quantity = data.variable;
             v->unit = data.unit;
@@ -1378,14 +1502,14 @@ namespace vis::io
                     return;
                 }
                 samples = resampleCurved<CurvilinearScalarField3D>(*columns, g, samples,
-                    [](const CurvilinearScalarField3D& r) { return resampleToVolume(r); });
+                    [&](const CurvilinearScalarField3D& r) { return resampleToVolume(r, {0, 0, 0}, resamplingOf(out)); });
             } else if (!g.even) {
                 if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
                     out.rectilinearScalars = makeRectilinear<RectilinearScalarField3D>(g, std::move(samples));
                     return;
                 }
                 samples = resampleFlat<RectilinearScalarField3D>(g, samples,
-                    [](const RectilinearScalarField3D& r, const Vec3i dims) { return resampleToVolume(r, dims); });
+                    [&](const RectilinearScalarField3D& r, const Vec3i dims) { return resampleToVolume(r, dims, resamplingOf(out)); });
             }
             auto volume = std::make_shared<Volume3D>();
             volume->dims = g.dims;
@@ -1439,7 +1563,55 @@ namespace vis::io
             Grid g;
             std::optional<Columns> columns;
             std::vector<Vec3f> values;
-            for (size_t c = 0; c < 3; ++c) {
+
+            // ROMS keeps u, v and w at different sides of its cells: all to the centres.
+            const auto idsOf = [](const Plan& p) {
+                std::vector<int> ids;
+                for (const Dim& d : p.dims) ids.push_back(d.id);
+                return ids;
+            };
+            std::vector<std::pair<Variable, Plan>> sides;   // their own plans, those of the centres below
+            std::vector<Plan> centres;
+            bool roms = !one, apart = false;
+            for (size_t c = 0; c < 3 && roms; ++c) {
+                if (components[c].empty()) continue;
+                const Variable v = find(variables, components[c]);
+                Plan p = planOf(v, select);
+                if (!p.error.empty()) throw Failure(p.error);
+                auto centre = centredPlan(v, p);
+                roms = centre && (centres.empty() || idsOf(*centre) == idsOf(centres[0]));
+                if (!roms) break;
+                apart = apart || idsOf(*centre) != idsOf(p);
+                centres.push_back(std::move(*centre));
+                sides.emplace_back(v, std::move(p));
+            }
+            const bool moved = roms && apart;
+            bool turn = false;
+            if (moved) {
+                Plan& p = centres[0];
+                columns = columnsOf(first, p, select, file);
+                describe(out, first, p, columns, select, file);
+                g = gridOf(p, select.coordinates && !columns, file);
+                if (g.flipped[0] || g.flipped[1] || g.flipped[2]) throw Failure("staggered components on falling coordinates: read with coordinates = false");
+                values.assign(g.count(), Vec3f{0.0f, 0.0f, 0.0f});
+                for (size_t c = 0, n = 0; c < 3; ++c) {
+                    if (components[c].empty()) continue;
+                    auto& [v, own] = sides[n++];
+                    own.axis = p.axis;   // columnsOf() may have turned it; the dimensions are in one order
+                    const Grid from = gridOf(own, false, file);
+                    const auto samples = toCentres(readSamples(v, own, from, file), from.dims, g.dims);
+                    for (size_t i = 0; i < samples.size(); ++i) values[i][c] = samples[i];
+                }
+                const auto side = [&](const size_t n, const char* end) {
+                    const auto& [v, own] = sides[n];
+                    return own.axis[0] >= 0 && own.axis[1] >= 0 && (own.dims[size_t(own.axis[0])].name.ends_with(end) || own.dims[size_t(own.axis[1])].name.ends_with(end));
+                };
+                if (columns && !columns->names[0].empty() && side(0, "_u") && side(1, "_v")) {
+                    readRomsAngle(first, p, file, *columns);
+                    turn = columns->sine.has_value();
+                }
+            }
+            for (size_t c = 0; c < 3 && !moved; ++c) {
                 if (!one && components[c].empty()) continue;
                 const Variable v = one ? first : find(variables, components[c]);
                 Plan p = planOf(v, select, one ? std::optional(std::pair{*componentDim, c}) : std::nullopt);
@@ -1461,7 +1633,7 @@ namespace vis::io
                 for (size_t i = 0; i < samples.size(); ++i) values[i][c] = samples[i];
             }
             const bool wind = (components[0] == "U" && components[1] == "V") || (components[0] == "U10" && components[1] == "V10");
-            if (wind && columns && columns->sine) {
+            if ((wind || turn) && columns && columns->sine) {
                 size_t n = 0;
                 for (size_t k = 0; k < size_t(g.dims[2]); ++k) for (size_t j = 0; j < size_t(g.dims[1]); ++j) for (size_t i = 0; i < size_t(g.dims[0]); ++i) {
                     const float s = float(columns->sine->at(i, j, 0)), c = float(columns->cosine->at(i, j, 0));

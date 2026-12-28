@@ -221,7 +221,7 @@ VTV_API vt_status vtv_pathlines_set_fields(vt_engine* engine, vt_entity entity, 
  *     for (desc.step = 0; desc.step < steps; ++desc.step)
  *         vtv_netcdf_read_volume(engine, file, &desc, &volume);
  *
- * Axes, time and units follow the CF conventions; WRF output is recognized. Only in a library built
+ * Axes, time and units follow the CF conventions; WRF and ROMS output is recognized. Only in a library built
  * with VISUTWIN_VIZ_NETCDF: elsewhere vtv_netcdf_open is VT_ERROR_UNSUPPORTED. The HDF5 library
  * checks a file's structure only so far: open files from strangers in a separate process. */
 typedef uint64_t vtv_netcdf;
@@ -288,7 +288,8 @@ VTV_API vt_status vtv_netcdf_read_volume(vt_engine* engine, vtv_netcdf file, con
 
 /** The variables x, y and z, on one grid, as a new vector field (z NULL: zero; y and z NULL: x has
  *  a dimension of three components). desc->variable is not used. Vectors with a missing component
- *  are zero. WRF's U and V are turned to east and north. Refusals as vtv_netcdf_read_volume. */
+ *  are zero. WRF's U and V, and ROMS's u and v, are turned to east and north. Refusals as
+ *  vtv_netcdf_read_volume. */
 VTV_API vt_status vtv_netcdf_read_vector_field(vt_engine* engine, vtv_netcdf file, const char* x, const char* y,
     const char* z, const vtv_netcdf_read_desc* desc, vtv_vector_field* out);
 

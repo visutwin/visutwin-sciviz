@@ -3,7 +3,8 @@
 //
 // Rectilinear and curvilinear grids resampled onto a uniform grid over their box, so every
 // component that takes a Volume3D or VectorField3D (volume rendering, slices, isosurfaces,
-// streamlines, glyphs, probes) shows them. Trilinear, as the grids sample themselves.
+// streamlines, glyphs, probes) shows them. Trilinear, as the grids sample themselves, or nearest
+// for scalars that name a kind (land use, a mask), whose averages mean nothing.
 //
 //   auto volume = resampleToVolume(*grid);              // resolution from the grid
 //   auto finer  = resampleToVolume(*grid, {256, 128, 64});
@@ -11,6 +12,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 
 #include "../types/curvilinearGrid3d.h"
@@ -20,6 +22,8 @@
 
 namespace vis
 {
+    enum class Resampling : uint8_t { Linear, Nearest };
+
     /// The default cap on a resampled grid's points: 256^3.
     inline constexpr size_t kResampleMaxPoints = size_t(1) << 24;
 
@@ -38,8 +42,10 @@ namespace vis
     /// A curvilinear grid's samples outside its cells are missing (volumes) or zero (vectors); in
     /// upright columns, those within half a step of a column's ends take the end's value, so that
     /// thin columns are not lost. Points with a non-finite position have no cells.
-    [[nodiscard]] std::shared_ptr<Volume3D> resampleToVolume(const RectilinearScalarField3D& grid, Vec3i dims = {0, 0, 0});
-    [[nodiscard]] std::shared_ptr<Volume3D> resampleToVolume(const CurvilinearScalarField3D& grid, Vec3i dims = {0, 0, 0});
+    [[nodiscard]] std::shared_ptr<Volume3D> resampleToVolume(const RectilinearScalarField3D& grid, Vec3i dims = {0, 0, 0},
+        Resampling how = Resampling::Linear);
+    [[nodiscard]] std::shared_ptr<Volume3D> resampleToVolume(const CurvilinearScalarField3D& grid, Vec3i dims = {0, 0, 0},
+        Resampling how = Resampling::Linear);
     [[nodiscard]] std::shared_ptr<VectorField3D> resampleToVectorField(const RectilinearVectorField3D& grid, Vec3i dims = {0, 0, 0});
     [[nodiscard]] std::shared_ptr<VectorField3D> resampleToVectorField(const CurvilinearVectorField3D& grid, Vec3i dims = {0, 0, 0});
 }

@@ -9,6 +9,7 @@
 // The curvilinear grid is also placed near 1000, where float spacing is ~1e-4: guards against
 // the Newton inversion using an absolute residual threshold (it must be relative).
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <string>
@@ -169,6 +170,12 @@ int main()
         const Vec3i capped = resampleDims(layer, 1000);
         check(capped[0] == 250 && capped[1] == 2 && capped[2] == 2, "a boundary layer: the fine axis is capped, the others kept");
         check(!resampleToVolume(scalar, {1, 4, 4}), "dims below 2 are refused");
+        const auto kinds = resampleToVolume(scalar, {7, 6, 5}, Resampling::Nearest);
+        bool own = kinds != nullptr;
+        for (size_t i = 0; own && i < kinds->data.size(); ++i) {
+            own = kinds->isMissing(i) || std::find(scalar.values.begin(), scalar.values.end(), kinds->data[i]) != scalar.values.end();
+        }
+        check(own, "nearest: only values the grid has");
     }
     {
         auto scalar = curvilinear<CurvilinearScalarField3D>({0.0f, 0.0f, 0.0f});
@@ -197,6 +204,12 @@ int main()
         }
         check(exact && inside > 0 && outside > 0, "a sheared grid: samples in its cells exact (" + std::to_string(inside) +
                                                       "), those of its box outside them missing (" + std::to_string(outside) + ")");
+        const auto kinds = resampleToVolume(scalar, {9, 7, 8}, Resampling::Nearest);
+        bool own = v && kinds && kinds->missing == v->missing;
+        for (size_t n = 0; own && n < kinds->data.size(); ++n) {
+            own = kinds->isMissing(n) || std::find(scalar.values.begin(), scalar.values.end(), kinds->data[n]) != scalar.values.end();
+        }
+        check(own, "nearest: only values the grid has, in the same cells");
         const auto f = resampleToVectorField(vector, {9, 7, 8});
         size_t firstOutside = 0;
         while (v && firstOutside < v->missing.size() && !v->missing[firstOutside]) ++firstOutside;
