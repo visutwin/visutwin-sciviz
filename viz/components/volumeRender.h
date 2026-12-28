@@ -490,7 +490,7 @@ namespace vis
         std::array<visutwin::canvas::EntityId, 2> _suns{};  // the lights whose maps those are
         struct LightInput;
         struct LightGrid;
-        std::future<LightGrid> _lightWork;                  // the next one, made on a worker
+        std::future<std::unique_ptr<LightGrid>> _lightWork; // the next one, made on a worker
         std::vector<float> _lightTexels;                    // as uploaded
         std::shared_ptr<visutwin::canvas::Texture> _lightsTexture;
         std::vector<float> _absorptionKey, _lightGridKey, _casterKey;       // what each was made for

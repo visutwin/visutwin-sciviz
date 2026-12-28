@@ -1412,19 +1412,19 @@ namespace vis
         _lightWork = std::async(background ? std::launch::async : std::launch::deferred,
             [in = std::move(in), sameLook, absorption = sameLook ? _absorption : ExtinctionGrid{}, key = std::move(key),
                 lightKey = std::move(lightKey)]() mutable {
-                LightGrid out;
+                auto out = std::make_unique<LightGrid>();
                 if (sameLook) {
-                    out.absorption = std::move(absorption);
+                    out->absorption = std::move(absorption);
                 } else {
-                    out.absorption = volumeExtinctionGrid(in.looks, in.detail, in.cells, in.clipMin, in.clipMax, in.worldScale);
+                    out->absorption = volumeExtinctionGrid(in.looks, in.detail, in.cells, in.clipMin, in.clipMax, in.worldScale);
                     in.reads.clear();
                 }
-                out.key = std::move(key);
-                out.lightKey = std::move(lightKey);
+                out->key = std::move(key);
+                out->lightKey = std::move(lightKey);
                 if (!in.lights.empty()) {
-                    const std::vector<float> through = lightTransmittance(out.absorption, in.lights);
-                    out.texels.resize(through.size());
-                    std::transform(through.begin(), through.end(), out.texels.begin(), [](const float v) { return halfFromFloat(v); });
+                    const std::vector<float> through = lightTransmittance(out->absorption, in.lights);
+                    out->texels.resize(through.size());
+                    std::transform(through.begin(), through.end(), out->texels.begin(), [](const float v) { return halfFromFloat(v); });
                 }
                 return out;
             });
@@ -1443,14 +1443,14 @@ namespace vis
 
     void VolumeRender::takeLightGrid(GraphicsDevice* device)
     {
-        LightGrid made = _lightWork.get();
-        if (made.key != _absorptionKey) {
-            _absorption = std::move(made.absorption);
-            _absorptionKey = std::move(made.key);
+        const std::unique_ptr<LightGrid> made = _lightWork.get();
+        if (made->key != _absorptionKey) {
+            _absorption = std::move(made->absorption);
+            _absorptionKey = std::move(made->key);
             _casterKey.clear();
         }
-        _lightGridKey = std::move(made.lightKey);
-        const std::vector<uint16_t>& texels = made.texels;
+        _lightGridKey = std::move(made->lightKey);
+        const std::vector<uint16_t>& texels = made->texels;
         if (texels.empty()) {
             return;
         }
