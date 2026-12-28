@@ -73,7 +73,7 @@ surface->setVolume(volume);
 surface->setIsovalue(0.4f);          // re-extracted only when something that shapes it changes
 ```
 
-A large volume's surface is extracted on a worker thread, the last one drawn until the new one is done (`computing()`); `computeNow()` waits for it. Before editing a volume in place, call `waitForSurfaceReads()` (`viz/components/backgroundReads.h`).
+A large volume's surface is extracted on a worker thread, the last one drawn until the new one is done (`computing()`); `computeNow()` waits for it. Before editing a volume, vector field or grid in place, call `waitForBackgroundReads()` (`viz/components/backgroundReads.h`).
 
 The surface is an ordinary lit mesh in the scene: it casts and receives shadows, and the engine's picking, clipping and post-processing apply to it.
 

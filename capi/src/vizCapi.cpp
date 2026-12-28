@@ -430,7 +430,7 @@ vt_status vtv_volume_update(vt_engine* engine, const vtv_volume volume, const vt
         if (const vt_status status = volumeFrom(desc, replacement); status != VT_OK) {
             return status;
         }
-        vis::waitForSurfaceReads(target.get());
+        vis::waitForBackgroundReads(target.get());
         // In place, so isosurfaces holding this object see the new version and re-extract.
         // Quantity, unit and axes are not the desc's to change.
         replacement.quantity = std::move(target->quantity);
@@ -731,6 +731,7 @@ vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field fiel
         if (const vt_status status = fieldFrom(desc, replacement); status != VT_OK) {
             return status;
         }
+        vis::waitForBackgroundReads(target.get());
         replacement.quantity = std::move(target->quantity);   // not the desc's to say: they stay
         replacement.unit = std::move(target->unit);
         replacement.axisNames = std::move(target->axisNames);
@@ -1527,7 +1528,7 @@ vt_status vtv_data_set_origin(vt_engine* engine, const uint64_t data, const doub
         if (!origin || !std::isfinite(origin[0]) || !std::isfinite(origin[1]) || !std::isfinite(origin[2])) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "an origin is three finite numbers");
         }
-        vis::waitForSurfaceReads(keep.get());
+        vis::waitForBackgroundReads(keep.get());
         domain->origin = {origin[0], origin[1], origin[2]};
         touch();
         return VT_OK;

@@ -19,7 +19,7 @@ namespace vis
         std::unordered_map<const void*, int> gReads;
     }
 
-    void waitForSurfaceReads(const void* data)
+    void waitForBackgroundReads(const void* data)
     {
         std::unique_lock lock(gMutex);
         gFinished.wait(lock, [data] { return !gReads.contains(data); });
@@ -27,14 +27,14 @@ namespace vis
 
     namespace detail_components
     {
-        SurfaceRead::SurfaceRead(std::shared_ptr<const void> data)
+        BackgroundRead::BackgroundRead(std::shared_ptr<const void> data)
             : _data(std::move(data))
         {
             const std::lock_guard lock(gMutex);
             ++gReads[_data.get()];
         }
 
-        SurfaceRead::~SurfaceRead()
+        BackgroundRead::~BackgroundRead()
         {
             if (!_data) {
                 return;

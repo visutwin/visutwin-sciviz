@@ -45,7 +45,7 @@ namespace vis
         ~DerivedField() override;
 
         /// The vector field derived from; null shows nothing new. Changing its values in place
-        /// must be followed by VectorField3D::touch().
+        /// must follow waitForBackgroundReads(), and be followed by VectorField3D::touch().
         void setField(std::shared_ptr<const VectorField3D> field) { _field = std::move(field); }
         [[nodiscard]] const std::shared_ptr<const VectorField3D>& field() const { return _field; }
 

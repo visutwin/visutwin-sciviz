@@ -8,6 +8,8 @@
 #include "platform/graphics/graphicsDevice.h"
 #include "platform/graphics/texture.h"
 
+#include "../components/backgroundReads.h"
+
 namespace vis
 {
     using namespace visutwin::canvas;
@@ -82,8 +84,12 @@ namespace vis
             return done.get_future();
         }
         texture = VolumeTexture3D::create(*volume, device);   // here: the device's bookkeeping is not locked
-        return std::async(std::launch::async, [volume, device, version = volume->version, texture = std::move(texture)]() mutable {
-            fill(*texture, *volume);
+        return std::async(std::launch::async, [volume, device, version = volume->version, texture = std::move(texture),
+            read = detail_components::BackgroundRead(volume)]() mutable {
+            {
+                const detail_components::BackgroundRead reading = std::move(read);
+                fill(*texture, *volume);
+            }
             std::lock_guard lock(gMutex);
             gEntries.push_back({volume, device, version, texture});
             return std::move(texture);

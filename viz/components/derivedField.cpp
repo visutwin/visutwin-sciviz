@@ -14,6 +14,7 @@
 #include "framework/entity.h"
 #include "spdlog/spdlog.h"
 
+#include "backgroundReads.h"
 #include "isosurface.h"
 #include "probe.h"
 #include "slice.h"
@@ -24,11 +25,12 @@
 namespace vis
 {
     using namespace visutwin::canvas;
+    using detail_components::InputCopy;
     using detail_components::scriptOf;
 
     namespace
     {
-        DerivedField::Result derive(const std::shared_ptr<const VectorField3D>& field, const DerivedField::Quantity quantity,
+        DerivedField::Result derive(const VectorField3D& field, const DerivedField::Quantity quantity,
             const float ftleTime, const int ftleResolution, const int ftleSteps, const std::shared_ptr<std::atomic<bool>>& cancel)
         {
             using Q = DerivedField::Quantity;
@@ -36,16 +38,16 @@ namespace vis
             auto volume = std::make_shared<Volume3D>();
             float suggested = 0.0f;
             if (quantity == Q::QCriterion || quantity == Q::Lambda2) {
-                *volume = quantity == Q::QCriterion ? FlowFeatures3D::qCriterion(*field) : FlowFeatures3D::lambda2(*field);
+                *volume = quantity == Q::QCriterion ? FlowFeatures3D::qCriterion(field) : FlowFeatures3D::lambda2(field);
                 volume->quantity = quantity == Q::QCriterion ? "Q criterion" : "lambda2";
             } else {
                 FTLEParams params;
-                for (int a = 0; a < 3; ++a) params.resolution[a] = ftleResolution > 0 ? ftleResolution : std::min(field->dims[a], 128);
+                for (int a = 0; a < 3; ++a) params.resolution[a] = ftleResolution > 0 ? ftleResolution : std::min(field.dims[a], 128);
                 params.integrationTime = ftleTime;
                 params.stepsPerUnitTime = ftleSteps;
                 params.direction = quantity == Q::FtleForward ? FTLEDirection::Forward : FTLEDirection::Backward;
                 params.cancel = cancel.get();
-                FTLEResult r = FTLEComputer3D::compute(*field, params);
+                FTLEResult r = FTLEComputer3D::compute(field, params);
                 *volume = std::move(r.volume);
                 volume->quantity = quantity == Q::FtleForward ? "FTLE (forward)" : "FTLE (backward)";
                 suggested = r.percentile95;
@@ -103,7 +105,9 @@ namespace vis
             return;
         }
         // Everything the worker needs, by value: the settings may change while it runs.
-        _pending = std::async(std::launch::async, derive, _field, _quantity, _ftleTime, _ftleResolution, _ftleSteps, _cancel);
+        _pending = std::async(std::launch::async,
+            [input = InputCopy(_field), quantity = _quantity, time = _ftleTime, resolution = _ftleResolution, steps = _ftleSteps,
+                cancel = _cancel]() mutable { return derive(input.take(), quantity, time, resolution, steps, cancel); });
     }
 
     void DerivedField::collect(const bool wait)

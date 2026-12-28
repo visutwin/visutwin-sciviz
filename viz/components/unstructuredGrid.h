@@ -51,7 +51,7 @@ namespace vis
         UnstructuredGrid();
         ~UnstructuredGrid() override;
 
-        /// Null draws nothing. Change it in place only after waitForSurfaceReads()
+        /// Null draws nothing. Change it in place only after waitForBackgroundReads()
         /// (backgroundReads.h), then bump its `version`. `quantity` and
         /// `unit` title a colour legend.
         void setField(std::shared_ptr<const UnstructuredScalarField3D> field, std::string quantity = {}, std::string unit = {});

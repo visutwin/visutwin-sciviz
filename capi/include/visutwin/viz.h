@@ -68,7 +68,7 @@ VTV_API vt_status vtv_volume_create(vt_engine* engine, const vtv_volume_desc* de
 
 /** Replaces a volume's samples, and its dims and box if they changed: every isosurface
  *  extracting from it shows the new data once it has extracted that (at the next update, or
- *  isosurface.computing until it has). Waits for an extraction reading the volume now. */
+ *  isosurface.computing until it has). Waits for a worker reading the volume now. */
 VTV_API vt_status vtv_volume_update(vt_engine* engine, vtv_volume volume, const vtv_volume_desc* desc);
 
 /** A volume read from a file by extension: .nrrd/.nhdr, .vtk, .vti, .vtr, .vts, .pvm, or Inviwo
@@ -131,7 +131,8 @@ VTV_API vt_status vtv_vector_field_create(vt_engine* engine, const vtv_vector_fi
 VTV_API vt_status vtv_vector_field_load(vt_engine* engine, const char* path, vtv_vector_field* out);
 
 /** Replaces a field's vectors, and its dims and box if they changed: every streamlines
- *  component tracing through it retraces at its next update. */
+ *  component tracing through it retraces at its next update. Waits while a worker copies the
+ *  field to derive from it, not for the whole computation. */
 VTV_API vt_status vtv_vector_field_update(vt_engine* engine, vtv_vector_field field,
     const vtv_vector_field_desc* desc);
 

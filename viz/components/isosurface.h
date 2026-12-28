@@ -56,7 +56,7 @@ namespace vis
         ~Isosurface() override;
 
         /// The volume the surface is extracted from; null draws nothing. Changing the volume's
-        /// data in place must follow waitForSurfaceReads() (backgroundReads.h), and be followed by
+        /// data in place must follow waitForBackgroundReads() (backgroundReads.h), and be followed by
         /// Volume3D::touch() for the surface to follow.
         void setVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
@@ -110,6 +110,7 @@ namespace vis
         /// Surface LIC: streaks along this field where it runs in the surface, over its colour. In
         /// the volume's coordinates; null for none. The streaks are a 3D LIC of the field less its
         /// part along the volume's gradient, made on a worker thread and kept across isovalues.
+        /// Change the field in place as the volume.
         void setLicField(std::shared_ptr<const VectorField3D> field) { _licField = std::move(field); }
         [[nodiscard]] const std::shared_ptr<const VectorField3D>& licField() const { return _licField; }
         /// 0 shows no streaks, 1 the strongest; drawn only with a LIC field.

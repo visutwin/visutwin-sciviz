@@ -279,9 +279,12 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
                 Lic3DOptions options;
                 options.steps = _licLength;
                 _licPending = std::async(std::launch::async,
-                    [volume = _volume, field = _licField, resolution = _licResolution, options, cancel = _licCancel]() mutable {
+                    [volumeInput = detail_components::InputCopy(_volume),
+                        fieldInput = detail_components::InputCopy(_licField), resolution = _licResolution, options, cancel = _licCancel]() mutable {
                         options.cancel = cancel.get();
-                        return lic3d::alongLevelSets(*volume, *field, resolution, options);
+                        const Volume3D volume = volumeInput.take();
+                        const VectorField3D field = fieldInput.take();
+                        return lic3d::alongLevelSets(volume, field, resolution, options);
                     });
                 if (wait) {
                     collect();

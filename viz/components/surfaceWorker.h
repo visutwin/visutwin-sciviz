@@ -46,8 +46,8 @@ namespace vis::detail_components
             _discarded = false;
             try {
                 _pending = std::async(std::launch::async,
-                    [this, compute, read = SurfaceRead(std::move(data))]() mutable {
-                        const SurfaceRead reading = std::move(read);   // ends with the work, not with the future
+                    [this, compute, read = BackgroundRead(std::move(data))]() mutable {
+                        const BackgroundRead reading = std::move(read);   // ends with the work, not with the future
                         return compute(_cancel);
                     });
             } catch (const std::system_error&) {

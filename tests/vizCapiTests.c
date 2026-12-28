@@ -1024,6 +1024,67 @@ int main(void)
         free(vectors);
     }
 
+    printf("\ndata updated while workers derive from it\n");
+    {
+        enum { L = 65 };
+        const size_t most = (size_t)L * L * L;
+        float* vectors = (float*)malloc(sizeof(float) * 3 * most);
+        float* scalars = (float*)malloc(sizeof(float) * most);
+        vtv_vector_field_desc fdesc;
+        vtv_volume_desc sdesc = vdesc;
+        vtv_vector_field flow = 0;
+        vtv_volume level = 0;
+        vt_entity cores = 0, surface = 0;
+        const double origin[3] = {10.0, 0.0, 0.0};
+        size_t i;
+        int pass;
+        for (i = 0; i < most; ++i) {
+            const float px = (float)(i % L) / 32.0f - 1.0f, py = (float)(i / L % L) / 32.0f - 1.0f;
+            vectors[3 * i] = -2.0f * py;
+            vectors[3 * i + 1] = 2.0f * px;
+            vectors[3 * i + 2] = 0.0f;
+            scalars[i] = px;
+        }
+        fdesc = fieldDesc(vectors);
+        fdesc.dims[0] = fdesc.dims[1] = fdesc.dims[2] = L;
+        fdesc.count = 3 * most;
+        sdesc.dims[0] = sdesc.dims[1] = sdesc.dims[2] = L;
+        sdesc.data = scalars;
+        sdesc.count = most;
+        check(vtv_vector_field_create(engine, &fdesc, &flow) == VT_OK && vtv_volume_create(engine, &sdesc, &level) == VT_OK &&
+            vt_entity_create(engine, 0, "LiveCores", &cores) == VT_OK && vt_component_add(engine, cores, "derivedField") == VT_OK &&
+            vt_set_text(engine, cores, property("derivedField.quantity"), "ftleForward") == VT_OK &&
+            vtv_entity_set_vector_field(engine, cores, flow) == VT_OK &&
+            vt_entity_create(engine, 0, "LiveLic", &surface) == VT_OK && vt_component_add(engine, surface, "isosurface") == VT_OK &&
+            vtv_isosurface_set_volume(engine, surface, level) == VT_OK && vtv_entity_set_vector_field(engine, surface, flow) == VT_OK &&
+            vt_set_float(engine, surface, property("isosurface.licStrength"), 0.5f) == VT_OK &&
+            vt_set_int(engine, surface, property("isosurface.licResolution"), 64) == VT_OK, "an FTLE and a surface LIC of live data");
+        /* The size changes too, so a worker still reading would read freed memory. */
+        for (pass = 0; pass < 20; ++pass) {
+            if (vt_update(engine, dt) != VT_OK) break;
+            fdesc.dims[2] = sdesc.dims[2] = pass % 2 ? L : L - 8;
+            sdesc.count = (size_t)L * L * (size_t)sdesc.dims[2];
+            fdesc.count = 3 * sdesc.count;
+            if (vtv_vector_field_update(engine, flow, &fdesc) != VT_OK || vtv_volume_update(engine, level, &sdesc) != VT_OK ||
+                vtv_data_set_origin(engine, flow, origin) != VT_OK) break;
+        }
+        check(pass == 20, "both updated every frame while the workers run");
+        for (i = 0; i < most; ++i) {
+            vectors[3 * i] *= 2.0f;
+            vectors[3 * i + 1] *= 2.0f;
+        }
+        check(vt_set_text(engine, cores, property("derivedField.quantity"), "q") == VT_OK &&
+            vtv_vector_field_update(engine, flow, &fdesc) == VT_OK && vtv_derived_field_compute(engine, cores) == VT_OK &&
+            fabsf(floatProperty(engine, cores, "derivedField.valueMax") - 16.0f) < 1e-2f &&
+            vtv_isosurface_compute_lic(engine, surface) == VT_OK, "the last data is what is derived from");
+        vt_entity_destroy(engine, cores);
+        vt_entity_destroy(engine, surface);
+        vtv_vector_field_release(engine, flow);
+        vtv_volume_release(engine, level);
+        free(vectors);
+        free(scalars);
+    }
+
     printf("\na scalar derived from a vector field\n");
     {
         /* Rigid rotation at 2: Q = 4 and lambda2 = -4 everywhere. */

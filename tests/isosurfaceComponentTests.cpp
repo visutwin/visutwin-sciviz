@@ -402,12 +402,12 @@ int main()
 
         large->setIsovalue(0.5f);
         engine->update(frame);
-        waitForSurfaceReads(data.get());
+        waitForBackgroundReads(data.get());
         for (float& v : data->data) v *= 2.0f;
         data->touch();
         engine->update(frame);
         settle();
-        check(isSphere(*b, 0.25f), "a volume edited in place after waitForSurfaceReads() is followed");
+        check(isSphere(*b, 0.25f), "a volume edited in place after waitForBackgroundReads() is followed");
 
         const uint64_t before = large->extractionCount();
         large->setIsovalue(0.6f);
@@ -425,7 +425,7 @@ int main()
         large->setSmoothing(5);
         engine->update(frame);
         check(large->computing() && type->removeFrom(*b) && !b->script(), "removed during an extraction, it is gone");
-        waitForSurfaceReads(data.get());
+        waitForBackgroundReads(data.get());
         check(data.use_count() == 1, "and nothing holds the volume");
     }
 
