@@ -1,6 +1,6 @@
 # Continuous integration.
 #
-# Four jobs, from cheapest to most expensive:
+# Five jobs, from cheapest to most expensive:
 #
 #   core          The engine-free targets (visutwin::viz-insitu, visutwin::viz-core) and their
 #                 unit tests on Linux with GCC 14, warnings as errors. No engine, no vcpkg, no
@@ -10,11 +10,15 @@
 #   sanitizers    The same engine-free targets and tests under AddressSanitizer and
 #                 UndefinedBehaviorSanitizer: the readers and the in-situ wire format take
 #                 untrusted bytes.
+#   thread-sanitizer  The same again under ThreadSanitizer: the transports, the timestep cache
+#                 and the parallel loops.
 #   macos-metal   The `standalone` preset: visutwin-engine fetched at the revision pinned in
 #                 cmake/VisuTwinVizEngine.cmake and built here with the Metal backend, then
 #                 visutwin::viz, the C API, every example (built, not run) and every unit test
-#                 on the engine's null device, warnings as errors. The install is then consumed
-#                 by a small project through find_package(VisuTwinViz).
+#                 on the engine's null device, warnings as errors. viz's components and the C
+#                 API are tested again under ThreadSanitizer, over the engine just built (itself
+#                 not instrumented). The install is then consumed by a small project through
+#                 find_package(VisuTwinViz).
 #   linux-vulkan  The `standalone-vulkan` preset on Linux with GCC 14: the same over the
 #                 engine's Vulkan backend, warnings as errors. Without OpenXR, as the engine's
 #                 own Vulkan job: the openxr-loader port does not build on this runner.
@@ -34,9 +38,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push to a pull request cancels its older run. On main each run has a group of its own:
+# in a shared one a waiting run is dropped for a newer, and its commit would get no result.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Must match builtin-baseline in vcpkg.json; the cache key hashes both.
@@ -99,23 +105,92 @@ jobs:
     env:
       CC: gcc-14
       CXX: g++-14
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 500M
       ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
       - uses: actions/checkout@v7
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Install build tools and nlohmann-json
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev
+          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev ccache
       - name: Configure
         run: >
           cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVISUTWIN_VIZ_ENGINE=OFF
           "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
           "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build-san
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Unit tests
         run: ctest --test-dir build-san --output-on-failure --no-tests=error
+
+  thread-sanitizer:
+    name: Engine-free core under TSan (Linux, GCC 14)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - name: Install build tools and nlohmann-json
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 nlohmann-json3-dev libeigen3-dev ccache
+      # TSan's fixed shadow mapping does not fit the address randomisation of newer kernels.
+      - name: Lower the address randomisation
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: >
+          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVISUTWIN_VIZ_ENGINE=OFF
+          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build-tsan
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - name: Unit tests
+        run: ctest --test-dir build-tsan --output-on-failure --no-tests=error
 
   macos-metal:
     name: macOS (Metal)
@@ -174,6 +249,17 @@ jobs:
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build --preset standalone
+      - name: Install
+        run: cmake --install build-standalone --prefix "$PWD/prefix"
+      - name: Build the component and C API tests under TSan
+        run: |
+          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF \
+            -DCMAKE_PREFIX_PATH="$PWD/prefix;$PWD/build-standalone/vcpkg_installed/arm64-osx" \
+            -DVISUTWIN_VIZ_ENGINE=INSTALLED -DVISUTWIN_VIZ_BUILD_BENCHMARKS=OFF \
+            -DCMAKE_C_FLAGS=-fsanitize=thread "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-tsan
       - name: ccache statistics
         if: ${{ !cancelled() }}
         run: ccache --show-stats
@@ -185,9 +271,10 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Unit tests
         run: ctest --preset standalone
-      - name: Install and consume through find_package
+      - name: Component and C API tests under TSan
+        run: ctest --test-dir build-tsan -L engine --output-on-failure --no-tests=error
+      - name: Consume the install through find_package
         run: |
-          cmake --install build-standalone --prefix "$PWD/prefix"
           cmake -S tests/package/viz -B build-consumer -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF \
             -DCMAKE_PREFIX_PATH="$PWD/prefix;$PWD/build-standalone/vcpkg_installed/arm64-osx"

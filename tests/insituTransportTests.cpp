@@ -635,6 +635,16 @@ namespace
         check(clientTransport->open(), "the simulation connects");
         check(started.get() && receiver.isRunning(), "the visualization's receiver is running");
 
+        // Before the simulation starts: a notification nobody listens for is dropped.
+        std::promise<json> milestone;
+        auto milestoneSeen = milestone.get_future();
+        receiver.setOnNotification([&, done = false](const std::string& method, const json& params) mutable {
+            if (method == "milestone" && !done) {
+                done = true;
+                milestone.set_value(params);
+            }
+        });
+
         std::atomic<bool> running{true};
         std::atomic<double> viscosity{0.01};
         std::atomic<int> steps{0};
@@ -652,15 +662,6 @@ namespace
                 adaptor.endTimestep();
                 steps.store(step);
                 std::this_thread::sleep_for(2ms);
-            }
-        });
-
-        std::promise<json> milestone;
-        auto milestoneSeen = milestone.get_future();
-        receiver.setOnNotification([&, done = false](const std::string& method, const json& params) mutable {
-            if (method == "milestone" && !done) {
-                done = true;
-                milestone.set_value(params);
             }
         });
 
