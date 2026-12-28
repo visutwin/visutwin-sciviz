@@ -98,6 +98,9 @@ namespace vis::io
 
     [[nodiscard]] Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select = {});
 
+    /// What readNetcdf() says of the variable (unit, times, axes) without reading its samples.
+    [[nodiscard]] Result<NetcdfData> readNetcdfDescription(const std::string& path, const NetcdfSelection& select = {});
+
     /// The x, y and z components from three variables on the same grid (an empty z is zero), or from
     /// the first alone when it has a dimension of three components. NetcdfSelection::variable is
     /// not used. A vector with a missing component is zero. Components are taken as they are: those

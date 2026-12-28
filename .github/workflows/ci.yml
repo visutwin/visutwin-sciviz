@@ -20,7 +20,7 @@
 #                 not instrumented). The install is then consumed by a small project through
 #                 find_package(VisuTwinViz).
 #   linux-vulkan  The `standalone-vulkan` preset on Linux with GCC 14: the same over the
-#                 engine's Vulkan backend, warnings as errors. Without OpenXR, as the engine's
+#                 engine's Vulkan backend and with NetCDF, warnings as errors. Without OpenXR, as the engine's
 #                 own Vulkan job: the openxr-loader port does not build on this runner.
 #
 # The tests that need a GPU and a window (label `gpu`) are left out everywhere.
@@ -308,7 +308,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxtst-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev \
-            libvulkan-dev libltdl-dev ccache
+            libvulkan-dev libltdl-dev libnetcdf-dev ccache
       - name: Check out vcpkg at the manifest baseline
         run: |
           git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
@@ -334,7 +334,7 @@ jobs:
           key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
           restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Configure
-        run: cmake --preset standalone-vulkan -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        run: cmake --preset standalone-vulkan -DVISUTWIN_VIZ_NETCDF=ON -DVISUTWIN_VIZ_WARNINGS_AS_ERRORS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Save vcpkg binary cache
         if: ${{ !cancelled() && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6

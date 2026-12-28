@@ -58,6 +58,9 @@
 #include "viz/io/vtkLegacy.h"
 #include "viz/io/vtkXml.h"
 #include "viz/loaders/pvmLoader.h"
+#ifdef VTV_HAS_NETCDF
+#include "viz/io/netcdfFiles.h"
+#endif
 #include "viz/volume.h"
 
 using namespace visutwin::canvas;
@@ -85,6 +88,14 @@ namespace
         };
         std::unordered_map<vtv_time_series, Series> series;
         std::unordered_map<vtv_dataset, std::shared_ptr<vis::DataSet>> dataSets;
+#ifdef VTV_HAS_NETCDF
+        struct NetcdfFile
+        {
+            std::string path;
+            std::shared_ptr<const vis::io::NetcdfContents> contents;
+        };
+        std::unordered_map<vtv_netcdf, NetcdfFile> netcdfFiles;
+#endif
     };
 
     // Per engine; entries are only touched from their engine's thread, but the map is shared.
@@ -294,6 +305,90 @@ namespace
         }
         return VT_OK;
     }
+
+    bool isNetcdf(const std::string& extension)
+    {
+        return extension == ".nc" || extension == ".nc4" || extension == ".cdf" || extension == ".h5" || extension == ".hdf5";
+    }
+
+#ifdef VTV_HAS_NETCDF
+    vt_status netcdfOf(vt_engine* engine, const vtv_netcdf file, EngineVolumes*& volumes, EngineVolumes::NetcdfFile& out)
+    {
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        const auto it = volumes->netcdfFiles.find(file);
+        if (it == volumes->netcdfFiles.end()) {
+            return fail(VT_ERROR_NOT_FOUND, "no NetCDF file " + std::to_string(file) + " in this engine");
+        }
+        out = it->second;
+        return VT_OK;
+    }
+
+    vt_status netcdfVariableOf(vt_engine* engine, const vtv_netcdf file, const size_t variable, EngineVolumes::NetcdfFile& keep,
+        const vis::io::NetcdfVariable*& out)
+    {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = netcdfOf(engine, file, volumes, keep); status != VT_OK) {
+            return status;
+        }
+        const auto& variables = keep.contents->variables;
+        if (variable >= variables.size()) {
+            return fail(VT_ERROR_NOT_FOUND, keep.path + " has " + std::to_string(variables.size()) + " variables, no variable " +
+                std::to_string(variable));
+        }
+        out = &variables[variable];
+        return VT_OK;
+    }
+
+    vt_status netcdfSelectionFrom(const vtv_netcdf_read_desc* desc, vis::io::NetcdfSelection& out)
+    {
+        if (!desc) {
+            return VT_OK;
+        }
+        if (desc->size < sizeof(vtv_netcdf_read_desc)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "vtv_netcdf_read_desc.size is " + std::to_string(desc->size) +
+                ", less than this library's " + std::to_string(sizeof(vtv_netcdf_read_desc)));
+        }
+        if (desc->index_count > 0 && (!desc->index_dimensions || !desc->indices)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "index_count without index_dimensions or indices");
+        }
+        if (desc->variable) out.variable = desc->variable;
+        out.step = static_cast<size_t>(desc->step);
+        out.coordinates = desc->sample_numbers == 0;
+        for (size_t i = 0; i < desc->index_count; ++i) {
+            if (!desc->index_dimensions[i]) {
+                return fail(VT_ERROR_INVALID_ARGUMENT, "index_dimensions[" + std::to_string(i) + "] is NULL");
+            }
+            out.at[desc->index_dimensions[i]] = static_cast<size_t>(desc->indices[i]);
+        }
+        return VT_OK;
+    }
+
+    vt_status netcdfDescriptionOf(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+        std::shared_ptr<vis::io::NetcdfData>& out)
+    {
+        EngineVolumes* volumes = nullptr;
+        EngineVolumes::NetcdfFile source;
+        if (const vt_status status = netcdfOf(engine, file, volumes, source); status != VT_OK) {
+            return status;
+        }
+        vis::io::NetcdfSelection select;
+        if (const vt_status status = netcdfSelectionFrom(desc, select); status != VT_OK) {
+            return status;
+        }
+        auto r = vis::io::readNetcdfDescription(source.path, select);
+        if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+        out = r.value;
+        return VT_OK;
+    }
+#else
+    vt_status noNetcdf()
+    {
+        return fail(VT_ERROR_UNSUPPORTED, "this library was built without NetCDF and HDF5 (VISUTWIN_VIZ_NETCDF)");
+    }
+#endif
 
     vt_status selectionOf(vt_engine* engine, const vtv_selection selection, std::shared_ptr<vis::Selection>& out)
     {
@@ -588,8 +683,18 @@ vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out)
             if (!r.success || !r.volume) return fail(VT_ERROR_INVALID_ARGUMENT, r.error.empty() ? file + " is not a PVM volume" : r.error);
             volume = r.volume;
             volume->touch();
+        } else if (isNetcdf(extension)) {
+#ifdef VTV_HAS_NETCDF
+            auto r = vis::io::readNetcdf(file);
+            if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+            volume = vis::io::asVolume(*r.value);
+            if (!volume) return fail(VT_ERROR_INVALID_ARGUMENT, file + ": its grid could not be resampled");
+#else
+            return noNetcdf();
+#endif
         } else {
-            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension + "' (.nrrd, .nhdr, .dat, .vtk, .vti, .vtr, .vts, .pvm)");
+            return fail(VT_ERROR_INVALID_ARGUMENT, "unknown volume file type '" + extension +
+                "' (.nrrd, .nhdr, .dat, .vtk, .vti, .vtr, .vts, .pvm, .nc, .nc4, .cdf, .h5, .hdf5)");
         }
         const vtv_volume id = nextVolume.fetch_add(1);
         const std::lock_guard lock(enginesMutex);
@@ -697,6 +802,8 @@ vt_status vtv_vector_field_load(vt_engine* engine, const char* path, vtv_vector_
                 return fail(VT_ERROR_INVALID_ARGUMENT, file + " holds no point or cell vectors");
             }
             field->unit = r.value->vectorUnit;
+        } else if (isNetcdf(extension)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "name a NetCDF or HDF5 file's components: vtv_netcdf_read_vector_field");
         } else {
             return fail(VT_ERROR_INVALID_ARGUMENT, "unknown vector field file type '" + extension + "' (.vtk, .vti, .vtr, .vts)");
         }
@@ -707,6 +814,277 @@ vt_status vtv_vector_field_load(vt_engine* engine, const char* path, vtv_vector_
         *out = id;
         return VT_OK;
     });
+}
+
+vt_status vtv_netcdf_open(vt_engine* engine, const char* path, vtv_netcdf* out)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        if (!path || !out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no path or no output");
+        }
+        if (!std::filesystem::is_regular_file(path)) {
+            return fail(VT_ERROR_NOT_FOUND, std::string("no file ") + path);
+        }
+        auto r = vis::io::readNetcdfContents(path);
+        if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+        // Absolute: the program may change its working directory between reads.
+        EngineVolumes::NetcdfFile opened{std::filesystem::absolute(path).string(), r.value};
+        const uint64_t id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->netcdfFiles.emplace(id, std::move(opened));
+        *out = id;
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)path; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_release(vt_engine* engine, const vtv_netcdf file)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        const std::lock_guard lock(enginesMutex);
+        if (volumes->netcdfFiles.erase(file) == 0) {
+            return fail(VT_ERROR_NOT_FOUND, "no NetCDF file " + std::to_string(file) + " in this engine");
+        }
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_info(vt_engine* engine, const vtv_netcdf file, vtv_netcdf_info* out)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        EngineVolumes::NetcdfFile source;
+        if (const vt_status status = netcdfOf(engine, file, volumes, source); status != VT_OK) {
+            return status;
+        }
+        if (!out || out->size < sizeof(vtv_netcdf_info)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output, or its size is not set");
+        }
+        const auto& variables = source.contents->variables;
+        out->variable_count = variables.size();
+        out->default_variable = -1;
+        for (size_t i = 0; i < variables.size(); ++i) {
+            if (variables[i].name == source.contents->defaultVariable) out->default_variable = static_cast<int32_t>(i);
+        }
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_variable_info(vt_engine* engine, const vtv_netcdf file, const size_t variable,
+    vtv_netcdf_variable_info* out)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes::NetcdfFile keep;
+        const vis::io::NetcdfVariable* v = nullptr;
+        if (const vt_status status = netcdfVariableOf(engine, file, variable, keep, v); status != VT_OK) {
+            return status;
+        }
+        if (!out || out->size < sizeof(vtv_netcdf_variable_info)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output, or its size is not set");
+        }
+        out->dimension_count = static_cast<int32_t>(v->dims.size());
+        out->is_field = v->field ? 1 : 0;
+        out->is_helper = v->helper ? 1 : 0;
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)variable; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_variable_text(vt_engine* engine, const vtv_netcdf file, const size_t variable, const vtv_netcdf_text what, char* buffer,
+    const size_t capacity, size_t* length)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes::NetcdfFile keep;
+        const vis::io::NetcdfVariable* v = nullptr;
+        if (const vt_status status = netcdfVariableOf(engine, file, variable, keep, v); status != VT_OK) {
+            return status;
+        }
+        switch (what) {
+        case VTV_NETCDF_NAME: return writeString(v->name, buffer, capacity, length);
+        case VTV_NETCDF_DESCRIPTION: return writeString(v->description, buffer, capacity, length);
+        case VTV_NETCDF_UNIT: return writeString(v->unit, buffer, capacity, length);
+        }
+        return fail(VT_ERROR_INVALID_ARGUMENT, "no such text of a variable");
+    });
+#else
+    (void)engine; (void)file; (void)variable; (void)what; (void)buffer; (void)capacity; (void)length;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_dimension(vt_engine* engine, const vtv_netcdf file, const size_t variable, const size_t dimension,
+    uint64_t* samples, char* buffer, const size_t capacity, size_t* length)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes::NetcdfFile keep;
+        const vis::io::NetcdfVariable* v = nullptr;
+        if (const vt_status status = netcdfVariableOf(engine, file, variable, keep, v); status != VT_OK) {
+            return status;
+        }
+        if (dimension >= v->dims.size()) {
+            return fail(VT_ERROR_NOT_FOUND, "'" + v->name + "' has " + std::to_string(v->dims.size()) + " dimensions, no dimension " +
+                std::to_string(dimension));
+        }
+        if (samples) *samples = v->shape[dimension];
+        return writeString(v->dims[dimension], buffer, capacity, length);
+    });
+#else
+    (void)engine; (void)file; (void)variable; (void)dimension; (void)samples; (void)buffer; (void)capacity; (void)length;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_read_volume(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+    vtv_volume* out)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        EngineVolumes::NetcdfFile source;
+        if (const vt_status status = netcdfOf(engine, file, volumes, source); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        vis::io::NetcdfSelection select;
+        if (const vt_status status = netcdfSelectionFrom(desc, select); status != VT_OK) {
+            return status;
+        }
+        auto r = vis::io::readNetcdf(source.path, select);
+        if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+        auto volume = vis::io::asVolume(*r.value);
+        if (!volume) return fail(VT_ERROR_INVALID_ARGUMENT, source.path + ": its grid could not be resampled");
+        const uint64_t id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->volumes.emplace(id, std::move(volume));
+        *out = id;
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)desc; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_read_vector_field(vt_engine* engine, const vtv_netcdf file, const char* x, const char* y,
+    const char* z, const vtv_netcdf_read_desc* desc, vtv_vector_field* out)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        EngineVolumes::NetcdfFile source;
+        if (const vt_status status = netcdfOf(engine, file, volumes, source); status != VT_OK) {
+            return status;
+        }
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        if (!x) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no variable is named for the x component");
+        }
+        vis::io::NetcdfSelection select;
+        if (const vt_status status = netcdfSelectionFrom(desc, select); status != VT_OK) {
+            return status;
+        }
+        auto r = vis::io::readNetcdfVectors(source.path, {x, y ? y : "", z ? z : ""}, select);
+        if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
+        auto field = vis::io::asVectorField(*r.value);
+        if (!field) return fail(VT_ERROR_INVALID_ARGUMENT, source.path + ": its grid could not be resampled");
+        const uint64_t id = nextVolume.fetch_add(1);
+        const std::lock_guard lock(enginesMutex);
+        volumes->fields.emplace(id, std::move(field));
+        *out = id;
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)x; (void)y; (void)z; (void)desc; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_times(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+    double* times, const size_t capacity, size_t* count)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::io::NetcdfData> d;
+        if (const vt_status status = netcdfDescriptionOf(engine, file, desc, d); status != VT_OK) {
+            return status;
+        }
+        if (count) *count = d->times.size();
+        if (times) std::copy_n(d->times.begin(), std::min(capacity, d->times.size()), times);
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)desc; (void)times; (void)capacity; (void)count;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_time_unit(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc, char* buffer,
+    const size_t capacity, size_t* length)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        std::shared_ptr<vis::io::NetcdfData> d;
+        if (const vt_status status = netcdfDescriptionOf(engine, file, desc, d); status != VT_OK) {
+            return status;
+        }
+        return writeString(d->timeUnit, buffer, capacity, length);
+    });
+#else
+    (void)engine; (void)file; (void)desc; (void)buffer; (void)capacity; (void)length;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_get_z_down(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc, int32_t* out)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        if (!out) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        std::shared_ptr<vis::io::NetcdfData> d;
+        if (const vt_status status = netcdfDescriptionOf(engine, file, desc, d); status != VT_OK) {
+            return status;
+        }
+        *out = d->zDown ? 1 : 0;
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)desc; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
 }
 
 vt_status vtv_vector_field_update(vt_engine* engine, const vtv_vector_field field, const vtv_vector_field_desc* desc)

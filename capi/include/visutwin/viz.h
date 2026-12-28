@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 11
+#define VTV_API_VERSION_MINOR 12
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -74,8 +74,11 @@ VTV_API vt_status vtv_volume_update(vt_engine* engine, vtv_volume volume, const 
 /** A volume read from a file by extension: .nrrd/.nhdr, .vtk, .vti, .vtr, .vts, .pvm, or Inviwo
  *  .dat. A rectilinear or curvilinear grid is resampled onto a uniform one over its box, as fine
  *  as its finest spacing (rectilinear) or with as many points (curvilinear), up to 256^3 points;
- *  samples outside a curvilinear grid's cells are missing. Non-finite samples are marked missing. VT_ERROR_NOT_FOUND for an unreadable file,
- *  VT_ERROR_INVALID_ARGUMENT for one it cannot parse. */
+ *  samples outside a curvilinear grid's cells are missing. Non-finite samples are marked missing.
+ *  Of a NetCDF or HDF5 file (.nc, .nc4, .cdf, .h5, .hdf5) the default variable's first step, as
+ *  vtv_netcdf_read_volume with a NULL desc. VT_ERROR_NOT_FOUND for an unreadable file,
+ *  VT_ERROR_INVALID_ARGUMENT for one it cannot parse, VT_ERROR_UNSUPPORTED for a NetCDF or HDF5
+ *  file in a build without that reader. */
 VTV_API vt_status vtv_volume_load(vt_engine* engine, const char* path, vtv_volume* out);
 
 typedef struct vtv_volume_info
@@ -206,6 +209,100 @@ VTV_API vt_status vtv_pathlines_set_fields(vt_engine* engine, vt_entity entity, 
     const float* times, size_t count);
 
 /* Time series */
+
+/* NetCDF and HDF5 files */
+
+/* A file's variables, listed on opening; each read opens the file again. For every step of one:
+ *
+ *     vtv_netcdf_open(engine, "ocean.nc", &file);
+ *     vtv_netcdf_read_desc desc = {sizeof(desc)};
+ *     desc.variable = "temperature";
+ *     vtv_netcdf_get_times(engine, file, &desc, NULL, 0, &steps);
+ *     for (desc.step = 0; desc.step < steps; ++desc.step)
+ *         vtv_netcdf_read_volume(engine, file, &desc, &volume);
+ *
+ * Axes, time and units follow the CF conventions; WRF output is recognized. Only in a library built
+ * with VISUTWIN_VIZ_NETCDF: elsewhere vtv_netcdf_open is VT_ERROR_UNSUPPORTED. The HDF5 library
+ * checks a file's structure only so far: open files from strangers in a separate process. */
+typedef uint64_t vtv_netcdf;
+
+/** VT_ERROR_NOT_FOUND for no such file, VT_ERROR_INVALID_ARGUMENT for one that is not NetCDF or HDF5. */
+VTV_API vt_status vtv_netcdf_open(vt_engine* engine, const char* path, vtv_netcdf* out);
+
+/** Forgets the file; what was read from it stays. */
+VTV_API vt_status vtv_netcdf_release(vt_engine* engine, vtv_netcdf file);
+
+typedef struct vtv_netcdf_info
+{
+    uint32_t size;              /* sizeof(vtv_netcdf_info) */
+    int32_t default_variable;   /* the one read when none is named; -1 when there is none */
+    uint64_t variable_count;    /* the numeric ones, of every group */
+} vtv_netcdf_info;
+
+VTV_API vt_status vtv_netcdf_get_info(vt_engine* engine, vtv_netcdf file, vtv_netcdf_info* out);
+
+typedef struct vtv_netcdf_variable_info
+{
+    uint32_t size;              /* sizeof(vtv_netcdf_variable_info) */
+    int32_t dimension_count;
+    int32_t is_field;           /* 1: can be read with no index along other dimensions */
+    int32_t is_helper;          /* 1: other variables' coordinates or cell bounds */
+} vtv_netcdf_variable_info;
+
+/** A variable by its index, from 0. VT_ERROR_NOT_FOUND past the last. */
+VTV_API vt_status vtv_netcdf_get_variable_info(vt_engine* engine, vtv_netcdf file, size_t variable,
+    vtv_netcdf_variable_info* out);
+
+typedef enum vtv_netcdf_text
+{
+    VTV_NETCDF_NAME = 0,        /* with its groups: "flow/pressure" */
+    VTV_NETCDF_DESCRIPTION = 1,
+    VTV_NETCDF_UNIT = 2
+} vtv_netcdf_text;
+
+/** A text of a variable, written as by vtv_data_get_quantity; "" where the file has none. */
+VTV_API vt_status vtv_netcdf_get_variable_text(vt_engine* engine, vtv_netcdf file, size_t variable, vtv_netcdf_text what,
+    char* buffer, size_t capacity, size_t* length);
+
+/** The samples along a variable's dimension (0 is the slowest) in *samples, which may be NULL, and
+ *  its name as by vtv_data_get_quantity. */
+VTV_API vt_status vtv_netcdf_get_dimension(vt_engine* engine, vtv_netcdf file, size_t variable, size_t dimension,
+    uint64_t* samples, char* buffer, size_t capacity, size_t* length);
+
+typedef struct vtv_netcdf_read_desc
+{
+    uint32_t size;              /* sizeof(vtv_netcdf_read_desc) */
+    int32_t sample_numbers;     /* 1: the box counts samples, in place of the file's coordinates */
+    const char* variable;       /* by name; NULL or "" for the default */
+    uint64_t step;              /* along the time dimension */
+    const char* const* index_dimensions;    /* the other dimensions to read one index of, by name */
+    const uint64_t* indices;                /* and that index of each (an ensemble member, say) */
+    size_t index_count;
+} vtv_netcdf_read_desc;
+
+/** One variable at one step as a new volume, with its quantity, unit and axes; NULL desc for the
+ *  default variable's first step. Uneven and curved grids are resampled as by vtv_volume_load, and
+ *  fill values are missing. VT_ERROR_INVALID_ARGUMENT for no such variable, step or index. */
+VTV_API vt_status vtv_netcdf_read_volume(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+    vtv_volume* out);
+
+/** The variables x, y and z, on one grid, as a new vector field (z NULL: zero; y and z NULL: x has
+ *  a dimension of three components). desc->variable is not used. Vectors with a missing component
+ *  are zero. WRF's U and V are turned to east and north. Refusals as vtv_netcdf_read_volume. */
+VTV_API vt_status vtv_netcdf_read_vector_field(vt_engine* engine, vtv_netcdf file, const char* x, const char* y,
+    const char* z, const vtv_netcdf_read_desc* desc, vtv_vector_field* out);
+
+/** The time of every step of the variable, without reading its samples: *count is always how many
+ *  there are; up to `capacity` are written. Step numbers where the file has no times. */
+VTV_API vt_status vtv_netcdf_get_times(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+    double* times, size_t capacity, size_t* count);
+
+/** Their unit as the file has it ("hours since 2020-01-01"), as by vtv_data_get_quantity. */
+VTV_API vt_status vtv_netcdf_get_time_unit(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+    char* buffer, size_t capacity, size_t* length);
+
+/** 1 when the variable's z grows downwards (depth, pressure), for the caller to turn it. */
+VTV_API vt_status vtv_netcdf_get_z_down(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc, int32_t* out);
 
 /* Volumes or vector fields over time, for the components of an entity with a timeSeries
  * (vt_component_add(..., "timeSeries")): each is given the frame in force at timeSeries.time, or

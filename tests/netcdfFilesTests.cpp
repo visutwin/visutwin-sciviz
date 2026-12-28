@@ -122,6 +122,10 @@ namespace
         check(d.times == std::vector<double>{6.0, 12.0} && d.timeUnit == "hours since 2026-01-01", "every step's time");
         check(d.unit == "K" && v.unit == "K" && v.quantity == "temp" && v.axisUnits[2] == "m" && v.axisNames[0] == "lon" && d.zDown,
             "units, names and the depth's direction");
+        const auto about = readNetcdfDescription(file(name), {.step = 1});
+        check(about && !about.value->volume && about.value->times == d.times && about.value->timeUnit == d.timeUnit && about.value->zDown &&
+              about.value->variable == "temp" && about.value->unit == "K" && about.value->axisNames == d.axisNames &&
+              !readNetcdfDescription(file(name), {.step = 2}), "the same said without the samples");
         const auto late = readNetcdf(file(name), {.step = 2});
         check(!late && has(late.error, "no step 2"), "a step past the end is refused");
         const auto counted = readNetcdf(file(name), {.coordinates = false});

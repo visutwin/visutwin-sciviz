@@ -129,6 +129,18 @@ if(TARGET visutwin-viz-c)
     add_test(NAME viz-capi COMMAND visutwin-viz-capi-tests)
     set_tests_properties(viz-capi PROPERTIES LABELS engine)
     visutwin_viz_engine_shaders(viz-capi)
+
+    # NetCDF through the C API, or its refusal where the library has none.
+    add_executable(visutwin-viz-capi-netcdf-tests netcdfCapiTests.c)
+    set_target_properties(visutwin-viz-capi-netcdf-tests PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_link_libraries(visutwin-viz-capi-netcdf-tests PRIVATE visutwin-viz-c $<$<PLATFORM_ID:Linux>:m>)
+    if(TARGET visutwin-viz-netcdf)
+        target_link_libraries(visutwin-viz-capi-netcdf-tests PRIVATE netCDF::netcdf)
+        target_compile_definitions(visutwin-viz-capi-netcdf-tests PRIVATE VTV_TEST_NETCDF)
+    endif()
+    add_test(NAME viz-capi-netcdf COMMAND visutwin-viz-capi-netcdf-tests)
+    set_tests_properties(viz-capi-netcdf PROPERTIES LABELS engine)
+    visutwin_viz_engine_shaders(viz-capi-netcdf)
 endif()
 
 # GPU marching cubes on this machine's GPU, in a hidden window (label gpu: needs a device and a

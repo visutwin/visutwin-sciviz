@@ -31,6 +31,12 @@ target_compile_definitions(visutwin-viz-c PRIVATE VTV_BUILDING_LIBRARY)
 target_link_libraries(visutwin-viz-c
     PUBLIC visutwin::engine-c
     PRIVATE visutwin-viz)
+# Without it the vtv_netcdf_* functions are there and return VT_ERROR_UNSUPPORTED. The option, as
+# viz/ defines the target after this.
+if(VISUTWIN_VIZ_NETCDF)
+    target_link_libraries(visutwin-viz-c PRIVATE visutwin-viz-netcdf)
+    target_compile_definitions(visutwin-viz-c PRIVATE VTV_HAS_NETCDF)
+endif()
 
 # The viz library is linked in whole and compiled with default visibility, so the linker is
 # told to export the vtv_* symbols and nothing else.

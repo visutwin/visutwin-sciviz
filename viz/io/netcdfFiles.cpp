@@ -1258,6 +1258,15 @@ namespace vis::io
             return *it;
         }
 
+        NetcdfContents contentsOf(const std::vector<Variable>& variables);
+
+        Variable selected(const std::vector<Variable>& variables, const NetcdfSelection& select)
+        {
+            const std::string name = select.variable.empty() ? contentsOf(variables).defaultVariable : select.variable;
+            if (name.empty()) throw Failure("there is no variable of two or three axes");
+            return find(variables, name);
+        }
+
         NetcdfContents contentsOf(const std::vector<Variable>& variables)
         {
             NetcdfContents out;
@@ -1354,11 +1363,7 @@ namespace vis::io
     Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
     {
         return guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
-            const auto variables = variablesOf(file);
-            std::string name = select.variable;
-            if (name.empty()) name = contentsOf(variables).defaultVariable;
-            if (name.empty()) throw Failure("there is no variable of two or three axes");
-            const Variable v = find(variables, name);
+            const Variable v = selected(variablesOf(file), select);
             Plan p = planOf(v, select);
             if (!p.error.empty()) throw Failure(p.error);
             const auto columns = columnsOf(v, p, select, file);
@@ -1395,6 +1400,17 @@ namespace vis::io
             volume->axisUnits = out.axisUnits;
             volume->markMissing([](const float x) { return !std::isfinite(x); });
             out.volume = std::move(volume);
+        });
+    }
+
+    Result<NetcdfData> readNetcdfDescription(const std::string& path, const NetcdfSelection& select)
+    {
+        return guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
+            const Variable v = selected(variablesOf(file), select);
+            Plan p = planOf(v, select);
+            if (!p.error.empty()) throw Failure(p.error);
+            const auto columns = columnsOf(v, p, select, file);
+            describe(out, v, p, columns, select, file);
         });
     }
 

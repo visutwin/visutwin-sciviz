@@ -113,6 +113,8 @@ vtv_volume_create(engine, &desc, &volume);
 vtv_isosurface_set_volume(engine, entity, volume);
 ```
 
+Built with `VISUTWIN_VIZ_NETCDF`, the C API also reads NetCDF and HDF5: `vtv_netcdf_open` lists a file's variables, `vtv_netcdf_get_times` its time steps, and `vtv_netcdf_read_volume` and `vtv_netcdf_read_vector_field` read one step. Other builds return `VT_ERROR_UNSUPPORTED`.
+
 Once registered, SciViz component types are added, inspected and modified through the engine's own C calls by name. See [capi/include/visutwin/viz.h](capi/include/visutwin/viz.h) for the full API.
 
 ### Use in a CMake project
@@ -173,7 +175,7 @@ A sibling `../visutwin-engine` checkout's vcpkg tree is found automatically; any
 | `VISUTWIN_VIZ_BUILD_EXAMPLES` | `OFF` | Example and demo programs (enabled by the presets) |
 | `VISUTWIN_VIZ_BUILD_BENCHMARKS` | `ON` when top-level | Benchmark programs (engine-free) |
 | `VISUTWIN_VIZ_BUILD_C_API` | `ON` | `visutwin::viz-c`, when the engine is shared |
-| `VISUTWIN_VIZ_NETCDF` | `OFF` | `visutwin::viz-netcdf`; needs netcdf-c (`brew install netcdf`, `apt install libnetcdf-dev`, or the vcpkg feature `netcdf`) |
+| `VISUTWIN_VIZ_NETCDF` | `OFF` | `visutwin::viz-netcdf`, and NetCDF in the C API; needs netcdf-c (`brew install netcdf`, `apt install libnetcdf-dev`, or the vcpkg feature `netcdf`) |
 | `VISUTWIN_VIZ_WARNINGS_AS_ERRORS` | `OFF` | `-Werror` on SciViz's own sources |
 
 </details>
