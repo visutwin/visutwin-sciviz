@@ -408,6 +408,16 @@ static void lights(void)
     printf("  second ball %.0f, in the first one's shadow %.0f; the first changes by %.1f\n", open, shaded, left);
     check(shaded < open * 0.7, "a light that casts shadows is held back by the volume itself");
     check(left < 12.0, "what faces it does not shadow itself");
+    vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 1);
+    draw(&s, a, "self-casting");
+    draw(&s, a, "self-casting");
+    {
+        int most = 0;
+        const double by = difference(a, b, &most);
+        printf("  casting too: differs by %.2f, %d at most\n", by, most);
+        check(by < 0.5, "the shadow it throws does not fall on itself");
+    }
+    vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 0);
     vt_set_bool(s.engine, cloud, property("volumeRender.shadows"), 0);
     draw(&s, b, "shadows-off");
     check(fabs(brightness(b, 0.56, 0.47, 0.61, 0.53) - open) < 3.0, "unless shadows are off");
@@ -454,11 +464,90 @@ static void lights(void)
     free(b);
 }
 
+/* Something before a point or spot light at the front, up and to the left: the shadow is there alone. */
+static void lamps(void)
+{
+    static const float centres[2][4] = {{-0.5f, 0, 0, 0.45f}, {0.45f, 0, 0, 0.45f}};
+    static const char* const types[3] = {"spot", "spot", "omni"};
+    static const char* const names[3] = {"a spot", "a rolled spot", "a point light"};
+    uint8_t *a = (uint8_t*)malloc(BYTES), *b = (uint8_t*)malloc(BYTES);
+    scene s;
+    vt_entity cloud;
+    int i;
+
+    printf("\nshadows from lamps\n");
+    if (!start(&s, (vt_vec3){0, 0, 3.2f})) {
+        free(a);
+        free(b);
+        return;
+    }
+    cloud = cloudOf(&s, balls(s.engine, 48, centres, 2, NULL));
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 0.0f);
+    vt_set_bool(s.engine, cloud, property("volumeRender.isosurface"), 1);
+    vt_set_float(s.engine, cloud, property("volumeRender.isovalue"), 0.3f);
+    vt_set_color(s.engine, cloud, property("volumeRender.isoColor"), (vt_color){0.8f, 0.8f, 0.8f, 1});
+    vt_set_float(s.engine, cloud, property("volumeRender.ambient"), 0.05f);
+    vt_set_float(s.engine, cloud, property("volumeRender.specular"), 0.0f);
+    vt_set_text(s.engine, cloud, property("volumeRender.lightFrom"), "scene");
+    for (i = 0; i < 3; ++i) {
+        const vt_entity lamp = lightOf(&s, types[i], (vt_vec3){90, 0, i == 1 ? 40.0f : 0.0f});    /* along -z */
+        vt_entity wall;
+        double open[4], shut[4];
+        int k;
+        char name[32];
+        vt_set_vec3(s.engine, lamp, property("node.position"), (vt_vec3){0, 0, 6});
+        vt_set_float(s.engine, lamp, property("light.range"), 14.0f);
+        vt_set_float(s.engine, lamp, property("light.outerConeAngle"), 30.0f);
+        vt_set_float(s.engine, lamp, property("light.innerConeAngle"), 28.0f);
+        vt_set_bool(s.engine, lamp, property("light.castShadows"), 1);
+        draw(&s, a, "lamp-open");
+        vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 1);
+        draw(&s, b, "lamp-own");
+        draw(&s, b, "lamp-own");
+        open[0] = difference(a, b, &k);
+        printf("  %s, the volume casting too: differs by %.2f, %d at most\n", names[i], open[0], k);
+        check(open[0] < 0.5, "the shadow it throws does not fall on itself");
+        vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 0);
+        wall = boxOf(&s, (vt_vec3){-1, 1, 4.5f}, (vt_vec3){2, 2, 0.1f});
+        draw(&s, b, "lamp-wall");
+        snprintf(name, sizeof(name), "lamp-wall-%d", i);
+        draw(&s, b, name);
+        for (k = 0; k < 4; ++k) {    /* top left, bottom left, top right, bottom right */
+            const double x = k < 2 ? 0.32 : 0.63, y = k % 2 ? 0.54 : 0.40;
+            open[k] = brightness(a, x, y, x + 0.05, y + 0.06);
+            shut[k] = brightness(b, x, y, x + 0.05, y + 0.06);
+        }
+        printf("  %s: %.0f %.0f %.0f %.0f, behind a wall up and left %.0f %.0f %.0f %.0f\n", names[i], open[0], open[1], open[2], open[3],
+            shut[0], shut[1], shut[2], shut[3]);
+        check(open[0] > 60.0 && shut[0] < open[0] * 0.6, "geometry shadows the volume from a lamp");
+        check(fabs(shut[1] - open[1]) < 3.0 && fabs(shut[2] - open[2]) < 3.0 && fabs(shut[3] - open[3]) < 3.0, "just where it stands");
+        vt_entity_destroy(s.engine, wall);
+
+        /* From the side: another face of a point light's shadow. */
+        vt_set_vec3(s.engine, lamp, property("node.position"), (vt_vec3){-5, 0, 0});
+        vt_set_vec3(s.engine, lamp, property("node.rotation"), (vt_vec3){0, 0, 90});
+        wall = boxOf(&s, (vt_vec3){-2.6f, 1.0f, 0}, (vt_vec3){0.1f, 2, 4});
+        draw(&s, b, "lamp-side");
+        snprintf(name, sizeof(name), "lamp-side-%d", i);
+        draw(&s, b, name);
+        shut[0] = brightness(b, 0.27, 0.38, 0.31, 0.45);
+        shut[1] = brightness(b, 0.27, 0.55, 0.31, 0.62);
+        printf("  from the left, a wall up from the middle: %.0f above, %.0f below\n", shut[0], shut[1]);
+        check(shut[0] < shut[1] * 0.7, "from the side too");
+        vt_entity_destroy(s.engine, wall);
+        vt_entity_destroy(s.engine, lamp);
+    }
+    vt_engine_destroy(s.engine);
+    free(a);
+    free(b);
+}
+
 static void casting(void)
 {
     static const float centre[1][4] = {{0, 0, 0, 0.8f}};
     scene s;
     vt_entity cloud, sun, second;
+    int i;
     uint8_t *a = (uint8_t*)malloc(BYTES), *b = (uint8_t*)malloc(BYTES);
     double open, dense, thin, beside;
     int32_t casts = 0;
@@ -494,13 +583,55 @@ static void casting(void)
     printf("  of a thin cloud %.0f\n", thin);
     check(thin > dense + 5.0 && thin < open - 2.0, "a thin cloud throws a thin shadow");
 
-    second = lightOf(&s, "spot", (vt_vec3){0, 0, 0});
+    /* A second one from the other side: a shadow each, where the other light still falls. */
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 20.0f);
+    vt_set_float(s.engine, sun, property("light.intensity"), 0.4f);
+    second = lightOf(&s, "directional", (vt_vec3){0, 0, -45});
+    vt_set_float(s.engine, second, property("light.intensity"), 0.4f);
     vt_set_bool(s.engine, second, property("light.castShadows"), 1);
-    vt_set_vec3(s.engine, second, property("node.position"), (vt_vec3){0, 50, 0});
+    vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 0);
+    draw(&s, a, "floor-two-open");
+    vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 1);
+    draw(&s, b, "floor-two");
     draw(&s, b, "floor-two");
     vt_get_bool(s.engine, cloud, property("volumeRender.castingShadow"), &casts);
-    check(!casts, "two lights casting: none thrown");
+    if (!casts) {
+        printf("  skipped: this engine has no casters for one light\n");
+    } else {
+        const double openR = brightness(a, 0.66, 0.60, 0.70, 0.66), openL = brightness(a, 0.30, 0.60, 0.34, 0.66);
+        const double right = brightness(b, 0.66, 0.60, 0.70, 0.66), left = brightness(b, 0.30, 0.60, 0.34, 0.66);
+        printf("  from two: %.0f and %.0f, shadowed %.0f and %.0f\n", openL, openR, left, right);
+        check(right < openR * 0.9 && left < openL * 0.9 && fabs(left - right) < 6.0, "two lights throw a shadow each");
+        check(left > dense + 10.0, "in which the other one still shines");
+    }
     vt_entity_destroy(s.engine, second);
+
+    /* From lamps above, straight down. */
+    vt_set_bool(s.engine, sun, property("light.castShadows"), 0);
+    vt_set_float(s.engine, sun, property("light.intensity"), 0.0f);
+    for (i = 0; i < 2; ++i) {
+        double lit, off;
+        second = lightOf(&s, i ? "omni" : "spot", (vt_vec3){0, 0, 0});
+        vt_set_vec3(s.engine, second, property("node.position"), (vt_vec3){0, 4, 0});
+        vt_set_float(s.engine, second, property("light.range"), 16.0f);
+        vt_set_float(s.engine, second, property("light.outerConeAngle"), 60.0f);
+        vt_set_float(s.engine, second, property("light.innerConeAngle"), 58.0f);
+        vt_set_float(s.engine, second, property("light.shadowBias"), 0.2f);     /* or the floor shadows itself */
+        vt_set_bool(s.engine, second, property("light.castShadows"), 1);
+        vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 0);
+        draw(&s, a, i ? "floor-point-open" : "floor-spot-open");
+        vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 1);
+        draw(&s, b, i ? "floor-point" : "floor-spot");
+        draw(&s, b, i ? "floor-point" : "floor-spot");
+        lit = brightness(a, 0.47, 0.63, 0.53, 0.69);
+        off = brightness(b, 0.47, 0.63, 0.53, 0.69);
+        beside = fabs(brightness(a, 0.12, 0.60, 0.22, 0.70) - brightness(b, 0.12, 0.60, 0.22, 0.70));
+        printf("  from a %s above: %.0f, shadowed %.0f, beside it a change of %.1f\n", i ? "point light" : "spot", lit, off, beside);
+        check(lit > 30.0 && off < lit * 0.6 && beside < 2.0, "a lamp's light is held back too");
+        vt_entity_destroy(s.engine, second);
+    }
+    vt_set_bool(s.engine, sun, property("light.castShadows"), 1);
+    vt_set_float(s.engine, sun, property("light.intensity"), 1.0f);
     draw(&s, b, "floor-one");
     vt_get_bool(s.engine, cloud, property("volumeRender.castingShadow"), &casts);
     check(casts, "one again: thrown again");
@@ -523,6 +654,7 @@ int main(void)
     formatsAndBricks();
     slices();
     lights();
+    lamps();
     casting();
     printf("viz-capi-volume-gpu: %d passed, %d failed\n", checks - failures, failures);
     return failures == 0 ? 0 : 1;

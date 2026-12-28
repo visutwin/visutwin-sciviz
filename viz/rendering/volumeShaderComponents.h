@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <span>
 #include <string>
@@ -134,13 +135,16 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
 
     /// VolumeShadingComponent's functions with the scene's lights in place of the headlight, their
     /// light dimmed by what they pass through in the volume (a texture made with volumeLightGrid.h)
-    /// and, with `receives`, by the shadow maps of up to two directional lights.
+    /// and, with `receives`, by the shadow maps of up to two directional lights and the atlas of up to
+    /// four point and spot lights.
     class VolumeSceneShadingComponent final : public VolumeShaderComponent
     {
     public:
         static constexpr size_t kMaxLights = 8;
         static constexpr size_t kMaxSuns = 2;
         static constexpr size_t kSunFloats = 36;
+        static constexpr size_t kMaxLamps = 4;
+        static constexpr size_t kLightTexels = 6;
 
         enum class LightKind { Directional, Point, Spot };
 
@@ -155,6 +159,18 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
             float innerCos = 1.0f, outerCos = 0.0f;
             int gridChannel = -1;   ///< Of the light texture; -1: the volume does not shadow it.
             int sun = -1;           ///< Which shadow map; -1: none.
+            int lamp = -1;          ///< Which of `lamps`, for a point or spot light; -1: none.
+            /// Of its shadow camera: across the picture, as long as the cotangent of half its angle.
+            std::array<float, 3> right{1.0f, 0.0f, 0.0f};
+            float shadowStrength = 1.0f;
+            float shadowBias = 0.0f;                            ///< A point light's: a fraction of its range.
+        };
+
+        /// Where a lamp's shadow is in the engine's atlas, in fractions of it. Settled as it is drawn.
+        struct AtlasRect
+        {
+            float x = 0.0f, y = 0.0f;
+            float size = 0.0f;      ///< 0: no shadow, all lit.
         };
 
         /// As the engine's forward pass has it, filled when drawn: the renderer fits the cascades
@@ -172,11 +188,13 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
         float ambient = 0.3f, specular = 0.3f, shininess = 32.0f;
         std::vector<Light> lights;                          ///< The first kMaxLights are used.
         std::array<Sun, kMaxSuns> suns{};
+        std::array<AtlasRect, kMaxLamps> lamps{};
+        float atlasTexels = 2048.0f, atlasEdge = 0.0f;      ///< Along a side; around each face of a point light.
         std::array<float, 3> gridCells{1.0f, 1.0f, 1.0f};
         bool shadows = false;                               ///< The light texture is set.
 
         [[nodiscard]] static std::string textureName() { return "LIGHT"; }
-        /// Of lightTexels(): float4 texels, four across for each of kMaxLights rows.
+        /// Of lightTexels(): float4 texels, kLightTexels across for each of kMaxLights rows.
         [[nodiscard]] static std::string lightsName() { return "LIGHTS"; }
         [[nodiscard]] bool receives() const { return _receives; }
 
@@ -188,15 +206,22 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
 {
     return 1.0;
 }
+
+float vizLampShadow(int i, float3 place)
+{
+    return 1.0;
+}
 )slang";
             if (_receives) {
                 sun = R"slang(#if defined(VT_TARGET_METAL)
 [[vk::binding(1, 3)]] DepthTexture2D shadowMap0 : register(t6);
 [[vk::binding(22, 3)]] DepthTexture2D shadowMap1 : register(t35);
+[[vk::binding(14, 3)]] DepthTexture2D clusterShadowAtlas : register(t26);
 #define VIZ_SHADOW_DEPTH(map, uv) map.SampleLevel(nearestClampSampler, uv, 0.0)
 #else
 VT_DECLARE_shadowMap0
 VT_DECLARE_shadowMap1
+VT_DECLARE_clusterShadowAtlas
 #define VIZ_SHADOW_DEPTH(map, uv) map.SampleLevel(nearestClampSampler, uv, 0.0).r
 #endif
 
@@ -241,12 +266,81 @@ float vizSunShadow(int sun, float3 place)
     }
     return lerp(1.0, lit, params.w);
 }
+
+// The face of a cube a direction goes through, as the engine lays the six out in a 3 x 3 grid.
+float2 vizCubeFace(float3 d, out float2 tile)
+{
+    const float3 a = abs(d);
+    if (a.z >= a.x && a.z >= a.y) {
+        tile = float2(2.0, d.z < 0.0 ? 1.0 : 0.0);
+        return float2(d.z < 0.0 ? -d.x : d.x, d.y) * (0.5 / a.z) + 0.5;
+    }
+    if (a.y >= a.x) {
+        tile = float2(1.0, d.y < 0.0 ? 1.0 : 0.0);
+        return float2(d.x, d.y < 0.0 ? d.z : -d.z) * (0.5 / a.y) + 0.5;
+    }
+    tile = float2(0.0, d.x < 0.0 ? 1.0 : 0.0);
+    return float2(d.x < 0.0 ? d.z : -d.z, d.y) * (0.5 / a.x) + 0.5;
+}
+
+// How much of light i, a point or spot light, the scene's geometry lets through: its place in the
+// engine's shadow atlas, four texels blended.
+float vizLampShadow(int i, float3 place)
+{
+    const float4 more = VIZ_LIGHT(5);
+    const int lamp = int(more.x + 0.5);
+    // Two floats of 24 bits: x and y in 16 each, the size in the 8 left of both.
+    const float4 four = volumeData.vizLamps[lamp >> 1];
+    const float2 packed = (lamp & 1) != 0 ? four.zw : four.xy;
+    if (packed.x < 0.0) {
+        return 1.0;
+    }
+    const float2 high = floor(packed / 65536.0);
+    const float2 corner = (packed - high * 65536.0) / 65536.0;
+    const float size = (high.x * 256.0 + high.y + 1.0) / 65536.0;
+
+    const float4 where = VIZ_LIGHT(0);
+    const float4 across = VIZ_LIGHT(4);
+    const float far = max(VIZ_LIGHT(1).w, 0.1);
+    const float near = far / 1000.0;
+    const float3 d = place - where.xyz;
+    float2 uv;
+    float along;
+    if (where.w > 1.5) {
+        const float3 aim = VIZ_LIGHT(2).xyz;
+        along = dot(aim, d);
+        const float2 ndc = float2(dot(across.xyz, d), -dot(cross(across.xyz, aim), d)) / max(along, 1.0e-6);
+        if (along <= near || any(abs(ndc) > float2(1.0, 1.0))) {
+            return 1.0;
+        }
+        uv = corner + size * (0.5 + 0.5 * ndc);
+    } else {
+        const float3 a = abs(d);
+        along = max(a.x, max(a.y, a.z)) * max(1.0 - more.y * far / max(length(d), 1.0e-6), 0.0);
+        float2 tile;
+        const float2 inFace = vizCubeFace(d, tile);
+        const float face = size / 3.0;
+        const float edge = more.w / max(more.z * face, 1.0);
+        uv = corner + (tile + inFace * (1.0 - 2.0 * edge) + edge) * face;
+    }
+    const float receiver = far * (along - near) / max((far - near) * along, 1.0e-6);
+    const float2 p = uv * more.z - 0.5;
+    const float2 low = floor(p);
+    const float2 t = p - low;
+    float lit = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        const float2 at = float2(k & 1, k >> 1);
+        const float2 each = lerp(1.0 - t, t, at);
+        lit += each.x * each.y * (receiver <= VIZ_SHADOW_DEPTH(clusterShadowAtlas, (low + at + 0.5) / more.z) ? 1.0 : 0.0);
+    }
+    return lerp(1.0, lit, across.w);
+}
 )slang";
             }
+            sun.insert(0, "#define VIZ_LIGHT(k) VIZ_TEXTURE_LIGHTS(float2((float(k) + 0.5) / 6.0, (float(i) + 0.5) / 8.0))\n\n");
             return {{VolumeShaderSlot::Declarations, 490, detail_volumeShader::kGradient},
                 {VolumeShaderSlot::Declarations, 495, std::move(sun)},
-                {VolumeShaderSlot::Declarations, 500, R"slang(#define VIZ_LIGHT(k) VIZ_TEXTURE_LIGHTS(float2((float(k) + 0.5) / 4.0, (float(i) + 0.5) / 8.0))
-
+                {VolumeShaderSlot::Declarations, 500, R"slang(
 // A colour lit by the scene's lights, on a surface across `gradient` that faces the eye. With no
 // gradient light comes through from every side alike. `place` is where it is in the world.
 float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
@@ -298,6 +392,9 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
         if (more.w > -0.5) {
             strength *= vizSunShadow(int(more.w + 0.5), place);
         }
+        if (where.w > 0.5 && VIZ_LIGHT(5).x > -0.5) {
+            strength *= vizLampShadow(i, place);
+        }
         color += base * radiance.rgb * (strength * facing);
         if (surface) {
             const float highlight = pow(max(dot(normal, normalize(toLight + toEye)), 0.0), max(volumeData.vizLight.z, 1.0));
@@ -318,15 +415,16 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
         {
             std::vector<std::string> names{"vizLight", "vizLightGrid"};
             if (_receives) names.push_back("vizSuns[" + std::to_string(kMaxSuns * kSunFloats / 4) + "]");
+            if (_receives) names.push_back("vizLamps[" + std::to_string(kMaxLamps / 2) + "]");
             return names;
         }
 
-        [[nodiscard]] std::array<float, kMaxLights * 16> lightTexels() const
+        [[nodiscard]] std::array<float, kMaxLights * kLightTexels * 4> lightTexels() const
         {
-            std::array<float, kMaxLights * 16> texels{};
+            std::array<float, kMaxLights * kLightTexels * 4> texels{};
             const size_t count = std::min(lights.size(), kMaxLights);
             for (size_t i = 0; i < count; ++i) {
-                float* o = texels.data() + i * 16;
+                float* o = texels.data() + i * kLightTexels * 4;
                 const Light& light = lights[i];
                 for (size_t k = 0; k < 3; ++k) {
                     o[k] = light.place[k];
@@ -340,12 +438,33 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
                 o[13] = light.outerCos;
                 o[14] = static_cast<float>(light.gridChannel);
                 o[15] = _receives ? static_cast<float>(light.sun) : -1.0f;
+                std::copy(light.right.begin(), light.right.end(), o + 16);
+                o[19] = light.shadowStrength;
+                o[20] = _receives ? static_cast<float>(light.lamp) : -1.0f;
+                o[21] = light.shadowBias;
+                o[22] = atlasTexels;
+                o[23] = atlasEdge;
             }
             return texels;
         }
 
         /// Where writeSuns() writes, among this component's floats.
         [[nodiscard]] static constexpr size_t sunsAt() { return 8; }
+
+        /// Where writeLamps() does.
+        [[nodiscard]] static constexpr size_t lampsAt() { return sunsAt() + kMaxSuns * kSunFloats; }
+
+        /// Two floats each, whole numbers below 2^24: all the room a draw's uniforms have left.
+        void writeLamps(const std::span<float> out) const
+        {
+            for (size_t i = 0; i < kMaxLamps && i * 2 + 2 <= out.size(); ++i) {
+                const AtlasRect& r = lamps[i];
+                const auto whole = [](const float f) { return static_cast<int>(std::lround(std::clamp(f, 0.0f, 1.0f) * 65536.0f)); };
+                const int size = whole(r.size) - 1;
+                out[i * 2] = size < 0 ? -1.0f : static_cast<float>((size >> 8) * 65536 + std::min(whole(r.x), 65535));
+                out[i * 2 + 1] = size < 0 ? 0.0f : static_cast<float>((size & 255) * 65536 + std::min(whole(r.y), 65535));
+            }
+        }
 
         void writeSuns(const std::span<float> out) const
         {
@@ -393,7 +512,10 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
             out[3] = static_cast<float>(count);
             std::copy(gridCells.begin(), gridCells.end(), out.begin() + 4);
             out[7] = shadows ? 1.0f : 0.0f;
-            if (_receives) writeSuns(out.subspan(sunsAt()));
+            if (_receives) {
+                writeSuns(out.subspan(sunsAt()));
+                writeLamps(out.subspan(lampsAt()));
+            }
         }
 
     private:

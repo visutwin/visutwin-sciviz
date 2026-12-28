@@ -267,6 +267,21 @@ namespace vis
             }
             return std::exp(-depth);
         }
+
+        /// The part of a light that reaches `from` through the grid.
+        inline float transmittanceTo(const ExtinctionGrid& grid, const Vec3f& from, const GridLight& light)
+        {
+            if (light.directional) return transmittance(grid, from, light.toLight, 1.0e30f);
+            Vec3f direction{};
+            float squared = 0.0f;
+            for (size_t a = 0; a < 3; ++a) {
+                direction[a] = light.position[a] - from[a];
+                squared += direction[a] * direction[a] * light.sideLength[a] * light.sideLength[a];
+            }
+            const float reach = std::sqrt(squared);
+            for (float& d : direction) d /= std::max(reach, 1.0e-20f);
+            return transmittance(grid, from, direction, reach);
+        }
     }
 
     /// The most lights one grid holds, a texture channel each.
@@ -287,19 +302,7 @@ namespace vis
                     const Vec3f from{(static_cast<float>(x) + 0.5f) / static_cast<float>(nx), (static_cast<float>(y) + 0.5f) / static_cast<float>(ny),
                         (static_cast<float>(z) + 0.5f) / static_cast<float>(nz)};
                     for (size_t l = 0; l < std::min(lights.size(), kGridLights); ++l) {
-                        const GridLight& light = lights[l];
-                        Vec3f direction = light.toLight;
-                        float reach = 1.0e30f;
-                        if (!light.directional) {
-                            float squared = 0.0f;
-                            for (size_t a = 0; a < 3; ++a) {
-                                direction[a] = light.position[a] - from[a];
-                                squared += direction[a] * direction[a] * light.sideLength[a] * light.sideLength[a];
-                            }
-                            reach = std::sqrt(squared);
-                            for (float& d : direction) d /= std::max(reach, 1.0e-20f);
-                        }
-                        out[((z * ny + y) * nx + x) * kGridLights + l] = detail_lightGrid::transmittance(grid, from, direction, reach);
+                        out[((z * ny + y) * nx + x) * kGridLights + l] = detail_lightGrid::transmittanceTo(grid, from, lights[l]);
                     }
                 }
             }
@@ -307,33 +310,46 @@ namespace vis
         return out;
     }
 
-    /// The shadow a volume throws from a directional light: how much of the light each texel of a
-    /// `size` x `size` picture loses (0-1). `at(u, v)` gives a place behind the box, in fractions of it,
-    /// for the texel's middle; `toLight` is as in GridLight.
-    template <class Place>
-    [[nodiscard]] std::vector<float> lightSilhouette(const ExtinctionGrid& grid, const Vec3f& toLight, const int size, const Place& at)
+    /// The shadow a volume throws, on the faces of its box where the light leaves it.
+    struct BoxShadow
     {
-        std::vector<float> lost(static_cast<size_t>(size) * static_cast<size_t>(size), 0.0f);
-        parallelFor(static_cast<size_t>(size), [&](const size_t y) {
-            for (int x = 0; x < size; ++x) {
-                Vec3f from = at((static_cast<float>(x) + 0.5f) / static_cast<float>(size), (static_cast<float>(y) + 0.5f) / static_cast<float>(size));
-                // To where the ray enters the box.
-                float enter = 0.0f, leave = 1.0e30f;
-                for (size_t a = 0; a < 3; ++a) {
-                    if (std::abs(toLight[a]) < 1.0e-12f) {
-                        if (from[a] < 0.0f || from[a] > 1.0f) leave = -1.0f;
-                        continue;
-                    }
-                    const float t0 = -from[a] / toLight[a], t1 = (1.0f - from[a]) / toLight[a];
-                    enter = std::max(enter, std::min(t0, t1));
-                    leave = std::min(leave, std::max(t0, t1));
-                }
-                if (leave <= enter) continue;
-                for (size_t a = 0; a < 3; ++a) from[a] = std::clamp(from[a] + toLight[a] * enter, 0.0f, 1.0f);
-                lost[y * static_cast<size_t>(size) + static_cast<size_t>(x)] =
-                    1.0f - detail_lightGrid::transmittance(grid, from, toLight, leave - enter);
+        int size = 0;
+        std::array<bool, 6> faces{};    ///< -x, +x, -y, +y, -z, +z: light leaves through it.
+        /// How much of the light is lost (0-1): size x size for each face, faces in order. Texels
+        /// reach from edge to edge along the face's axes (yz, xz or xy, the first fastest).
+        std::vector<float> lost;
+
+        [[nodiscard]] bool empty() const
+        {
+            return std::all_of(lost.begin(), lost.end(), [](const float l) { return !(l > 0.0f); });
+        }
+    };
+
+    /// Works for a light anywhere, inside the box too: a ray from it leaves through one face alone.
+    [[nodiscard]] inline BoxShadow lightBoxShadow(const ExtinctionGrid& grid, const GridLight& light, const int size)
+    {
+        BoxShadow shadow;
+        shadow.size = std::max(size, 2);
+        const size_t n = static_cast<size_t>(shadow.size);
+        shadow.lost.assign(6 * n * n, 0.0f);
+        for (size_t face = 0; face < 6; ++face) {
+            const size_t axis = face / 2;
+            const float side = static_cast<float>(face % 2);
+            shadow.faces[face] = light.directional ? (side > 0.0f ? light.toLight[axis] < 0.0f : light.toLight[axis] > 0.0f)
+                                                   : (side > 0.0f ? light.position[axis] < 1.0f : light.position[axis] > 0.0f);
+        }
+        parallelFor(6 * n, [&](const size_t row) {
+            const size_t face = row / n, axis = face / 2;
+            if (!shadow.faces[face]) return;
+            const size_t u = axis == 0 ? 1 : 0, v = axis == 2 ? 1 : 2;
+            for (size_t x = 0; x < n; ++x) {
+                Vec3f from{};
+                from[axis] = static_cast<float>(face % 2);
+                from[u] = static_cast<float>(x) / static_cast<float>(n - 1);
+                from[v] = static_cast<float>(row % n) / static_cast<float>(n - 1);
+                shadow.lost[row * n + x] = 1.0f - detail_lightGrid::transmittanceTo(grid, from, light);
             }
         }, 8);
-        return lost;
+        return shadow;
     }
 }

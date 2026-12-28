@@ -21,6 +21,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/math/color.h"
@@ -167,15 +168,16 @@ namespace vis
         /// Cells along the box's longest side in the grid the light through the volume is kept in.
         [[nodiscard]] int shadowResolution() const { return _shadowResolution; }
         void setShadowResolution(int value) { _shadowResolution = std::clamp(value, 8, 192); }
-        /// The volume throws a shadow on what is behind it, as thin as the volume is clear. Only
-        /// from a directional light that is the scene's one light casting shadows.
+        /// The volume throws a shadow on what is outside its box, as thin as the volume is
+        /// clear, from the four brightest lights that cast shadows. With an engine that has no
+        /// MeshInstance::setOnlyLight, only when there is one such light.
         [[nodiscard]] bool castShadows() const { return _castShadows; }
         void setCastShadows(bool value) { _castShadows = value; }
         /// New shadows or bricks are being made on a worker; the last ones are drawn meanwhile.
         [[nodiscard]] bool computing() const;
         /// Waits for the shadows being made.
         void computeNow();
-        [[nodiscard]] bool castingShadow() const { return _casterMaterial != nullptr; }
+        [[nodiscard]] bool castingShadow() const { return !_casters.empty(); }
         /// Shared by lit samples and the isosurface.
         [[nodiscard]] float ambient() const { return _ambient; }
         void setAmbient(float value);
@@ -320,8 +322,8 @@ namespace vis
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
         /// The material of the instances this component drew.
         [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
-        /// Of what throws its shadow, or null.
-        [[nodiscard]] const visutwin::canvas::Material* casterMaterial() const;
+        /// Of what throws its shadows, one for each light.
+        [[nodiscard]] std::vector<const visutwin::canvas::Material*> casterMaterials() const;
 
         void initialize() override;
         void postUpdate(float dt) override;
@@ -334,10 +336,11 @@ namespace vis
         void syncBricks();
         void bindVolume();
         void syncLights(const visutwin::canvas::CameraComponent& camera);
-        void syncLightGrid(visutwin::canvas::GraphicsDevice* device, const std::vector<GridLight>& lights);
+        void syncLightGrid(visutwin::canvas::GraphicsDevice* device, const std::vector<GridLight>& lights,
+            const std::vector<std::pair<visutwin::canvas::EntityId, GridLight>>& casting);
         void takeLightGrid(visutwin::canvas::GraphicsDevice* device);
         /// Hides the caster when `light` is null.
-        void syncCaster(visutwin::canvas::GraphicsDevice* device, const visutwin::canvas::LightComponent* light);
+        void syncCasters(visutwin::canvas::GraphicsDevice* device, const std::vector<const visutwin::canvas::LightComponent*>& lights);
         /// Shadow maps as the frame being drawn has them, into the material's block.
         void writeSuns(std::span<float> block) const;
         [[nodiscard]] bool sceneLit() const;
@@ -488,17 +491,26 @@ namespace vis
         bool _castShadows = false;
         bool _receiving = false;                            // the shader in use reads shadow maps
         std::array<visutwin::canvas::EntityId, 2> _suns{};  // the lights whose maps those are
+        std::array<visutwin::canvas::EntityId, 4> _lamps{}; // and whose places in the shadow atlas
         struct LightInput;
         struct LightGrid;
         std::future<std::unique_ptr<LightGrid>> _lightWork; // the next one, made on a worker
         std::vector<float> _lightTexels;                    // as uploaded
         std::shared_ptr<visutwin::canvas::Texture> _lightsTexture;
-        std::vector<float> _absorptionKey, _lightGridKey, _casterKey;       // what each was made for
+        std::vector<float> _absorptionKey, _lightGridKey;                   // what each was made for
         ExtinctionGrid _absorption;
         std::shared_ptr<visutwin::canvas::Texture> _lightTexture;
-        std::shared_ptr<visutwin::canvas::StandardMaterial> _casterMaterial;
-        std::shared_ptr<visutwin::canvas::Texture> _casterTexture;
-        std::unique_ptr<visutwin::canvas::Camera> _nobody;  // the only camera that sees the caster
+        /// The far faces of the box as one light sees them, as opaque as the volume before them.
+        struct Caster
+        {
+            visutwin::canvas::EntityId light;
+            std::shared_ptr<visutwin::canvas::StandardMaterial> material;
+            std::shared_ptr<visutwin::canvas::Texture> texture;
+        };
+        std::vector<Caster> _casters;
+        std::vector<std::pair<visutwin::canvas::EntityId, BoxShadow>> _thrown;      // what they are made from
+        bool _thrownAnew = false;
+        std::unique_ptr<visutwin::canvas::Camera> _nobody;  // the only camera that sees the casters
         bool _warnedCaster = false;
 
         std::shared_ptr<VolumeRenderMaterial> _material;

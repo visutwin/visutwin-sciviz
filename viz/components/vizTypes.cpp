@@ -75,8 +75,8 @@ namespace vis
                 if (auto* render = entity.findComponent<RenderComponent>()) {
                     for (MeshInstance* instance : render->meshInstances()) {
                         bool drawn = instance && instance->material() == script.drawnMaterial();
-                        if constexpr (requires { script.casterMaterial(); }) {
-                            drawn = drawn || (instance && script.casterMaterial() && instance->material() == script.casterMaterial());
+                        if constexpr (requires { script.casterMaterials(); }) {
+                            for (const Material* caster : script.casterMaterials()) drawn = drawn || (instance && instance->material() == caster);
                         }
                         if (drawn) {
                             instance->setVisible(visible);
@@ -144,8 +144,8 @@ namespace vis
             auto* render = entity.findComponent<RenderComponent>();
             if (render) {
                 detail_components::removeDrawn(*render, script->drawnMaterial());
-                if constexpr (requires { script->casterMaterial(); }) {
-                    if (script->casterMaterial()) detail_components::removeDrawn(*render, script->casterMaterial());
+                if constexpr (requires { script->casterMaterials(); }) {
+                    for (const Material* caster : script->casterMaterials()) detail_components::removeDrawn(*render, caster);
                 }
             }
             if (!entity.removeComponent<ScriptComponent>()) {
@@ -281,14 +281,15 @@ namespace vis
                     .describe("The scene's lights that light it now.")
                 .property("shadows", &VolumeRender::shadows, &VolumeRender::setShadows)
                     .describe("With the scene's lights: the volume shadows itself from those that cast shadows (up "
-                        "to four), and the scene's geometry shadows it from directional ones (up to two, not VSM).")
+                        "to four), and the scene's geometry shadows it from directional ones (up to two, not VSM) and from point "
+                        "and spot lights (up to four, under clustered lighting).")
                 .property("shadowResolution", &VolumeRender::shadowResolution, &VolumeRender::setShadowResolution)
                     .range(8.0f, 192.0f, 8.0f)
                     .describe("Cells along the box's longest side in the grid that holds the light through the "
                         "volume: sharper shadows, made anew at more cost when the look or a light changes.")
                 .property("castShadows", &VolumeRender::castShadows, &VolumeRender::setCastShadows)
-                    .describe("The volume throws a shadow on the scene behind it, from a directional light that is "
-                        "the only light casting shadows.")
+                    .describe("The volume throws a shadow on the scene around it, from up to four lights that cast "
+                        "shadows. An engine without casters for one light needs there to be only one.")
                 .property("castingShadow", &VolumeRender::castingShadow)
                     .describe("Whether it does now.")
                 .property("computing", &VolumeRender::computing)

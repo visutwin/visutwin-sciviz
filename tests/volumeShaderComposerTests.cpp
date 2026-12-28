@@ -235,16 +235,33 @@ int main()
         sceneLit.writeUniforms(sceneValues);
         const auto lightTexels = scene->lightTexels();
         check(sceneLit.key == "composite+lit+sceneShadingReceiving" && has(sceneLit.source, "float4 vizSuns[18];") &&
-                  sceneLit.uniformFloatCount == VolumeSceneShadingComponent::sunsAt() + 72,
+                  has(sceneLit.source, "float4 vizLamps[2];") &&
+                  sceneLit.uniformFloatCount == VolumeSceneShadingComponent::sunsAt() + 72 + 8,
             "array uniforms are declared and counted whole");
-        check(sceneValues[0] == 0.1f && sceneValues[3] == 8.0f && lightTexels[16 + 3] == 2.0f && lightTexels[16 + 7] == 7.0f &&
-                  lightTexels[16 + 15] == 1.0f && sceneValues[VolumeSceneShadingComponent::sunsAt() + 36 + 32] == 3.0f,
+        check(sceneValues[0] == 0.1f && sceneValues[3] == 8.0f && lightTexels[24 + 3] == 2.0f && lightTexels[24 + 7] == 7.0f &&
+                  lightTexels[24 + 15] == 1.0f && lightTexels[24 + 20] == -1.0f && sceneValues[VolumeSceneShadingComponent::sunsAt() + 36 + 32] == 3.0f,
             "eight lights at most, a kind, a range and a shadow map each");
         const auto unshadowed = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>(), std::make_shared<VolumeLitComponent>(),
             std::make_shared<VolumeSceneShadingComponent>()});
-        check(has(sceneLit.source, "shadowMap1") && !has(unshadowed.source, "shadowMap0") && unshadowed.key != sceneLit.key &&
+        check(has(sceneLit.source, "shadowMap1") && has(sceneLit.source, "clusterShadowAtlas") && !has(unshadowed.source, "shadowMap0") &&
+                  !has(unshadowed.source, "clusterShadowAtlas") && unshadowed.key != sceneLit.key &&
                   has(sceneLit.source, "#define VIZ_TEXTURE_LIGHT(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL("),
             "shadow maps are read only by the variant that receives them");
+
+        // A lamp's place in the atlas, two floats of it, read back as the shader does.
+        {
+            scene->lamps[1] = {0.25f, 0.6875f, 0.125f};
+            scene->lamps[2] = {0.0f, 0.0f, 1.0f};
+            std::array<float, 8> packed{};
+            scene->writeLamps(packed);
+            const auto unpacked = [&packed](const size_t i) {
+                const float x = packed[i * 2], y = packed[i * 2 + 1], hx = std::floor(x / 65536.0f), hy = std::floor(y / 65536.0f);
+                return std::array<float, 3>{(x - hx * 65536.0f) / 65536.0f, (y - hy * 65536.0f) / 65536.0f, (hx * 256.0f + hy + 1.0f) / 65536.0f};
+            };
+            check(packed[0] == -1.0f && packed[6] == -1.0f && unpacked(1) == std::array<float, 3>{0.25f, 0.6875f, 0.125f} &&
+                      unpacked(2) == std::array<float, 3>{0.0f, 0.0f, 1.0f},
+                "a place in the shadow atlas survives its packing, and none is told apart");
+        }
 
         // A later cascade, from the first by its scale and offset.
         {

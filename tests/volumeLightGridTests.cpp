@@ -110,8 +110,29 @@ int main()
         const auto t = lightTransmittance(layer, {&sun, 1});
         check(near(lit(t, cells, 2, 8, 8), 0.4f, 0.03f) && lit(t, cells, 30, 8, 8) == 1.0f, "light past an isosurface is what its opacity leaves");
 
-        const auto lost = lightSilhouette(grid, {0.5f, 0.0f, 0.0f}, 16, [](const float u, const float w) { return Vec3f{-0.1f, u * 2.0f - 0.5f, w * 2.0f - 0.5f}; });
-        check(near(lost[8 * 16 + 8], 1.0f - std::exp(-3.0f), 0.01f) && lost[0] == 0.0f, "its shadow: what is lost through the box, nothing beside it");
+        const auto texel = [](const BoxShadow& s, const size_t face, const size_t x, const size_t y) { return s.lost[(face * 17 + y) * 17 + x]; };
+        const BoxShadow thrown = lightBoxShadow(grid, sun, 17);
+        check(thrown.faces == std::array<bool, 6>{true, false, false, false, false, false} && near(texel(thrown, 0, 8, 8), 1.0f - std::exp(-3.0f), 0.01f) &&
+                  texel(thrown, 1, 8, 8) == 0.0f,
+            "its shadow: what is lost through the box, on the face the light leaves by");
+        GridLight slanted;
+        slanted.toLight = {0.3f, 0.4f, 0.0f};
+        const BoxShadow two = lightBoxShadow(grid, slanted, 17);
+        check(two.faces == std::array<bool, 6>{true, false, true, false, false, false} && texel(two, 0, 16, 8) < 0.02f &&
+                  texel(two, 0, 0, 8) > 0.8f && near(texel(two, 0, 0, 8), texel(two, 2, 0, 8), 1.0e-5f),
+            "a slanted one leaves by two, which agree along their edge");
+        GridLight near1;
+        near1.directional = false;
+        near1.position = {0.5f, 0.5f, 0.5f};
+        near1.sideLength = {2.0f, 2.0f, 2.0f};
+        const BoxShadow around = lightBoxShadow(grid, near1, 17);
+        check(around.faces == std::array<bool, 6>{true, true, true, true, true, true} && near(texel(around, 0, 8, 8), 1.0f - std::exp(-1.5f), 0.02f),
+            "one inside the box throws it all around");
+        near1.position = {0.5f, 3.0f, 0.5f};
+        const BoxShadow above = lightBoxShadow(grid, near1, 17);
+        check(above.faces == std::array<bool, 6>{true, true, true, false, true, true} && near(texel(above, 2, 8, 8), 1.0f - std::exp(-3.0f), 0.01f) &&
+                  !above.empty() && lightBoxShadow(volumeExtinctionGrid({}, {}, cells, whole[0], whole[1]), near1, 17).empty(),
+            "one above it, down and to the sides; an empty volume none");
     }
     return finish("volume-light-grid");
 }
