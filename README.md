@@ -18,7 +18,7 @@
 
 Most scientific visualization libraries treat fields and volumes as a separate rendering pipeline from the rest of your application. VisuTwin SciViz is built directly on [VisuTwin Engine](https://github.com/visutwin/visutwin-engine) so scientific data lives natively inside a digital-twin scene:
 
-- **One PBR scene, not a separate vis window.** Volume rendering, isosurfaces, stream tubes, slices, glyphs and unstructured grids are ordinary components on entities. They share depth buffers, shadows, lighting, picking, clipping and post-processing with CAD geometry, terrain and robots.
+- **One PBR scene, not a separate vis window.** Volume rendering, isosurfaces, stream tubes, slices, glyphs and unstructured grids are ordinary components on entities. They share depth buffers, lighting, shadows, picking, clipping and post-processing with CAD geometry, terrain and robots. A volume is lit by a headlight until `lightFrom` is set to the scene; then it takes the scene's lights and shadows, shadows itself, and can throw a shadow of its own ([limits](#lights-shadows-and-large-volumes)).
 - **Zero-GPU in-situ coupling & live steering.** Link `visutwin::viz-insitu` (header-only: standard library, POSIX, JSON) into a running simulation on a cluster or workstation to stream volumes, fields, sensors and meshes over shared memory or TCP — and steer the solver live over JSON-RPC.
 - **Modern GPU stack, no VTK/OpenGL runtime.** C++23 with single-source Slang shaders running natively on Metal and Vulkan, including GPU marching cubes, multi-field raymarching and surface LIC. Reads and writes VTK legacy/XML and gzip NRRD directly with no VTK dependency, and NetCDF and HDF5 through an optional target.
 - **Modular targets & C API.** Use only what you need — from the engine-free in-situ header or CPU algorithms library up to the full GPU component suite and C API (`<visutwin/viz.h>`) for C, Julia or Python.
@@ -76,6 +76,23 @@ surface->setIsovalue(0.4f);          // re-extracted only when something that sh
 A large volume's surface is extracted on a worker thread, the last one drawn until the new one is done (`computing()`); `computeNow()` waits for it. Before editing a volume, vector field or grid in place, call `waitForBackgroundReads()` (`viz/components/backgroundReads.h`).
 
 The surface is an ordinary lit mesh in the scene: it casts and receives shadows, and the engine's picking, clipping and post-processing apply to it.
+
+### Lights, shadows and large volumes
+
+```cpp
+#include "viz/components/volumeRender.h"
+
+cloud->setLighting(true);
+cloud->setLightFrom(vis::VolumeRender::LightFrom::Scene);   // not the headlight
+cloud->setCastShadows(true);
+cloud->setPrecision(vis::VolumePrecision::Normalized16);    // half the memory
+cloud->setTextureBudget(1024.0f);                           // MiB
+```
+
+- **Lights.** The eight brightest that reach the volume, by the engine's falloffs. In lights that cast shadows (up to four) the volume shadows itself, through a grid of `shadowResolution` cells made on a worker thread when the look, the volume or a light changes, the last shadows drawn meanwhile (`computing()`). The scene's geometry shadows it from up to two directional lights, not from point or spot lights or VSM shadow maps.
+- **The shadow it throws** (`castShadows`) is a flat one placed behind the volume, dithered to the volume's opacity. It falls right on what is behind the volume, not on things inside it, and needs one directional light to be the only light casting shadows.
+- **Precision.** `half`, `normalized16` and `normalized8` keep a sample within 1/4096, 1/131070 and 1/510 of the volume's range. Volumes with missing samples use `half` instead of the integer formats. `precisionInUse` says what is drawn; an engine without the 16-bit formats draws `full`. A `Slice` has the same property, and shares the texture of a `VolumeRender` with the same setting.
+- **Bricks.** A volume that is over `textureBudget`, or longer than a texture can be, is cut into bricks of 32³ cells and only those that show are kept. If they do not fit either, the volume is drawn from every 2nd, 4th, … sample (`brickLevel`). While it is in bricks there is no blending between time steps. A `Slice` does not use bricks: it uploads the whole volume, or is cut on the CPU when a texture cannot hold it. The samples themselves stay in main memory.
 
 Components on the same entity compose automatically. A `DerivedField` given a vector field computes Q, λ₂ or FTLE on a worker thread and feeds the entity's `VolumeRender`, `Slice`, `Isosurface` and `Probe`. Setting `licStrength > 0` on a `Slice` or `Isosurface` overlays surface LIC streaks from the entity's vector field; `Particles`, `Pathlines` and `Streaklines` follow a sibling `TimeSeriesSource` or `DataSetSource`.
 

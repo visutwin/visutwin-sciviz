@@ -425,10 +425,14 @@ namespace vis
             _gpuBlended = false;
         }
 
+        if (_uploadedPrecision != _precision) {
+            _uploadedVolume = _uploadedNext = nullptr;
+            _uploadedPrecision = _precision;
+        }
         if (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version) {
-            auto uploaded = sharedVolumeTexture(_volume, device);   // one upload with any other component drawing it
+            auto uploaded = sharedVolumeTexture(_volume, device, _precision);   // one upload with any other component drawing it
             if (!uploaded) {
-                return false;
+                return false;   // longer than a texture can be: the CPU slices it
             }
             _gpuMaterial->setBaseColorTexture(uploaded->texture.get());
             _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
@@ -438,7 +442,7 @@ namespace vis
         // The next frame's texture: the one a later pair draws as its own, so each frame uploads once.
         const bool mixing = blending();
         if (mixing && (_uploadedNext != _next.get() || _uploadedNextVersion != _next->version)) {
-            auto uploaded = sharedVolumeTexture(_next, device);
+            auto uploaded = sharedVolumeTexture(_next, device, _precision);
             _gpuMaterial->setNextTexture(uploaded ? uploaded->texture.get() : nullptr);
             _nextTexture = std::move(uploaded);
             _uploadedNext = _next.get();
@@ -492,6 +496,8 @@ namespace vis
         params.opacity = opacity;
         params.blend = mixing && _nextTexture ? _alpha : 0.0f;
         params.licStrength = updateLic(device) ? _licStrength : 0.0f;
+        params.decode = _volumeTexture->decode;
+        if (_nextTexture) params.nextDecode = _nextTexture->decode;
         _gpuMaterial->setData(sliceShaderData(params));
         _gpuMaterial->setOutput(device, engine->scene() ? engine->scene()->exposure() : 1.0f);
 

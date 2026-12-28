@@ -10,7 +10,7 @@
 //
 // Slot contract (positions in entity space):
 //   every slot   volumeData, VIZ_VOLUME(uvw), VIZ_TRANSFER(s), VIZ_TEXTURE_<name>(uvw | uv)
-//   Setup        origin, dir, viewDir, tEnter, tExit, steps, stepLength, boxSize, density,
+//   Setup        eye, rayDir (world space), origin, dir, viewDir, tEnter, tExit, steps, stepLength, boxSize, density,
 //                brightness, threshold, alphaFromTransfer; writes color (premultiplied), transmittance
 //   Step         i, t, f (box fractions), uvw, invDir, jitter; may raise `next` to skip known-empty
 //                samples, but the sample it lands on must be processed normally
@@ -59,7 +59,9 @@ namespace vis
         enum class Kind
         {
             Volume,     ///< A 3D texture, read VIZ_TEXTURE_<name>(uvw): one float.
-            Flat        ///< A 2D texture, read VIZ_TEXTURE_<name>(uv): a float4.
+            Grid,       ///< A 3D texture read as it is, VIZ_TEXTURE_<name>(uvw): a float4.
+            Flat,       ///< A 2D texture, read VIZ_TEXTURE_<name>(uv): a float4.
+            Data        ///< A 2D texture of values, read texel by texel, VIZ_TEXTURE_<name>(uv): a float4.
         };
         std::string name;   ///< Names its macro: letters, digits and underscores.
         Kind kind = Kind::Volume;
@@ -76,10 +78,10 @@ namespace vis
 
         [[nodiscard]] virtual std::vector<VolumeShaderSegment> segments() const = 0;
 
-        /// The float4 uniforms it adds to volumeData, by field name.
+        /// The float4 uniforms it adds to volumeData, by field name; "name[count]" is an array.
         [[nodiscard]] virtual std::vector<std::string> uniforms() const { return {}; }
 
-        /// Their values now: four floats for each name, in order.
+        /// Their values now: four floats for each float4, in order.
         virtual void writeUniforms(std::span<float> /*out*/) const {}
 
         /// The textures it reads; whoever draws with the shader sets them (ComposedVolumeShader::textures).
@@ -121,6 +123,15 @@ namespace vis
             return -1;
         }
 
+        /// Which of the template's `decode` entries a component's volume texture uses, or -1.
+        [[nodiscard]] int decodeIndex(const std::string_view name) const
+        {
+            for (size_t i = 0; i < textures.size(); ++i) {
+                if (textures[i].name == name) return textures[i].slot < 0 ? -1 : static_cast<int>(i) + 2;
+            }
+            return -1;
+        }
+
         /// Writes every component's uniforms into `out` (uniformFloatCount floats).
         void writeUniforms(const std::span<float> out) const
         {
@@ -143,6 +154,7 @@ namespace vis
         inline constexpr TextureLane kTextureLanes[] = {
             {"normalMap", 1}, {"metalRoughMap", 3}, {"occlusionMap", 4}, {"clearCoatMap", 7},
             {"clearCoatGlossMap", 13}, {"clearCoatNormalMap", 14}, {"heightMap", 17}, {"detailNormalMap", 23},
+            {"thicknessMap", 32},
         };
 
         inline constexpr const char* kTemplate = R"slang(
@@ -161,6 +173,9 @@ struct VolumeData
     float4 volumeDims;      // xyz: samples along each axis, w: 1 when opacity is the transfer function's alpha
     float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space, w: 1 / exposure into a linear target, else 0
     float4 clipMax;         // xyz, w: how far towards the next frame (0: none)
+    float4 decode[11];      // texels to values: the volume, the next frame, then the components' textures in order
+    float4 bricks;          // xyz: bricks along each axis, w: cells along a brick
+    float4 brickAtlas;      // xyz: 1 / the atlas's texels
 //@UNIFORMS
 };
 VT_DECLARE_MATERIAL_UNIFORMS(VolumeData, volumeData)
@@ -172,16 +187,7 @@ VT_DECLARE_sceneDepthGrab
 [[vk::binding(13, 3)]] SamplerState nearestClampSampler : register(s8);
 //@FILTER
 
-float vizVolume(float3 uvw)
-{
-    const float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw);
-    if (volumeData.clipMax.w <= 0.0) {
-        return value;
-    }
-    // Between two frames: missing where either is.
-    const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw);
-    return min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, volumeData.clipMax.w);
-}
+//@VOLUME
 #define VIZ_VOLUME(uvw) vizVolume(uvw)
 #define VIZ_TRANSFER(s) vizSampleFlat(VT_MAP_LANE_emissiveMap, float2(s, 0.5))
 //@TEXTURES
@@ -289,6 +295,40 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
 }
 )slang";
 
+        inline constexpr const char* kOneTexture = R"slang(float vizVolume(float3 uvw)
+{
+    const float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw, volumeData.decode[0]);
+    if (volumeData.clipMax.w <= 0.0) {
+        return value;
+    }
+    // Between two frames: missing where either is.
+    const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw, volumeData.decode[1]);
+    return min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, volumeData.clipMax.w);
+}
+)slang";
+
+        /// base colour lane: the atlas; gloss lane: the index (brickedVolume.h).
+        inline constexpr const char* kBrickAtlas = R"slang(float vizVolume(float3 uvw)
+{
+    const float3 dims = volumeData.volumeDims.xyz;
+    const float3 p = clamp(uvw * dims - 0.5, float3(0.0, 0.0, 0.0), dims - 1.0);
+    const float3 brick = min(floor(p / volumeData.bricks.w), volumeData.bricks.xyz - 1.0);
+    const float4 entry = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, (brick + 0.5) / volumeData.bricks.xyz, 0.0);
+    if (entry.w < 0.5) {
+        return entry.x;     // not kept, since nothing in it shows: a value from its range
+    }
+    const float3 texel = entry.xyz + (p - brick * volumeData.bricks.w) + 0.5;
+    return vizSampleVolume(VT_MAP_LANE_baseColorMap, texel * volumeData.brickAtlas.xyz, volumeData.decode[0]);
+}
+)slang";
+
+        /// Of a uniform's name: four, times the count in "name[count]".
+        inline size_t uniformFloats(const std::string& name)
+        {
+            const size_t bracket = name.find('[');
+            return bracket == std::string::npos ? 4 : 4 * std::stoul(name.substr(bracket + 1));
+        }
+
         inline void replace(std::string& source, const std::string& marker, const std::string& with)
         {
             const size_t at = source.find(marker);
@@ -300,11 +340,14 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
 
     /// How many textures the components of one shader can add between them.
     inline constexpr size_t kVolumeShaderTextureSlotCount = std::size(detail_volumeShader::kTextureLanes);
+    static_assert(kVolumeShaderTextureSlotCount + 2 == 11, "the template's decode array");
 
     /// The shader source for a list of components (null entries skipped); nothing is compiled here.
-    /// `blendFloatTexels` is for a device that cannot filter float textures (floatTexelBlend.h).
+    /// `blendFloatTexels` is for a device that cannot filter float textures (floatTexelBlend.h);
+    /// `bricked` reads the volume from a brick atlas (brickedVolume.h) and draws no next frame.
     [[nodiscard]] inline ComposedVolumeShader composeVolumeShader(
-        const std::span<const std::shared_ptr<VolumeShaderComponent>> components, const bool blendFloatTexels = false)
+        const std::span<const std::shared_ptr<VolumeShaderComponent>> components, const bool blendFloatTexels = false,
+        const bool bricked = false)
     {
         ComposedVolumeShader out;
 
@@ -338,13 +381,19 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
                 const bool volume = texture.kind == VolumeShaderTexture::Kind::Volume;
                 if (lane < kVolumeShaderTextureSlotCount) {
                     const auto& [laneName, slot] = detail_volumeShader::kTextureLanes[lane];
-                    if (volume && texture.nearest) {
+                    if (texture.kind == VolumeShaderTexture::Kind::Data) {
+                        textureDefines += "#define VIZ_TEXTURE_" + texture.name + "(uv) VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_" +
+                                          laneName + ", uv, 0.0)    // " + ids[c] + "\n";
+                    } else if (texture.kind == VolumeShaderTexture::Kind::Grid) {
+                        textureDefines += "#define VIZ_TEXTURE_" + texture.name + "(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_" +
+                                          laneName + ", uvw, 0.0)    // " + ids[c] + "\n";
+                    } else if (volume && texture.nearest) {
                         textureDefines += "#define VIZ_TEXTURE_" + texture.name + "(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_" +
                                           laneName + ", uvw, 0.0).r    // " + ids[c] + "\n";
                     } else {
                         textureDefines += volume
                             ? "#define VIZ_TEXTURE_" + texture.name + "(uvw) vizSampleVolume(VT_MAP_LANE_" + laneName +
-                                  ", uvw)    // " + ids[c] + "\n"
+                                  ", uvw, volumeData.decode[" + std::to_string(lane + 2) + "])    // " + ids[c] + "\n"
                             : "#define VIZ_TEXTURE_" + texture.name + "(uv) vizSampleFlat(VT_MAP_LANE_" + laneName +
                                   ", uv)    // " + ids[c] + "\n";
                     }
@@ -359,8 +408,10 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
             }
             const auto names = unique[c]->uniforms();
             if (!names.empty()) {
-                out.uniforms.push_back({unique[c], out.uniformFloatCount, names.size() * 4});
-                out.uniformFloatCount += names.size() * 4;
+                size_t floats = 0;
+                for (const auto& name : names) floats += detail_volumeShader::uniformFloats(name);
+                out.uniforms.push_back({unique[c], out.uniformFloatCount, floats});
+                out.uniformFloatCount += floats;
                 for (const auto& name : names) {
                     uniformFields += "    float4 " + name + ";    // " + ids[c] + "\n";
                 }
@@ -382,7 +433,9 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
 
         out.source = detail_volumeShader::kTemplate;
         detail_volumeShader::replace(out.source, "//@FILTER\n", floatSamplingSlang(blendFloatTexels));
+        detail_volumeShader::replace(out.source, "//@VOLUME\n", bricked ? detail_volumeShader::kBrickAtlas : detail_volumeShader::kOneTexture);
         if (blendFloatTexels) out.key += "+blend";
+        if (bricked) out.key += "+bricks";
         detail_volumeShader::replace(out.source, "//@UNIFORMS\n", uniformFields);
         detail_volumeShader::replace(out.source, "//@TEXTURES\n", textureDefines);
         detail_volumeShader::replace(out.source, "//@DECLARATIONS\n", slotText(VolumeShaderSlot::Declarations));

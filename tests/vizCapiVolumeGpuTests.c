@@ -1,0 +1,529 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2025-2026 Arnis Lektauers
+ *
+ * Created by Arnis Lektauers on 28.12.2026
+ *
+ * GPU readback of volumes drawn from smaller texels and from bricks, and lit by the scene's lights
+ * with shadows, through the C APIs (label gpu). VISUTWIN_VIZ_TEST_IMAGES=<folder> keeps the pictures.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "visutwin/visutwin.h"
+#include "visutwin/viz.h"
+
+#define WIDTH 240
+#define HEIGHT 180
+#define BYTES ((size_t)WIDTH * HEIGHT * 4)
+
+static int checks = 0;
+static int failures = 0;
+
+static void check(int condition, const char* what)
+{
+    ++checks;
+    if (!condition) {
+        ++failures;
+        printf("  FAIL %s (%s)\n", what, vt_last_error());
+    } else {
+        printf("  ok   %s\n", what);
+    }
+}
+
+static vt_property property(const char* name)
+{
+    vt_property p = 0;
+    if (vt_property_find(name, &p) != VT_OK) printf("  no property %s\n", name);
+    return p;
+}
+
+typedef struct {
+    vt_engine* engine;
+    vt_entity camera;
+    vt_entity cloud;    /* waited for, when there is one */
+    uint8_t* image;
+} scene;
+
+/* Draws a few frames and copies the last to `out`. */
+static void draw(scene* s, uint8_t* out, const char* name)
+{
+    int32_t quit = 0;
+    uint32_t w = 0, h = 0;
+    int i;
+    const char* folder = getenv("VISUTWIN_VIZ_TEST_IMAGES");
+    for (i = 0; i < 4; ++i) vt_frame(s->engine, 1.0f / 60.0f, &quit);
+    if (s->cloud) {
+        int32_t computing = 1;
+        for (i = 0; i < 5000 && computing; ++i) {
+            vt_frame(s->engine, 1.0f / 60.0f, &quit);
+            if (vt_get_bool(s->engine, s->cloud, property("volumeRender.computing"), &computing) != VT_OK) computing = 0;
+        }
+        vt_frame(s->engine, 1.0f / 60.0f, &quit);
+        vt_frame(s->engine, 1.0f / 60.0f, &quit);
+    }
+    if (vt_camera_read_pixels(s->engine, s->camera, out, BYTES, &w, &h) != VT_OK || w != WIDTH || h != HEIGHT) {
+        check(0, "a frame is read back");
+        return;
+    }
+    if (folder) {
+        char path[1024];
+        FILE* f;
+        snprintf(path, sizeof(path), "%s/%s.ppm", folder, name);
+        f = fopen(path, "wb");
+        if (f) {
+            fprintf(f, "P6 %d %d 255\n", WIDTH, HEIGHT);
+            for (i = 0; i < WIDTH * HEIGHT; ++i) fwrite(out + (size_t)i * 4, 1, 3, f);
+            fclose(f);
+        }
+    }
+}
+
+/* Mean difference of a channel, over the pixels where either picture is not the clear colour. */
+static double difference(const uint8_t* a, const uint8_t* b, int* most)
+{
+    double sum = 0.0;
+    int i, c, count = 0;
+    *most = 0;
+    for (i = 0; i < WIDTH * HEIGHT; ++i) {
+        const uint8_t *p = a + (size_t)i * 4, *q = b + (size_t)i * 4;
+        if (memcmp(p, a, 3) == 0 && memcmp(q, a, 3) == 0) continue;
+        ++count;
+        for (c = 0; c < 3; ++c) {
+            const int d = abs(p[c] - q[c]);
+            sum += d;
+            if (d > *most) *most = d;
+        }
+    }
+    return count ? sum / (3.0 * count) : 0.0;
+}
+
+/* Mean brightness (0-255) of a rectangle, in fractions of the picture. */
+static double brightness(const uint8_t* image, double x0, double y0, double x1, double y1)
+{
+    double sum = 0.0;
+    int x, y, n = 0;
+    for (y = (int)(y0 * HEIGHT); y < (int)(y1 * HEIGHT); ++y) {
+        for (x = (int)(x0 * WIDTH); x < (int)(x1 * WIDTH); ++x, ++n) {
+            const uint8_t* p = image + ((size_t)y * WIDTH + (size_t)x) * 4;
+            sum += p[0] + p[1] + p[2];
+        }
+    }
+    return n ? sum / (3.0 * n) : 0.0;
+}
+
+static int start(scene* s, vt_vec3 eye)
+{
+    vt_engine_desc desc;
+    memset(s, 0, sizeof(*s));
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.title = "viz volume gpu test";
+    desc.width = 320;
+    desc.height = 240;
+    desc.flags = VT_ENGINE_NO_ANTIALIAS | VT_ENGINE_HIDDEN;
+    if (vt_engine_create(&desc, &s->engine) != VT_OK) {
+        printf("  skipped: no GPU engine (%s)\n", vt_last_error());
+        return 0;
+    }
+    vt_entity_create(s->engine, 0, "Camera", &s->camera);
+    vt_component_add(s->engine, s->camera, "camera");
+    vt_set_color(s->engine, s->camera, property("camera.clearColor"), (vt_color){0, 0, 0.3f, 1});
+    vt_set_vec3(s->engine, s->camera, property("node.position"), eye);
+    check(vt_camera_set_offscreen(s->engine, s->camera, WIDTH, HEIGHT) == VT_OK, "a camera, offscreen");
+    return 1;
+}
+
+/* max(0, 1 - distance / radius) from each of `count` centres, over a box from -1 to 1. */
+static vtv_volume balls(vt_engine* engine, int dim, const float (*centres)[4], int count, const uint8_t* missing)
+{
+    vtv_volume_desc desc;
+    vtv_volume volume = 0;
+    float* data = (float*)malloc(sizeof(float) * (size_t)dim * dim * dim);
+    int x, y, z, b;
+    size_t i = 0;
+    for (z = 0; z < dim; ++z) {
+        for (y = 0; y < dim; ++y) {
+            for (x = 0; x < dim; ++x, ++i) {
+                float most = 0.0f;
+                for (b = 0; b < count; ++b) {
+                    const float dx = 2.0f * x / (dim - 1) - 1.0f - centres[b][0], dy = 2.0f * y / (dim - 1) - 1.0f - centres[b][1],
+                                dz = 2.0f * z / (dim - 1) - 1.0f - centres[b][2];
+                    most = fmaxf(most, 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / centres[b][3]);
+                }
+                data[i] = missing && missing[i] ? NAN : most;
+            }
+        }
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.dims[0] = desc.dims[1] = desc.dims[2] = dim;
+    desc.data = data;
+    desc.count = i;
+    desc.domain_min = (vt_vec3){-1, -1, -1};
+    desc.domain_max = (vt_vec3){1, 1, 1};
+    check(vtv_volume_create(engine, &desc, &volume) == VT_OK, "a volume");
+    free(data);
+    return volume;
+}
+
+static vt_entity cloudOf(scene* s, vtv_volume volume)
+{
+    vt_entity cloud = 0;
+    check(vt_entity_create(s->engine, 0, "Cloud", &cloud) == VT_OK && vt_component_add(s->engine, cloud, "volumeRender") == VT_OK &&
+        vtv_entity_set_volume(s->engine, cloud, volume) == VT_OK, "drawn directly");
+    s->cloud = cloud;
+    vt_set_bool(s->engine, cloud, property("volumeRender.autoWindow"), 0);
+    vt_set_float(s->engine, cloud, property("volumeRender.windowMin"), 0.0f);
+    vt_set_float(s->engine, cloud, property("volumeRender.windowMax"), 1.0f);
+    vt_set_text(s->engine, cloud, property("volumeRender.transferFunction"), "viridis");
+    vt_set_float(s->engine, cloud, property("volumeRender.density"), 8.0f);
+    vt_set_float(s->engine, cloud, property("volumeRender.threshold"), 0.05f);
+    return cloud;
+}
+
+static int textIs(scene* s, vt_entity e, const char* name, const char* want)
+{
+    char text[64] = "";
+    size_t length = 0;
+    return vt_get_text(s->engine, e, property(name), text, sizeof(text), &length) == VT_OK && strcmp(text, want) == 0;
+}
+
+static void formatsAndBricks(void)
+{
+    static const float centres[2][4] = {{-0.35f, -0.3f, -0.2f, 0.45f}, {-0.1f, 0.05f, 0.2f, 0.3f}};
+    static const char* const formats[3] = {"half", "normalized16", "normalized8"};
+    static const char* const looks[4] = {"composited", "lit", "surface", "maximum"};
+    const int dim = 104;
+    scene s;
+    vtv_volume volume, holed;
+    vt_entity cloud;
+    uint8_t *full = (uint8_t*)malloc(BYTES), *other = (uint8_t*)malloc(BYTES), *missing;
+    float memory = 0.0f, less = 0.0f;
+    int32_t bricks = 0, level = 0;
+    int i, look, most = 0;
+    char name[64];
+
+    printf("\nsmaller texels and bricks\n");
+    if (!start(&s, (vt_vec3){0, 0, 3.2f})) {
+        free(full);
+        free(other);
+        return;
+    }
+    volume = balls(s.engine, dim, centres, 2, NULL);
+    cloud = cloudOf(&s, volume);
+    for (look = 0; look < 4; ++look) {
+        printf(" %s\n", looks[look]);
+        vt_set_bool(s.engine, cloud, property("volumeRender.lighting"), look == 1);
+        vt_set_bool(s.engine, cloud, property("volumeRender.isosurface"), look == 2);
+        vt_set_float(s.engine, cloud, property("volumeRender.isovalue"), 0.4f);
+        vt_set_text(s.engine, cloud, property("volumeRender.mode"), look == 3 ? "maximum" : "composite");
+        draw(&s, full, looks[look]);
+        vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &memory);
+        for (i = 0; i < 3; ++i) {
+            double mean;
+            check(vt_set_text(s.engine, cloud, property("volumeRender.precision"), formats[i]) == VT_OK, formats[i]);
+            snprintf(name, sizeof(name), "%s-%s", looks[look], formats[i]);
+            draw(&s, other, name);
+            mean = difference(full, other, &most);
+            vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &less);
+            printf("  differs by %.2f on average, %d at most; %.2f of %.2f MiB\n", mean, most, less, memory);
+            check(mean < 1.5, "the picture is the full floats'");
+            check(less < memory * 0.6f || textIs(&s, cloud, "volumeRender.precisionInUse", "full"), "in less memory");
+        }
+        vt_set_text(s.engine, cloud, property("volumeRender.precision"), "full");
+
+        /* 27 to 64 bricks in all, of 0.14 MiB. */
+        vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 3.9f);
+        snprintf(name, sizeof(name), "%s-bricks", looks[look]);
+        draw(&s, other, name);
+        vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &bricks);
+        vt_get_int(s.engine, cloud, property("volumeRender.brickLevel"), &level);
+        vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &less);
+        {
+            const double mean = difference(full, other, &most);
+            printf("  %d bricks, level %d, %.2f MiB: differs by %.2f on average, %d at most\n", (int)bricks, (int)level, less, mean, most);
+            check(bricks > 1 && bricks < 64 && less <= 3.9f && level == 0, "a small budget keeps the bricks that show");
+            check(mean < 0.5 && most < 40, "and the picture");
+        }
+        vt_set_text(s.engine, cloud, property("volumeRender.precision"), "normalized8");
+        vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 0.2f);
+        snprintf(name, sizeof(name), "%s-coarse", looks[look]);
+        draw(&s, other, name);
+        vt_get_int(s.engine, cloud, property("volumeRender.brickLevel"), &level);
+        {
+            const double mean = difference(full, other, &most);
+            printf("  level %d: differs by %.2f on average\n", (int)level, mean);
+            check(level > 0 && mean < 12.0, "a smaller one draws a coarser volume, much alike");
+        }
+        vt_set_text(s.engine, cloud, property("volumeRender.precision"), "full");
+        vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 2048.0f);
+        draw(&s, other, "back");
+        check(difference(full, other, &most) == 0.0, "with room again, one texture draws what it did");
+    }
+
+    /* A look that shows more needs bricks that were not kept. */
+    vt_set_text(s.engine, cloud, property("volumeRender.mode"), "composite");
+    vt_set_bool(s.engine, cloud, property("volumeRender.lighting"), 0);
+    vt_set_float(s.engine, cloud, property("volumeRender.threshold"), 0.7f);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 3.9f);
+    draw(&s, other, "few");
+    vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &level);
+    vt_set_float(s.engine, cloud, property("volumeRender.threshold"), 0.05f);
+    draw(&s, other, "more");
+    vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &bricks);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 2048.0f);
+    draw(&s, full, "all");
+    printf("  %d bricks, then %d\n", (int)level, (int)bricks);
+    check(level < bricks && difference(full, other, &most) < 0.5, "a look that shows more brings its bricks");
+
+    /* Gaps. */
+    missing = (uint8_t*)calloc((size_t)dim * dim * dim, 1);
+    for (i = 0; i < dim * dim * dim; ++i) missing[i] = (i % dim) < dim * 3 / 10;
+    holed = balls(s.engine, dim, centres, 2, missing);
+    free(missing);
+    vtv_entity_set_volume(s.engine, cloud, holed);
+    draw(&s, full, "gaps");
+    vt_set_text(s.engine, cloud, property("volumeRender.precision"), "normalized8");
+    draw(&s, other, "gaps-compact");
+    check(!textIs(&s, cloud, "volumeRender.precisionInUse", "normalized8") && difference(full, other, &most) < 1.5,
+        "a volume with gaps is drawn from floats, its gaps where they were");
+    vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &memory);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), memory * 0.9f);
+    draw(&s, other, "gaps-bricks");
+    vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &bricks);
+    check(bricks > 0 && difference(full, other, &most) < 1.5, "in bricks too");
+
+    vt_engine_destroy(s.engine);
+    free(full);
+    free(other);
+}
+
+static void slices(void)
+{
+    static const float centres[1][4] = {{0.1f, -0.1f, 0, 0.8f}};
+    static const char* const formats[3] = {"half", "normalized16", "normalized8"};
+    scene s;
+    vt_entity slice = 0;
+    uint8_t *full = (uint8_t*)malloc(BYTES), *other = (uint8_t*)malloc(BYTES);
+    int i, most = 0;
+
+    printf("\na slice from smaller texels\n");
+    if (!start(&s, (vt_vec3){0, 0, 3.2f})) {
+        free(full);
+        free(other);
+        return;
+    }
+    draw(&s, other, "no-slice");
+    check(vt_entity_create(s.engine, 0, "Slice", &slice) == VT_OK && vt_component_add(s.engine, slice, "slice") == VT_OK &&
+        vtv_entity_set_volume(s.engine, slice, balls(s.engine, 48, centres, 1, NULL)) == VT_OK, "a slice");
+    draw(&s, full, "slice");
+    check(difference(full, other, &most) > 20.0, "it is drawn");
+    for (i = 0; i < 3; ++i) {
+        double mean;
+        check(vt_set_text(s.engine, slice, property("slice.precision"), formats[i]) == VT_OK, formats[i]);
+        draw(&s, other, formats[i]);
+        mean = difference(full, other, &most);
+        printf("  differs by %.2f on average, %d at most\n", mean, most);
+        check(mean < 1.0 && most <= 6, "the picture is the full floats'");
+    }
+    vt_engine_destroy(s.engine);
+    free(full);
+    free(other);
+}
+
+static vt_entity lightOf(scene* s, const char* type, vt_vec3 rotation)
+{
+    vt_entity light = 0;
+    check(vt_entity_create(s->engine, 0, "Light", &light) == VT_OK && vt_component_add(s->engine, light, "light") == VT_OK &&
+        vt_set_text(s->engine, light, property("light.type"), type) == VT_OK, "a light");
+    vt_set_vec3(s->engine, light, property("node.rotation"), rotation);
+    return light;
+}
+
+static vt_entity boxOf(scene* s, vt_vec3 place, vt_vec3 size)
+{
+    vt_entity box = 0;
+    vt_entity_create(s->engine, 0, "Box", &box);
+    vt_component_add(s->engine, box, "render");
+    vt_set_text(s->engine, box, property("render.type"), "box");
+    vt_set_vec3(s->engine, box, property("node.position"), place);
+    vt_set_vec3(s->engine, box, property("node.scale"), size);
+    return box;
+}
+
+static void lights(void)
+{
+    /* Two balls side by side. */
+    static const float centres[2][4] = {{-0.5f, 0, 0, 0.45f}, {0.45f, 0, 0, 0.45f}};
+    scene s;
+    vt_entity cloud, sun, wall, lamp;
+    uint8_t *a = (uint8_t*)malloc(BYTES), *b = (uint8_t*)malloc(BYTES);
+    int32_t count = 0;
+    double left, right, open, shaded;
+
+    printf("\nthe scene's lights\n");
+    if (!start(&s, (vt_vec3){0, 0, 3.2f})) {
+        free(a);
+        free(b);
+        return;
+    }
+    cloud = cloudOf(&s, balls(s.engine, 48, centres, 2, NULL));
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 0.0f);
+    vt_set_bool(s.engine, cloud, property("volumeRender.isosurface"), 1);
+    vt_set_float(s.engine, cloud, property("volumeRender.isovalue"), 0.3f);
+    vt_set_color(s.engine, cloud, property("volumeRender.isoColor"), (vt_color){0.8f, 0.8f, 0.8f, 1});
+    vt_set_float(s.engine, cloud, property("volumeRender.ambient"), 0.05f);
+    vt_set_float(s.engine, cloud, property("volumeRender.specular"), 0.0f);
+    check(vt_set_text(s.engine, cloud, property("volumeRender.lightFrom"), "scene") == VT_OK, "lit by the scene");
+    draw(&s, a, "dark");
+    vt_get_int(s.engine, cloud, property("volumeRender.lightCount"), &count);
+    open = brightness(a, 0.30, 0.45, 0.40, 0.55);
+    check(count == 0 && open < 90.0, "with no light, ambient alone");
+
+    sun = lightOf(&s, "directional", (vt_vec3){0, 0, 90});     /* shining along +x */
+    draw(&s, a, "sun-from-left");
+    vt_get_int(s.engine, cloud, property("volumeRender.lightCount"), &count);
+    left = brightness(a, 0.24, 0.45, 0.29, 0.55);
+    right = brightness(a, 0.38, 0.45, 0.43, 0.55);
+    printf("  from the left: %.0f on the left of a ball, %.0f on its right\n", left, right);
+    check(count == 1 && left > right * 1.5, "the side towards the light is lit");
+    vt_set_vec3(s.engine, sun, property("node.rotation"), (vt_vec3){0, 0, -90});
+    draw(&s, a, "sun-from-right");
+    left = brightness(a, 0.24, 0.45, 0.29, 0.55);
+    right = brightness(a, 0.38, 0.45, 0.43, 0.55);
+    printf("  from the right: %.0f, %.0f\n", left, right);
+    check(right > left * 1.5, "and it moves with it");
+
+    /* The left ball shadows the right one. */
+    vt_set_vec3(s.engine, sun, property("node.rotation"), (vt_vec3){0, 0, 90});
+    draw(&s, a, "unshadowed");
+    vt_set_bool(s.engine, sun, property("light.castShadows"), 1);
+    draw(&s, b, "self-shadowed");
+    open = brightness(a, 0.56, 0.47, 0.61, 0.53);
+    shaded = brightness(b, 0.56, 0.47, 0.61, 0.53);
+    left = fabs(brightness(a, 0.24, 0.45, 0.29, 0.55) - brightness(b, 0.24, 0.45, 0.29, 0.55));
+    printf("  second ball %.0f, in the first one's shadow %.0f; the first changes by %.1f\n", open, shaded, left);
+    check(shaded < open * 0.7, "a light that casts shadows is held back by the volume itself");
+    check(left < 12.0, "what faces it does not shadow itself");
+    vt_set_bool(s.engine, cloud, property("volumeRender.shadows"), 0);
+    draw(&s, b, "shadows-off");
+    check(fabs(brightness(b, 0.56, 0.47, 0.61, 0.53) - open) < 3.0, "unless shadows are off");
+    vt_set_bool(s.engine, cloud, property("volumeRender.shadows"), 1);
+
+    /* Something opaque between the light and the first ball, out of the picture. */
+    draw(&s, a, "before-wall");
+    wall = boxOf(&s, (vt_vec3){-2.6f, 0, 0}, (vt_vec3){0.1f, 2, 2});
+    draw(&s, b, "behind-wall");
+    draw(&s, b, "behind-wall");
+    open = brightness(a, 0.24, 0.45, 0.29, 0.55);
+    shaded = brightness(b, 0.24, 0.45, 0.29, 0.55);
+    printf("  first ball %.0f, behind a wall %.0f\n", open, shaded);
+    check(shaded < open * 0.6, "the scene's geometry shadows the volume");
+    vt_set_vec3(s.engine, wall, property("node.position"), (vt_vec3){-2.6f, 1.0f, 0});
+    draw(&s, b, "half-wall");
+    {
+        const double top = brightness(b, 0.27, 0.38, 0.31, 0.45), bottom = brightness(b, 0.27, 0.55, 0.31, 0.62);
+        printf("  behind a wall up from the middle: %.0f above, %.0f below\n", top, bottom);
+        check(top < bottom * 0.7, "just where it stands");
+    }
+    vt_entity_destroy(s.engine, wall);
+
+    /* A lamp, near one ball. */
+    vt_entity_destroy(s.engine, sun);
+    lamp = lightOf(&s, "point", (vt_vec3){0, 0, 0});
+    vt_set_vec3(s.engine, lamp, property("node.position"), (vt_vec3){-0.5f, 0, 1.2f});
+    vt_set_float(s.engine, lamp, property("light.range"), 1.6f);
+    draw(&s, a, "lamp");
+    left = brightness(a, 0.30, 0.45, 0.38, 0.55);
+    right = brightness(a, 0.62, 0.45, 0.70, 0.55);
+    printf("  a lamp before the left ball: %.0f, the right one %.0f\n", left, right);
+    check(left > right * 1.5, "a point light falls off");
+
+    /* A lit cloud rather than a surface. */
+    vt_set_bool(s.engine, cloud, property("volumeRender.isosurface"), 0);
+    vt_set_bool(s.engine, cloud, property("volumeRender.lighting"), 1);
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 8.0f);
+    draw(&s, b, "lamp-cloud");
+    check(brightness(b, 0.30, 0.45, 0.38, 0.55) > brightness(b, 0.62, 0.45, 0.70, 0.55) * 1.3, "composited samples are lit so too");
+
+    vt_engine_destroy(s.engine);
+    free(a);
+    free(b);
+}
+
+static void casting(void)
+{
+    static const float centre[1][4] = {{0, 0, 0, 0.8f}};
+    scene s;
+    vt_entity cloud, sun, second;
+    uint8_t *a = (uint8_t*)malloc(BYTES), *b = (uint8_t*)malloc(BYTES);
+    double open, dense, thin, beside;
+    int32_t casts = 0;
+
+    printf("\na shadow on the floor\n");
+    if (!start(&s, (vt_vec3){0, 5.0f, 5.0f})) {
+        free(a);
+        free(b);
+        return;
+    }
+    vt_set_vec3(s.engine, s.camera, property("node.rotation"), (vt_vec3){-45, 0, 0});
+    boxOf(&s, (vt_vec3){0, -1.6f, 0}, (vt_vec3){12, 0.2f, 12});
+    cloud = cloudOf(&s, balls(s.engine, 48, centre, 1, NULL));
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 20.0f);
+    sun = lightOf(&s, "directional", (vt_vec3){0, 0, 45});     /* down and to +x: the shadow falls to the right */
+    vt_set_bool(s.engine, sun, property("light.castShadows"), 1);
+    draw(&s, a, "floor");
+    check(vt_set_bool(s.engine, cloud, property("volumeRender.castShadows"), 1) == VT_OK, "castShadows");
+    draw(&s, b, "floor-shadow");
+    draw(&s, b, "floor-shadow");
+    vt_get_bool(s.engine, cloud, property("volumeRender.castingShadow"), &casts);
+    /* The floor under the shadow's middle, (1.5, -1.5, 0). */
+    open = brightness(a, 0.66, 0.60, 0.70, 0.66);
+    dense = brightness(b, 0.66, 0.60, 0.70, 0.66);
+    beside = fabs(brightness(a, 0.05, 0.60, 0.20, 0.70) - brightness(b, 0.05, 0.60, 0.20, 0.70));
+    printf("  floor %.0f, shadowed %.0f, beside it a change of %.1f\n", open, dense, beside);
+    check(casts && dense < open * 0.75, "the floor under it is darker");
+    check(beside < 2.0, "and lit beside it");
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 1.0f);
+    draw(&s, b, "floor-thin");
+    draw(&s, b, "floor-thin");
+    thin = brightness(b, 0.66, 0.60, 0.70, 0.66);
+    printf("  of a thin cloud %.0f\n", thin);
+    check(thin > dense + 5.0 && thin < open - 2.0, "a thin cloud throws a thin shadow");
+
+    second = lightOf(&s, "spot", (vt_vec3){0, 0, 0});
+    vt_set_bool(s.engine, second, property("light.castShadows"), 1);
+    vt_set_vec3(s.engine, second, property("node.position"), (vt_vec3){0, 50, 0});
+    draw(&s, b, "floor-two");
+    vt_get_bool(s.engine, cloud, property("volumeRender.castingShadow"), &casts);
+    check(!casts, "two lights casting: none thrown");
+    vt_entity_destroy(s.engine, second);
+    draw(&s, b, "floor-one");
+    vt_get_bool(s.engine, cloud, property("volumeRender.castingShadow"), &casts);
+    check(casts, "one again: thrown again");
+    vt_component_remove(s.engine, cloud, "volumeRender");
+    s.cloud = 0;
+    draw(&s, b, "floor-gone");
+    draw(&s, b, "floor-gone");
+    dense = brightness(b, 0.66, 0.60, 0.70, 0.66);
+    printf("  removed: %.0f\n", dense);
+    check(fabs(dense - open) < 2.0, "removed, the volume takes its shadow with it");
+
+    vt_engine_destroy(s.engine);
+    free(a);
+    free(b);
+}
+
+int main(void)
+{
+    vtv_register_types();
+    formatsAndBricks();
+    slices();
+    lights();
+    casting();
+    printf("viz-capi-volume-gpu: %d passed, %d failed\n", checks - failures, failures);
+    return failures == 0 ? 0 : 1;
+}

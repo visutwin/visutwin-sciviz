@@ -81,9 +81,9 @@ int main()
             std::make_shared<VolumeSkipComponent>()};
         const auto filtered = composeVolumeShader(list);
         const auto blended = composeVolumeShader(list, true);
-        check(!has(filtered.source, "GetDimensions") && has(filtered.source, "#define vizSampleVolume(lane, uvw)"),
+        check(!has(filtered.source, "GetDimensions") && has(filtered.source, "#define vizSampleVolume(lane, uvw, decode)"),
             "filtered by the sampler, a sample is one read");
-        check(has(blended.source, "float vizSampleVolume(uint lane, float3 uvw)") && has(blended.source, "float4 vizSampleFlat(uint lane, float2 uv)") &&
+        check(has(blended.source, "float vizSampleVolume(uint lane, float3 uvw, float4 decode)") && has(blended.source, "float4 vizSampleFlat(uint lane, float2 uv)") &&
                   !has(blended.source, "//@"),
             "blended in the shader, the volume and the lookup tables are read texel by texel");
         check(has(blended.source, "#define VIZ_TEXTURE_OCCUPANCY(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL") &&
@@ -175,7 +175,7 @@ int main()
         check(shader.textureSlot("CHANNEL1") == 1 && shader.textureSlot("CHANNEL2") == 3 &&
                   shader.textureSlot("CHANNELS_TRANSFER") == 4 && shader.textureSlot("NONE") == -1,
             "each is given a material slot the template leaves free, in the order asked");
-        check(has(s, "#define VIZ_TEXTURE_CHANNEL1(uvw) vizSampleVolume(VT_MAP_LANE_normalMap, uvw)") &&
+        check(has(s, "#define VIZ_TEXTURE_CHANNEL1(uvw) vizSampleVolume(VT_MAP_LANE_normalMap, uvw, volumeData.decode[2])") &&
                   has(s, "#define VIZ_TEXTURE_CHANNELS_TRANSFER(uv) vizSampleFlat(VT_MAP_LANE_occlusionMap, uv)") &&
                   at(s, "#define VIZ_TRANSFER") < at(s, "#define VIZ_TEXTURE_CHANNEL1") &&
                   at(s, "#define VIZ_TEXTURE_CHANNEL1") < at(s, "struct VertexIn"),
@@ -212,8 +212,8 @@ int main()
                   at(t, "// -- composite (500)") < at(t, "// -- channels2s (900)") &&
                   at(t, "// -- channels2s (900)") < at(t, "previousValue = value;"),
             "a channel's value is read first, its surface drawn before the sample's colour, its value kept after");
-        check(has(t, "volumeShade(colorC, vizChannelGradient1(f), viewDir)") &&
-                  has(t, "sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);"),
+        check(has(t, "volumeShade(colorC, vizChannelGradient1(f), viewDir, eye + rayDir * t)") &&
+                  has(t, "sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir, eye + rayDir * t);"),
             "lit, every field is shaded by its own gradient before the mixing");
         check(shadedValues[9] == 0.0f && shadedValues[10] == 1.0f && shadedValues[16 + 8] == 6.0f && shadedValues[16 + 9] == 1.0f &&
                   shadedValues[16 + 12] == 0.1f && shadedValues[16 + 15] == 0.4f,
@@ -221,9 +221,81 @@ int main()
         check(!has(s, "vizChannelGradient1") && !has(s, "channelPrevious1") && values[9] == 0.0f && values[10] == 0.0f,
             "channels not shaded carry none of that");
 
+        // The scene's lights in place of the headlight.
+        auto scene = std::make_shared<VolumeSceneShadingComponent>(true);
+        scene->ambient = 0.1f;
+        scene->lights.resize(9);
+        scene->lights[1].kind = VolumeSceneShadingComponent::LightKind::Spot;
+        scene->lights[1].range = 7.0f;
+        scene->lights[1].sun = 1;
+        scene->suns[1].cascades = 3.0f;
+        const List sceneList{std::make_shared<VolumeCompositeComponent>(), std::make_shared<VolumeLitComponent>(), scene};
+        const auto sceneLit = composeVolumeShader(sceneList);
+        std::vector<float> sceneValues(sceneLit.uniformFloatCount, -1.0f);
+        sceneLit.writeUniforms(sceneValues);
+        const auto lightTexels = scene->lightTexels();
+        check(sceneLit.key == "composite+lit+sceneShadingReceiving" && has(sceneLit.source, "float4 vizSuns[18];") &&
+                  sceneLit.uniformFloatCount == VolumeSceneShadingComponent::sunsAt() + 72,
+            "array uniforms are declared and counted whole");
+        check(sceneValues[0] == 0.1f && sceneValues[3] == 8.0f && lightTexels[16 + 3] == 2.0f && lightTexels[16 + 7] == 7.0f &&
+                  lightTexels[16 + 15] == 1.0f && sceneValues[VolumeSceneShadingComponent::sunsAt() + 36 + 32] == 3.0f,
+            "eight lights at most, a kind, a range and a shadow map each");
+        const auto unshadowed = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>(), std::make_shared<VolumeLitComponent>(),
+            std::make_shared<VolumeSceneShadingComponent>()});
+        check(has(sceneLit.source, "shadowMap1") && !has(unshadowed.source, "shadowMap0") && unshadowed.key != sceneLit.key &&
+                  has(sceneLit.source, "#define VIZ_TEXTURE_LIGHT(uvw) VT_MAP_VOLUME_SAMPLE_LEVEL("),
+            "shadow maps are read only by the variant that receives them");
+
+        // A later cascade, from the first by its scale and offset.
+        {
+            auto& sun = scene->suns[0];
+            sun.cascades = 2.0f;
+            const float turn[3][3] = {{0.8f, 0.0f, -0.6f}, {0.36f, 0.8f, 0.48f}, {0.48f, -0.6f, 0.64f}};
+            const float scale[2][3] = {{0.05f, 0.05f, 0.01f}, {0.0125f, 0.0125f, 0.004f}};
+            const float offset[2][3] = {{0.2f, 0.3f, 0.5f}, {0.7f, 0.21f, 0.45f}};
+            for (size_t c = 0; c < 2; ++c) {
+                for (size_t axis = 0; axis < 3; ++axis) {
+                    for (size_t k = 0; k < 3; ++k) sun.matrices[c * 16 + k * 4 + axis] = turn[axis][k] * scale[c][axis];
+                    sun.matrices[c * 16 + 12 + axis] = offset[c][axis];
+                }
+            }
+            std::vector<float> packed(72);
+            scene->writeSuns(packed);
+            const float p[3] = {3.0f, -2.0f, 7.0f};
+            bool same = true;
+            for (size_t axis = 0; axis < 3; ++axis) {
+                float first = packed[axis * 4 + 3], want = offset[1][axis];
+                for (size_t k = 0; k < 3; ++k) {
+                    first += packed[axis * 4 + k] * p[k];
+                    want += turn[axis][k] * scale[1][axis] * p[k];
+                }
+                const float got = axis < 2 ? first * packed[12] + packed[13 + axis] : first * packed[15] + packed[24];
+                same = same && near(got, want, 1.0e-5f);
+            }
+            check(same, "a later cascade is the first one scaled and moved");
+        }
+
+        // The most a volume can be drawn with fits what a draw can pass: 1104 bytes, 464 of them the template's.
+        {
+            const auto most = std::make_shared<VolumeChannelsComponent>(3, true);
+            for (const bool bricks : {false, true}) {
+                const auto all = composeVolumeShader(List{std::make_shared<VolumeIsosurfaceComponent>(), std::make_shared<VolumeCompositeComponent>(), most,
+                    std::make_shared<VolumeDetailComponent>(), std::make_shared<VolumeGradientOpacityComponent>(), scene, std::make_shared<VolumeSkipComponent>()},
+                    false, bricks);
+                check(all.error.empty() && 464 + all.uniformFloatCount * 4 <= 1104, "everything at once has its textures and its uniforms");
+            }
+        }
+
+        // A volume in bricks.
+        const auto bricked = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()}, false, true);
+        const auto plain = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()});
+        check(bricked.key == "composite+bricks" && has(bricked.source, "volumeData.brickAtlas.xyz") && !has(plain.source, "volumeData.brickAtlas.xyz") &&
+                  has(plain.source, "volumeData.decode[1]"),
+            "read through the index, with no next frame");
+
         // More textures than there are lanes: composed, with the reason, the rest reading nothing.
         List many;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             struct Greedy final : VolumeShaderComponent
             {
                 int n;
@@ -239,9 +311,9 @@ int main()
             many.push_back(std::make_shared<Greedy>(i));
         }
         const auto crowded = composeVolumeShader(many);
-        check(crowded.textures.size() == 9 && crowded.textureSlot("G2B") >= 0 && crowded.textureSlot("G2C") == -1 &&
-                  !crowded.error.empty() && has(crowded.source, "#define VIZ_TEXTURE_G2C(uv) float4(0.0, 0.0, 0.0, 0.0)"),
-            "a ninth texture has no lane: the shader says so and that one reads nothing");
+        check(crowded.textures.size() == 12 && crowded.textureSlot("G2C") >= 0 && crowded.textureSlot("G3C") == -1 &&
+                  !crowded.error.empty() && has(crowded.source, "#define VIZ_TEXTURE_G3C(uv) float4(0.0, 0.0, 0.0, 0.0)"),
+            "a tenth texture has no lane: the shader says so and that one reads nothing");
         auto detail = std::make_shared<VolumeDetailComponent>();
         detail->windowMin = 2.0f;
         detail->windowMax = 4.0f;

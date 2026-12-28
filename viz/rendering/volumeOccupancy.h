@@ -167,6 +167,8 @@ namespace vis
             return _opaqueBefore[size_t(last) + 1] > _opaqueBefore[size_t(first)];
         }
 
+        bool operator==(const VolumeVisibility&) const = default;
+
     private:
         std::vector<uint32_t> _opaqueBefore;   // [k]: how many of the entries before k have alpha
     };

@@ -6,7 +6,9 @@
 // Components of the volume raymarch shader (composed by volumeShaderComposer.h). Sample-slot order:
 // 250 channel values, 300 isosurface, 310 channel isosurfaces, 400 classify, 410 gradient opacity,
 // 420 channel mix, 430 detail, 450 lit, 500 composite, 900 keep channel values.
-// Shading is a headlight (light at the eye); gradients touching missing data leave samples unshaded.
+// volumeShade() is one of two: a headlight (VolumeShadingComponent: light at the eye) or the scene's
+// lights with shadows (VolumeSceneShadingComponent). Gradients touching missing data leave samples
+// unshaded (headlight) or lit from all sides alike (scene lights).
 #pragma once
 
 #include <algorithm>
@@ -70,19 +72,9 @@ namespace vis
         }
     };
 
-    /// Gradient and headlight shading functions shared by lit samples and isosurfaces.
-    class VolumeShadingComponent final : public VolumeShaderComponent
+    namespace detail_volumeShader
     {
-    public:
-        float ambient = 0.3f;
-        float specular = 0.3f;
-        float shininess = 32.0f;
-
-        [[nodiscard]] std::string id() const override { return "shading"; }
-
-        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
-        {
-            return {{VolumeShaderSlot::Declarations, 500, R"slang(// The field's gradient at a texture coordinate, in the entity's space: central differences a
+        inline constexpr const char* kGradient = R"slang(// The field's gradient at a texture coordinate, in the entity's space: central differences a
 // voxel either way. Zero when one of them touches missing data.
 float3 volumeGradient(float3 uvw)
 {
@@ -98,10 +90,25 @@ float3 volumeGradient(float3 uvw)
     const float3 boxSize = volumeData.boxMax.xyz - volumeData.boxMin.xyz;
     return (hi - lo) / (2.0 * h) * (dims - 1.0) / (dims * boxSize);
 }
+)slang";
+    }
 
-// A colour lit from where the eye is, on a surface across `gradient` (either side of it): unlit
-// where there is no gradient.
-float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
+    /// Gradient and headlight shading functions shared by lit samples and isosurfaces.
+    class VolumeShadingComponent final : public VolumeShaderComponent
+    {
+    public:
+        float ambient = 0.3f;
+        float specular = 0.3f;
+        float shininess = 32.0f;
+
+        [[nodiscard]] std::string id() const override { return "shading"; }
+
+        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
+        {
+            return {{VolumeShaderSlot::Declarations, 490, detail_volumeShader::kGradient},
+                {VolumeShaderSlot::Declarations, 500, R"slang(// A colour lit from where the eye is, on a surface across `gradient` (either side of it): unlit
+// where there is no gradient. `place` is where it is in the world.
+float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
 {
     const float steep = length(gradient);
     if (steep < 1.0e-12) {
@@ -125,7 +132,275 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
         }
     };
 
-    /// Shades each composited sample by the field's gradient. Needs VolumeShadingComponent.
+    /// VolumeShadingComponent's functions with the scene's lights in place of the headlight, their
+    /// light dimmed by what they pass through in the volume (a texture made with volumeLightGrid.h)
+    /// and, with `receives`, by the shadow maps of up to two directional lights.
+    class VolumeSceneShadingComponent final : public VolumeShaderComponent
+    {
+    public:
+        static constexpr size_t kMaxLights = 8;
+        static constexpr size_t kMaxSuns = 2;
+        static constexpr size_t kSunFloats = 36;
+
+        enum class LightKind { Directional, Point, Spot };
+
+        struct Light
+        {
+            LightKind kind = LightKind::Directional;
+            std::array<float, 3> place{0.0f, 1.0f, 0.0f};       ///< World position; towards it, for a directional one.
+            std::array<float, 3> radiance{1.0f, 1.0f, 1.0f};    ///< Colour times intensity.
+            float range = 10.0f;
+            std::array<float, 3> direction{0.0f, -1.0f, 0.0f};  ///< Where a spot points.
+            bool linearFalloff = true;
+            float innerCos = 1.0f, outerCos = 0.0f;
+            int gridChannel = -1;   ///< Of the light texture; -1: the volume does not shadow it.
+            int sun = -1;           ///< Which shadow map; -1: none.
+        };
+
+        /// As the engine's forward pass has it, filled when drawn: the renderer fits the cascades
+        /// to the camera after the components are updated.
+        struct Sun
+        {
+            std::array<float, 64> matrices{};       ///< World to shadow map, one for each of four cascades.
+            std::array<float, 4> distances{};       ///< Where each cascade ends, along the view.
+            float cascades = 0.0f;                  ///< 0: no map, all lit.
+            float bias = 0.0f, mapSize = 1.0f, strength = 1.0f;
+        };
+
+        explicit VolumeSceneShadingComponent(const bool receives = false) : _receives(receives) {}
+
+        float ambient = 0.3f, specular = 0.3f, shininess = 32.0f;
+        std::vector<Light> lights;                          ///< The first kMaxLights are used.
+        std::array<Sun, kMaxSuns> suns{};
+        std::array<float, 3> gridCells{1.0f, 1.0f, 1.0f};
+        bool shadows = false;                               ///< The light texture is set.
+
+        [[nodiscard]] static std::string textureName() { return "LIGHT"; }
+        /// Of lightTexels(): float4 texels, four across for each of kMaxLights rows.
+        [[nodiscard]] static std::string lightsName() { return "LIGHTS"; }
+        [[nodiscard]] bool receives() const { return _receives; }
+
+        [[nodiscard]] std::string id() const override { return _receives ? "sceneShadingReceiving" : "sceneShading"; }
+
+        [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
+        {
+            std::string sun = R"slang(float vizSunShadow(int sun, float3 place)
+{
+    return 1.0;
+}
+)slang";
+            if (_receives) {
+                sun = R"slang(#if defined(VT_TARGET_METAL)
+[[vk::binding(1, 3)]] DepthTexture2D shadowMap0 : register(t6);
+[[vk::binding(22, 3)]] DepthTexture2D shadowMap1 : register(t35);
+#define VIZ_SHADOW_DEPTH(map, uv) map.SampleLevel(nearestClampSampler, uv, 0.0)
+#else
+VT_DECLARE_shadowMap0
+VT_DECLARE_shadowMap1
+#define VIZ_SHADOW_DEPTH(map, uv) map.SampleLevel(nearestClampSampler, uv, 0.0).r
+#endif
+
+// How much of a directional light the scene's geometry lets through: the forward pass's cascades,
+// four texels blended.
+float vizSunShadow(int sun, float3 place)
+{
+    const int at = sun * 9;
+    const float4 distances = volumeData.vizSuns[at + 7];
+    const float4 params = volumeData.vizSuns[at + 8];
+    const int cascades = int(params.x + 0.5);
+    const float viewDepth = dot(place - volumeData.viewPosition.xyz, volumeData.cameraForward.xyz);
+    if (cascades < 1 || viewDepth > distances[cascades - 1]) {
+        return 1.0;
+    }
+    int cascade = 0;
+    for (int i = 0; i < cascades - 1; ++i) {
+        if (viewDepth > distances[i]) {
+            cascade = i + 1;
+        }
+    }
+    const float4 p4 = float4(place, 1.0);
+    float3 coord = float3(dot(volumeData.vizSuns[at], p4), dot(volumeData.vizSuns[at + 1], p4), dot(volumeData.vizSuns[at + 2], p4));
+    if (cascade > 0) {
+        const float4 other = volumeData.vizSuns[at + 2 + cascade];
+        coord = float3(coord.xy * other.x + other.yz, coord.z * other.w + volumeData.vizSuns[at + 6][cascade - 1]);
+    }
+    if (any(coord.xy < float2(0.0, 0.0)) || any(coord.xy > float2(1.0, 1.0))) {
+        return 1.0;
+    }
+    const float receiver = saturate(coord.z) - params.y;
+    const float2 p = coord.xy * params.z - 0.5;
+    const float2 low = floor(p);
+    const float2 t = p - low;
+    float lit = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        const float2 corner = float2(k & 1, k >> 1);
+        const float2 uv = (low + corner + 0.5) / params.z;
+        const float depth = sun == 0 ? VIZ_SHADOW_DEPTH(shadowMap0, uv) : VIZ_SHADOW_DEPTH(shadowMap1, uv);
+        const float2 each = lerp(1.0 - t, t, corner);
+        lit += each.x * each.y * (receiver <= depth ? 1.0 : 0.0);
+    }
+    return lerp(1.0, lit, params.w);
+}
+)slang";
+            }
+            return {{VolumeShaderSlot::Declarations, 490, detail_volumeShader::kGradient},
+                {VolumeShaderSlot::Declarations, 495, std::move(sun)},
+                {VolumeShaderSlot::Declarations, 500, R"slang(#define VIZ_LIGHT(k) VIZ_TEXTURE_LIGHTS(float2((float(k) + 0.5) / 4.0, (float(i) + 0.5) / 8.0))
+
+// A colour lit by the scene's lights, on a surface across `gradient` that faces the eye. With no
+// gradient light comes through from every side alike. `place` is where it is in the world.
+float3 volumeShade(float3 base, float3 gradient, float3 viewDir, float3 place)
+{
+    // A gradient goes to the world as a normal does: by the transpose of world-to-local.
+    const float3 across = mul((float3x3)volumeData.worldToLocal, gradient);
+    const float steep = length(across);
+    const bool surface = steep > 1.0e-12;
+    const float3 toEye = normalize(volumeData.viewPosition.xyz - place);
+    float3 normal = surface ? across / steep : float3(0.0, 0.0, 0.0);
+    if (dot(normal, toEye) < 0.0) {
+        normal = -normal;
+    }
+    const float3 boxSize = volumeData.boxMax.xyz - volumeData.boxMin.xyz;
+    const float3 f = (mul(float4(place, 1.0), volumeData.worldToLocal).xyz - volumeData.boxMin.xyz) / boxSize;
+
+    float3 color = base * volumeData.vizLight.x;
+    const int count = int(volumeData.vizLight.w + 0.5);
+    for (int i = 0; i < count; ++i) {
+        const float4 where = VIZ_LIGHT(0);
+        const float4 radiance = VIZ_LIGHT(1);
+        const float4 aim = VIZ_LIGHT(2);
+        const float4 more = VIZ_LIGHT(3);
+        float3 toLight = where.xyz;
+        float strength = 1.0;
+        if (where.w > 0.5) {
+            // The engine's falloffs.
+            toLight = where.xyz - place;
+            const float distance = length(toLight);
+            toLight /= max(distance, 1.0e-6);
+            const float r = saturate(distance / radiance.w);
+            const float window = 1.0 - r * r * r * r;
+            strength = aim.w > 0.5 ? 1.0 - r : 16.0 / (distance * distance + 1.0) * window * window;
+            if (where.w > 1.5) {
+                strength *= smoothstep(more.y, more.x, dot(aim.xyz, -toLight));
+            }
+        }
+        const float facing = surface ? dot(normal, toLight) : 1.0;
+        if (facing <= 0.0 || strength <= 0.0) {
+            continue;
+        }
+        if (more.z > -0.5 && volumeData.vizLightGrid.w > 0.5) {
+            // Read a cell and a half out of the surface, so that it does not shadow itself.
+            const float3 away = mul(float4(normal + toLight, 0.0), volumeData.worldToLocal).xyz / boxSize;
+            const float3 cells = abs(away) * volumeData.vizLightGrid.xyz;
+            const float step = 1.5 / max(max(cells.x, max(cells.y, cells.z)), 1.0e-20);
+            strength *= VIZ_TEXTURE_LIGHT(saturate(f + away * step))[int(more.z + 0.5)];
+        }
+        if (more.w > -0.5) {
+            strength *= vizSunShadow(int(more.w + 0.5), place);
+        }
+        color += base * radiance.rgb * (strength * facing);
+        if (surface) {
+            const float highlight = pow(max(dot(normal, normalize(toLight + toEye)), 0.0), max(volumeData.vizLight.z, 1.0));
+            color += radiance.rgb * (strength * volumeData.vizLight.y * highlight);
+        }
+    }
+    return color;
+}
+)slang"}};
+        }
+
+        [[nodiscard]] std::vector<VolumeShaderTexture> textures() const override
+        {
+            return {{textureName(), VolumeShaderTexture::Kind::Grid}, {lightsName(), VolumeShaderTexture::Kind::Data}};
+        }
+
+        [[nodiscard]] std::vector<std::string> uniforms() const override
+        {
+            std::vector<std::string> names{"vizLight", "vizLightGrid"};
+            if (_receives) names.push_back("vizSuns[" + std::to_string(kMaxSuns * kSunFloats / 4) + "]");
+            return names;
+        }
+
+        [[nodiscard]] std::array<float, kMaxLights * 16> lightTexels() const
+        {
+            std::array<float, kMaxLights * 16> texels{};
+            const size_t count = std::min(lights.size(), kMaxLights);
+            for (size_t i = 0; i < count; ++i) {
+                float* o = texels.data() + i * 16;
+                const Light& light = lights[i];
+                for (size_t k = 0; k < 3; ++k) {
+                    o[k] = light.place[k];
+                    o[4 + k] = light.radiance[k];
+                    o[8 + k] = light.direction[k];
+                }
+                o[3] = static_cast<float>(light.kind);
+                o[7] = std::max(light.range, 1.0e-4f);
+                o[11] = light.linearFalloff ? 1.0f : 0.0f;
+                o[12] = light.innerCos;
+                o[13] = light.outerCos;
+                o[14] = static_cast<float>(light.gridChannel);
+                o[15] = _receives ? static_cast<float>(light.sun) : -1.0f;
+            }
+            return texels;
+        }
+
+        /// Where writeSuns() writes, among this component's floats.
+        [[nodiscard]] static constexpr size_t sunsAt() { return 8; }
+
+        void writeSuns(const std::span<float> out) const
+        {
+            for (size_t i = 0; i < kMaxSuns && (i + 1) * kSunFloats <= out.size(); ++i) {
+                float* o = out.data() + i * kSunFloats;
+                const Sun& sun = suns[i];
+                // u, v and depth of the first cascade; the others look the same way, so each is a scale
+                // and an offset of it: a draw's uniforms have no room for four matrices.
+                const auto row = [&sun](const size_t cascade, const size_t axis) {
+                    const float* m = sun.matrices.data() + cascade * 16 + axis;
+                    return std::array<float, 4>{m[0], m[4], m[8], m[12]};
+                };
+                for (size_t axis = 0; axis < 3; ++axis) {
+                    const auto first = row(0, axis);
+                    std::copy(first.begin(), first.end(), o + axis * 4);
+                    const float squared = std::max(first[0] * first[0] + first[1] * first[1] + first[2] * first[2], 1.0e-30f);
+                    for (size_t c = 1; c < 4; ++c) {
+                        const auto other = row(c, axis);
+                        const float scale = (other[0] * first[0] + other[1] * first[1] + other[2] * first[2]) / squared;
+                        const float offset = other[3] - scale * first[3];
+                        float* packed = o + 8 + c * 4;
+                        if (axis == 0) packed[0] = scale;
+                        if (axis < 2) packed[1 + axis] = offset;
+                        if (axis == 2) {
+                            packed[3] = scale;
+                            o[24 + c - 1] = offset;
+                        }
+                    }
+                }
+                std::copy(sun.distances.begin(), sun.distances.end(), o + 28);
+                o[32] = sun.cascades;
+                o[33] = sun.bias;
+                o[34] = sun.mapSize;
+                o[35] = sun.strength;
+            }
+        }
+
+        void writeUniforms(const std::span<float> out) const override
+        {
+            std::fill(out.begin(), out.end(), 0.0f);
+            const size_t count = std::min(lights.size(), kMaxLights);
+            out[0] = ambient;
+            out[1] = specular;
+            out[2] = shininess;
+            out[3] = static_cast<float>(count);
+            std::copy(gridCells.begin(), gridCells.end(), out.begin() + 4);
+            out[7] = shadows ? 1.0f : 0.0f;
+            if (_receives) writeSuns(out.subspan(sunsAt()));
+        }
+
+    private:
+        bool _receives = false;
+    };
+
+    /// Shades each composited sample by the field's gradient. Needs a shading component.
     class VolumeLitComponent final : public VolumeShaderComponent
     {
     public:
@@ -134,7 +409,7 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
         [[nodiscard]] std::vector<VolumeShaderSegment> segments() const override
         {
             return {{VolumeShaderSlot::Sample, 450, R"slang(        if (sampleOpacity > 0.0) {
-            sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);
+            sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir, eye + rayDir * t);
         }
 )slang"}};
         }
@@ -200,7 +475,8 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             const float3 fCross = (origin + dir * tCross - volumeData.boxMin.xyz) / boxSize;
             const float3 uvwCross = (fCross * (volumeData.volumeDims.xyz - 1.0) + 0.5) / volumeData.volumeDims.xyz;
             const float alpha = saturate(volumeData.vizIsoColor.a);
-            color += transmittance * alpha * volumeShade(volumeData.vizIsoColor.rgb, volumeGradient(uvwCross), viewDir);
+            color += transmittance * alpha * volumeShade(volumeData.vizIsoColor.rgb, volumeGradient(uvwCross), viewDir,
+                eye + rayDir * tCross);
             transmittance *= 1.0 - alpha;
         }
 )slang"}};
@@ -360,7 +636,7 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
             // No channels: no vizChannelIso1 to read the lit flag from.
             if (_shaded && !channels.empty()) {
                 mix += "            if (volumeData.vizChannelIso1.z > 0.5 && sampleOpacity > 0.0) {\n"
-                       "                sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir);\n"
+                       "                sampleColor = volumeShade(sampleColor, volumeGradient(uvw), viewDir, eye + rayDir * t);\n"
                        "            }\n";
             }
             mix += "            float mixedOpacity = sampleOpacity;\n"
@@ -406,7 +682,8 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
                                 "            const float3 fCross = (origin + dir * (t - (1.0 - along) * stepLength) - volumeData.boxMin.xyz) / boxSize;\n"
                                 "            const float alpha = saturate(" + isoColor + ".a);\n"
                                 "            color += transmittance * alpha * volumeShade(" + isoColor + ".rgb, vizChannelGradient" + n +
-                                "(fCross), viewDir);\n"
+                                "(fCross), viewDir,\n"
+                                "                eye + rayDir * (t - (1.0 - along) * stepLength));\n"
                                 "            transmittance *= 1.0 - alpha;\n"
                                 "        }\n";
                     keep += "        channelPrevious" + n + " = channelValue" + n + ";\n"
@@ -422,7 +699,7 @@ float3 volumeShade(float3 base, float3 gradient, float3 viewDir)
                 if (_shaded) {
                     mix += "                    float3 colorC = mappedC.rgb;\n"
                            "                    if (volumeData.vizChannelIso1.z > 0.5 && opacityC > 0.0) {\n"
-                           "                        colorC = volumeShade(colorC, vizChannelGradient" + n + "(f), viewDir);\n"
+                           "                        colorC = volumeShade(colorC, vizChannelGradient" + n + "(f), viewDir, eye + rayDir * t);\n"
                            "                    }\n"
                            "                    mixedColor += colorC * opacityC;\n";
                 } else {

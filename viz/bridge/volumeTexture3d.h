@@ -1,28 +1,72 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 Arnis Lektauers
 //
-// Volume3D as an R32F 3D texture.
+// Volume3D as a 3D texture: R32F, or one of the smaller formats of volumeEncoding.h.
 //
 
 #pragma once
 
 #include <cassert>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
 #include "gpuRepresentation.h"
+#include "volumeEncoding.h"
 #include "../volume.h"
 #include "platform/graphics/graphicsDevice.h"
 #include "platform/graphics/texture.h"
 
 namespace vis
 {
+    namespace detail_volumeTexture
+    {
+        /// An engine from before the 16-bit formats has neither, and answers no volume size.
+        template <class Format>
+        [[nodiscard]] constexpr bool engineHasHalf() { return requires { Format::PIXELFORMAT_R16F; }; }
+
+        template <class Device>
+        [[nodiscard]] VolumeFormatSupport formatSupport(const Device& device)
+        {
+            VolumeFormatSupport has;
+            has.half = engineHasHalf<visutwin::canvas::PixelFormat>();
+            if constexpr (requires { device.textureNorm16Filterable(); }) {
+                has.normalized16 = device.textureNorm16Filterable();
+            }
+            return has;
+        }
+
+        template <class Format = visutwin::canvas::PixelFormat>
+        [[nodiscard]] Format pixelFormat(const VolumePrecision precision)
+        {
+            if constexpr (engineHasHalf<Format>()) {
+                if (precision == VolumePrecision::Half) return Format::PIXELFORMAT_R16F;
+                if (precision == VolumePrecision::Normalized16) return Format::PIXELFORMAT_R16;
+            }
+            return precision == VolumePrecision::Normalized8 ? Format::PIXELFORMAT_R8 : Format::PIXELFORMAT_R32F;
+        }
+    }
+
+    /// The longest side of a volume texture on the device.
+    template <class Device>
+    [[nodiscard]] int maxVolumeTextureSize(const Device& device)
+    {
+        if constexpr (requires { device.maxVolumeSize(); }) {
+            return device.maxVolumeSize();
+        } else {
+            return 2048;    // Metal's, and what desktop Vulkan has at least
+        }
+    }
+
     struct VolumeTexture3D final : GpuRepresentationBase
     {
         std::shared_ptr<visutwin::canvas::Texture> texture;
 
         /// Copied from the source volume, to map texture coordinates to world space.
         Domain3D domain{};
+
+        VolumePrecision precision = VolumePrecision::Full;
+        VolumeDecode decode{};      ///< From texels to values, once filled.
 
         /// As createFrom, with missing samples uploaded as `missingAs`. A value far below the data
         /// lets a shader detect samples touching a gap (filtering drags them far below too).
@@ -45,24 +89,28 @@ namespace vis
             return result;
         }
 
-        /// The texture for the volume, without its samples: fill() follows. Null for an invalid one.
+        /// The texture for the volume, without its samples: fill() follows. Null for an invalid one,
+        /// or one longer than a texture can be. `precision` is one the device has (usablePrecision).
         [[nodiscard]] static std::shared_ptr<VolumeTexture3D> create(
             const Volume3D& vol,
-            visutwin::canvas::GraphicsDevice* device)
+            visutwin::canvas::GraphicsDevice* device,
+            const VolumePrecision precision = VolumePrecision::Full)
         {
             assert(device);
-            if (!vol.valid()) {
+            const int longest = maxVolumeTextureSize(*device);
+            if (!vol.valid() || vol.dims[0] > longest || vol.dims[1] > longest || vol.dims[2] > longest) {
                 return nullptr;
             }
 
             auto result = std::make_shared<VolumeTexture3D>();
             result->domain = vol.domain;
+            result->precision = precision;
 
             visutwin::canvas::TextureOptions opts;
             opts.width    = static_cast<uint32_t>(vol.dims[0]);
             opts.height   = static_cast<uint32_t>(vol.dims[1]);
             opts.depth    = static_cast<uint32_t>(vol.dims[2]);
-            opts.format   = visutwin::canvas::PixelFormat::PIXELFORMAT_R32F;
+            opts.format   = detail_volumeTexture::pixelFormat(precision);
             opts.volume   = true;
             opts.mipmaps  = false;
             opts.numLevels = 1;
@@ -77,6 +125,15 @@ namespace vis
         /// Uploads the samples of the volume it was created for, missing ones as `missingAs`.
         void fill(const Volume3D& vol, const float missingAs)
         {
+            if (precision != VolumePrecision::Full) {
+                const auto [lo, hi] = vol.valueRange();
+                decode = volumeDecodeFor(precision, lo, hi);
+                const auto texels = encodeSamples(vol.data.size(), precision, decode,
+                    [&vol](const size_t i) { return vol.isMissing(i) ? kVolumeMissingValue : vol.data[i]; });
+                texture->setLevelData(0, texels.data(), texels.size());
+                texture->upload();
+                return;
+            }
             if (!vol.hasMissing()) {
                 upload(vol.data);
                 return;

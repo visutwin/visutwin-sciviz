@@ -54,17 +54,23 @@ namespace vis
                (device && !detail_floatTexelBlend::filterable(*device));
     }
 
-    /// Slang for vizSampleVolume(lane, uvw), one float of a 3D map lane, and vizSampleFlat(lane, uv),
-    /// a float4 of a 2D one; it goes after VT_DECLARE_MAP_LANES. Blended, a volume sample is missing
-    /// (far below any data) where a texel that counts is, as a filtered one comes out.
+    /// Slang for vizSampleVolume(lane, uvw, decode), one float of a 3D map lane, and
+    /// vizSampleFlat(lane, uv), a float4 of a 2D one; it goes after VT_DECLARE_MAP_LANES. `decode`
+    /// is a VolumeDecode in a float4. Blended, a volume sample is missing (far below any data)
+    /// where a texel that counts is, as a filtered one comes out.
     [[nodiscard]] inline std::string floatSamplingSlang(const bool blend)
     {
+        const std::string decoding = R"slang(float vizDecode(float texel, float4 decode)
+{
+    return texel < decode.z ? -3.0e38 : texel * decode.x + decode.y;
+}
+)slang";
         if (!blend) {
-            return "#define vizSampleVolume(lane, uvw) VT_MAP_VOLUME_SAMPLE_LEVEL(lane, uvw, 0.0).r\n"
+            return decoding + "#define vizSampleVolume(lane, uvw, decode) vizDecode(VT_MAP_VOLUME_SAMPLE_LEVEL(lane, uvw, 0.0).r, decode)\n"
                    "#define vizSampleFlat(lane, uv) VT_MAP_SAMPLE_LEVEL(lane, uv, 0.0)\n";
         }
-        return R"slang(// No float filtering on this device: each sampler reads one texel, blended here.
-float vizSampleVolume(uint lane, float3 uvw)
+        return decoding + R"slang(// No float filtering on this device: each sampler reads one texel, blended here.
+float vizSampleVolume(uint lane, float3 uvw, float4 decode)
 {
     uint nx, ny, nz;
     VT_BINDLESS_VOLUME(VT_MATERIAL_LANE(lane)).GetDimensions(nx, ny, nz);
@@ -73,7 +79,7 @@ float vizSampleVolume(uint lane, float3 uvw)
     const float3 low = floor(p);
     const float3 t = p - low;
     float sum = 0.0;
-    float lowest = 0.0;
+    float lowest = decode.z;
     for (int k = 0; k < 8; ++k) {
         const float3 corner = float3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         const float3 each = lerp(1.0 - t, t, corner);
@@ -85,7 +91,7 @@ float vizSampleVolume(uint lane, float3 uvw)
             lowest = min(lowest, value);
         }
     }
-    return lowest < -1.0e30 ? lowest : sum;
+    return lowest < decode.z ? -3.0e38 : sum * decode.x + decode.y;
 }
 
 float4 vizSampleFlat(uint lane, float2 uv)

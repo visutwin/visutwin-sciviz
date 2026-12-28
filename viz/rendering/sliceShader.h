@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "floatTexelBlend.h"
+#include "../bridge/volumeEncoding.h"
 #include "../types/gridHelpers3d.h"
 #include "../types/vectorTypes.h"
 
@@ -32,6 +33,8 @@ namespace vis
         float licOrigin[4] = {0, 0, 0, 0};      // xyz: the LIC image's corner, w: its strength (0: none)
         float licU[4] = {1, 0, 0, 0};           // xyz: its x axis over its width
         float licV[4] = {0, 1, 0, 0};           // xyz: its y axis over its height
+        float decode[4] = {1, 0, -1.0e30f, 0};      // texels to values: the volume's (VolumeDecode)
+        float nextDecode[4] = {1, 0, -1.0e30f, 0};  // and the next frame's
     };
 
     struct SliceShaderParams
@@ -47,6 +50,7 @@ namespace vis
         float opacity = 1.0f;
         float blend = 0.0f;                     ///< 0-1 towards the next frame's volume.
         float licStrength = 0.0f;               ///< 0 draws no LIC image.
+        VolumeDecode decode{}, nextDecode{};    ///< Of the two volumes' textures.
     };
 
     /// The plane's in-plane axes, the same for a normal wherever the plane is.
@@ -120,6 +124,13 @@ namespace vis
         d.boxMax[3] = window ? 1.0f / (p.windowMax - p.windowMin) : 1.0f;
         d.dims[3] = window ? static_cast<float>(std::max(p.contours, 0)) : 0.0f;
         d.contour[3] = p.contourWidth * std::max({size[0], size[1], size[2]});
+        const auto store = [](float (&out)[4], const VolumeDecode& from) {
+            out[0] = from.scale;
+            out[1] = from.offset;
+            out[2] = from.missingBelow;
+        };
+        store(d.decode, p.decode);
+        store(d.nextDecode, p.nextDecode);
         d.look[0] = std::clamp(p.opacity, 0.0f, 1.0f);
         d.look[1] = std::clamp(p.blend, 0.0f, 1.0f);
         if (p.licStrength > 0.0f) {
@@ -193,6 +204,8 @@ struct SliceData
     float4 licOrigin;   // w: LIC strength
     float4 licU;
     float4 licV;
+    float4 decode;      // texels to values
+    float4 nextDecode;
 };
 VT_DECLARE_MATERIAL_UNIFORMS(SliceData, sliceData)
 VT_DECLARE_BINDLESS_TABLE
@@ -233,10 +246,10 @@ float4 sliceFragment(Varyings input) : SV_Target0
     }
     // Texture coordinates 0 and 1 are the outer faces of the first and last voxels.
     const float3 uvw = (saturate(f) * (sliceData.dims.xyz - 1.0) + 0.5) / sliceData.dims.xyz;
-    float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw);
+    float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw, sliceData.decode);
     if (sliceData.look.y > 0.0) {
         // Between two frames: missing where either is.
-        const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw);
+        const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw, sliceData.nextDecode);
         value = min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, sliceData.look.y);
     }
     if (value < -1.0e30) {

@@ -27,6 +27,7 @@
 
 #include "parkable.h"
 
+#include "../bridge/volumeEncoding.h"
 #include "../data/colorScale.h"
 #include "../volume.h"
 
@@ -79,6 +80,10 @@ namespace vis
         void setMode(const Mode value) { _mode = value; }
         /// How it is drawn now: Cpu when asked for, or when the shader is not to be had.
         [[nodiscard]] Mode activeMode() const { return _gpuDrawn ? Mode::Gpu : Mode::Cpu; }
+        /// The texels the GPU reads: smaller ones hold larger volumes. Colours only: the values
+        /// reported come from the volume.
+        [[nodiscard]] VolumePrecision precision() const { return _precision; }
+        void setPrecision(const VolumePrecision value) { _precision = value; }
         /// Samples across the slice's longer side (Cpu mode).
         [[nodiscard]] int resolution() const { return _resolution; }
         void setResolution(int value) { _resolution = std::clamp(value, 8, 2048); }
@@ -213,6 +218,8 @@ namespace vis
         uint64_t _uploadedNextVersion = 0;
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
+        VolumePrecision _precision = VolumePrecision::Full;
+        VolumePrecision _uploadedPrecision = VolumePrecision::Full;
         uint64_t _uploadedVersion = 0;
         int _uploadedTransfer = -1;
         bool _gpuUnavailable = false;

@@ -5,9 +5,10 @@
 //
 // Direct volume rendering component ("volumeRender"): a full-screen raymarch through a Volume3D's
 // box in entity space, composited front to back through a transfer function, or MIP. Rays stop at
-// scene depth. Options: lighting, an in-march isosurface, gradient opacity, up to kMaxChannels extra
+// scene depth. Options: lighting by a headlight or the scene's lights, with shadows, an in-march isosurface, gradient opacity, up to kMaxChannels extra
 // volumes, a detail (e.g. LIC) volume, empty-space skipping and fewer steps while the view moves.
 // The shader is composed for the options in use (rendering/volumeShaderComposer.h).
+// A volume larger than one texture, or than textureBudget, is drawn from the bricks that show.
 // Missing samples upload as kMissingValue and are transparent; real data below -1e30 would read as missing.
 //
 #pragma once
@@ -16,7 +17,9 @@
 #include <cmath>
 #include <array>
 #include <cstdint>
+#include <future>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -28,15 +31,22 @@
 
 #include "parkable.h"
 
+#include "../bridge/volumeEncoding.h"
 #include "../data/colorScale.h"
 #include "../data/transferFunction.h"
+#include "../rendering/volumeLightGrid.h"
 #include "../rendering/volumeOccupancy.h"
 #include "../volume.h"
 
 namespace visutwin::canvas
 {
+    class Camera;
+    class CameraComponent;
+    class GraphicsDevice;
+    class LightComponent;
     class Material;
     class Mesh;
+    class StandardMaterial;
     class Texture;
 }
 
@@ -44,9 +54,11 @@ namespace vis
 {
     struct VolumeTexture3D;
     struct ComposedVolumeShader;
+    class BrickedVolume;
     class VolumeRenderMaterial;
     class VolumeShaderComponent;
     class VolumeShadingComponent;
+    class VolumeSceneShadingComponent;
     class VolumeIsosurfaceComponent;
     class VolumeChannelsComponent;
     class VolumeDetailComponent;
@@ -79,6 +91,12 @@ namespace vis
             Values = 1      ///< Data values; the window becomes the stops' span.
         };
 
+        enum class LightFrom
+        {
+            Headlight = 0,  ///< A light at the eye.
+            Scene = 1       ///< The scene's lights, brightest first, at most eight.
+        };
+
         VolumeRender();
         ~VolumeRender() override;
 
@@ -87,7 +105,7 @@ namespace vis
 
         /// Draws `alpha` (0-1) of the way from the volume to `next`, as between two frames of a
         /// time series: mixed in the shader from the two textures, so moving alpha uploads
-        /// nothing. Null, 0 or a volume sampled otherwise draws the volume alone.
+        /// nothing. Null, 0, a volume sampled otherwise or one drawn from bricks draws the volume alone.
         void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
         [[nodiscard]] float blendAlpha() const { return _alpha; }
@@ -134,9 +152,30 @@ namespace vis
         [[nodiscard]] Mode mode() const;
         void setMode(Mode value);
 
-        /// Gradient shading with a headlight.
+        /// Gradient shading, by the light lightFrom says.
         [[nodiscard]] bool lighting() const { return _lighting; }
         void setLighting(bool value) { _lighting = value; }
+        /// Of lit samples and the isosurface.
+        [[nodiscard]] LightFrom lightFrom() const { return _lightFrom; }
+        void setLightFrom(LightFrom value) { _lightFrom = value; }
+        /// The scene's lights that light it now; 0 with the headlight.
+        [[nodiscard]] int lightCount() const;
+        /// With the scene's lights: those that cast shadows are dimmed by the volume on their way
+        /// through it (the first four), and directional ones by the scene's geometry (two).
+        [[nodiscard]] bool shadows() const { return _shadows; }
+        void setShadows(bool value) { _shadows = value; }
+        /// Cells along the box's longest side in the grid the light through the volume is kept in.
+        [[nodiscard]] int shadowResolution() const { return _shadowResolution; }
+        void setShadowResolution(int value) { _shadowResolution = std::clamp(value, 8, 192); }
+        /// The volume throws a shadow on what is behind it, as thin as the volume is clear. Only
+        /// from a directional light that is the scene's one light casting shadows.
+        [[nodiscard]] bool castShadows() const { return _castShadows; }
+        void setCastShadows(bool value) { _castShadows = value; }
+        /// New shadows or bricks are being made on a worker; the last ones are drawn meanwhile.
+        [[nodiscard]] bool computing() const;
+        /// Waits for the shadows being made.
+        void computeNow();
+        [[nodiscard]] bool castingShadow() const { return _casterMaterial != nullptr; }
         /// Shared by lit samples and the isosurface.
         [[nodiscard]] float ambient() const { return _ambient; }
         void setAmbient(float value);
@@ -228,6 +267,25 @@ namespace vis
         /// Fraction of cells rays skip now; 0 when skipping is off.
         [[nodiscard]] float emptySpace() const { return _emptySpace; }
 
+        // Texture memory
+
+        /// The texels the GPU reads, of every volume here: smaller ones hold larger volumes.
+        [[nodiscard]] VolumePrecision precision() const { return _precision; }
+        void setPrecision(VolumePrecision value) { _precision = value; }
+        /// What the volume is drawn from: with gaps in the data, or on a device or engine without a
+        /// format, the nearest that can hold it.
+        [[nodiscard]] VolumePrecision precisionInUse() const { return _precisionInUse; }
+        /// MiB the volume's texture may take. A larger volume is cut into bricks and only those that
+        /// show are kept; when they do not fit either, a coarser volume is drawn.
+        [[nodiscard]] float textureBudget() const { return _textureBudget; }
+        void setTextureBudget(float value) { if (!std::isfinite(value)) return; _textureBudget = std::clamp(value, 0.01f, 1.0e6f); }
+        /// MiB it takes now.
+        [[nodiscard]] float textureMemory() const { return _textureMemory; }
+        /// Bricks on the GPU; 0 when the volume is one texture.
+        [[nodiscard]] int brickCount() const;
+        /// Drawn from every 2^level-th sample along each axis; 0 is the volume as it is.
+        [[nodiscard]] int brickLevel() const;
+
         /// Fraction of `steps` used while the camera or entity moves; all steps once still.
         [[nodiscard]] float interactiveQuality() const { return _interactiveQuality; }
         void setInteractiveQuality(float value) { if (!std::isfinite(value)) return; _interactiveQuality = std::clamp(value, 0.1f, 1.0f); }
@@ -262,6 +320,8 @@ namespace vis
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
         /// The material of the instances this component drew.
         [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
+        /// Of what throws its shadow, or null.
+        [[nodiscard]] const visutwin::canvas::Material* casterMaterial() const;
 
         void initialize() override;
         void postUpdate(float dt) override;
@@ -271,6 +331,20 @@ namespace vis
         [[nodiscard]] bool blending() const;
         void syncRange();
         void syncOccupancy();
+        void syncBricks();
+        void bindVolume();
+        void syncLights(const visutwin::canvas::CameraComponent& camera);
+        void syncLightGrid(visutwin::canvas::GraphicsDevice* device, const std::vector<GridLight>& lights);
+        void takeLightGrid(visutwin::canvas::GraphicsDevice* device);
+        /// Hides the caster when `light` is null.
+        void syncCaster(visutwin::canvas::GraphicsDevice* device, const visutwin::canvas::LightComponent* light);
+        /// Shadow maps as the frame being drawn has them, into the material's block.
+        void writeSuns(std::span<float> block) const;
+        [[nodiscard]] bool sceneLit() const;
+        [[nodiscard]] VolumeVisibility ownVisibility() const;
+        /// A volume that fits in a texture: this one, or a coarser one.
+        [[nodiscard]] std::shared_ptr<const Volume3D> fitting(const std::shared_ptr<const Volume3D>& volume,
+            visutwin::canvas::GraphicsDevice* device) const;
         void ensureDrawn();
         [[nodiscard]] std::string wantedVariant() const;
         [[nodiscard]] TransferFunction1D transferFunctionInUse() const;
@@ -287,6 +361,7 @@ namespace vis
             StopSpace stopSpace = StopSpace::Window;
             float valueMin = 0.0f, valueMax = 0.0f;
             std::shared_ptr<VolumeTexture3D> texture;
+            Vec3i textureDims{2, 2, 2};
             const Volume3D* uploaded = nullptr;
             uint64_t uploadedVersion = 0;
 
@@ -341,6 +416,7 @@ namespace vis
         std::shared_ptr<ComposedVolumeShader> _composed;
         std::vector<std::shared_ptr<VolumeShaderComponent>> _components;
         std::shared_ptr<VolumeShadingComponent> _shadingComponent;
+        std::shared_ptr<VolumeSceneShadingComponent> _sceneShading;     // of the shader in use, or null
         std::shared_ptr<VolumeIsosurfaceComponent> _isoComponent;
         std::shared_ptr<VolumeChannelsComponent> _channelsComponent;   // of the shader in use, or null
         std::shared_ptr<VolumeDetailComponent> _detailComponent;
@@ -348,6 +424,7 @@ namespace vis
         float _detailStrength = 1.0f, _detailOpacity = 0.5f;
         float _detailMin = 0.0f, _detailMax = 1.0f;
         std::shared_ptr<VolumeTexture3D> _detailTexture;
+        Vec3i _detailDims{2, 2, 2};
         const Volume3D* _detailUploaded = nullptr;
         uint64_t _detailUploadedVersion = 0;
         std::array<Channel, kMaxChannels> _channels;
@@ -388,6 +465,41 @@ namespace vis
         bool _haveLastView = false;
         float _stillFor = 0.0f;                             // seconds since they last changed
         visutwin::canvas::EntityId _cameraChoice{};
+
+        // Texture memory.
+        VolumePrecision _precision = VolumePrecision::Full;
+        VolumePrecision _uploadedPrecision = VolumePrecision::Full;
+        VolumePrecision _precisionInUse = VolumePrecision::Full;
+        const Volume3D* _gapsOf = nullptr;                  // the volume _gaps is of
+        uint64_t _gapsOfVersion = 0;
+        bool _gaps = false;
+        float _textureBudget = 2048.0f;
+        float _textureMemory = 0.0f;
+        std::unique_ptr<BrickedVolume> _bricks;             // null while the volume is one texture
+        bool _drawBricks = false;                           // the shader in use reads them
+        std::shared_ptr<visutwin::canvas::Texture> _atlas, _brickIndex;     // as bound
+        Vec3i _drawnDims{2, 2, 2};                          // of what is bound
+        Domain3D _drawnDomain{};
+
+        // The scene's lights.
+        LightFrom _lightFrom = LightFrom::Headlight;
+        bool _shadows = true;
+        int _shadowResolution = 64;
+        bool _castShadows = false;
+        bool _receiving = false;                            // the shader in use reads shadow maps
+        std::array<visutwin::canvas::EntityId, 2> _suns{};  // the lights whose maps those are
+        struct LightInput;
+        struct LightGrid;
+        std::future<LightGrid> _lightWork;                  // the next one, made on a worker
+        std::vector<float> _lightTexels;                    // as uploaded
+        std::shared_ptr<visutwin::canvas::Texture> _lightsTexture;
+        std::vector<float> _absorptionKey, _lightGridKey, _casterKey;       // what each was made for
+        ExtinctionGrid _absorption;
+        std::shared_ptr<visutwin::canvas::Texture> _lightTexture;
+        std::shared_ptr<visutwin::canvas::StandardMaterial> _casterMaterial;
+        std::shared_ptr<visutwin::canvas::Texture> _casterTexture;
+        std::unique_ptr<visutwin::canvas::Camera> _nobody;  // the only camera that sees the caster
+        bool _warnedCaster = false;
 
         std::shared_ptr<VolumeRenderMaterial> _material;
         std::shared_ptr<visutwin::canvas::Mesh> _quad;

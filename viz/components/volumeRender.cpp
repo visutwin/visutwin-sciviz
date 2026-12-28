@@ -9,13 +9,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstring>
+#include <functional>
+#include <future>
+#include <optional>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "framework/components/camera/cameraComponent.h"
+#include "framework/components/componentRegistry.h"
 #include "framework/components/componentSystem.h"
+#include "framework/components/light/lightComponent.h"
 #include "framework/components/render/primitiveGeometry.h"
 #include "framework/components/render/renderComponent.h"
 #include "framework/engine.h"
@@ -24,13 +31,20 @@
 #include "platform/graphics/depthState.h"
 #include "platform/graphics/texture.h"
 #include "scene/camera.h"
+#include "scene/light.h"
 #include "scene/materials/shaderMaterial.h"
+#include "scene/materials/standardMaterial.h"
 #include "scene/mesh.h"
 #include "scene/meshInstance.h"
+#include "scene/renderer/shadowMap.h"
+#include "scene/scene.h"
 #include "scene/shader-lib/slangShaders.h"
 #include "spdlog/spdlog.h"
 
+#include "../algorithms/volumeBricks.h"
+#include "../bridge/brickedVolume.h"
 #include "../bridge/sharedVolumeTexture.h"
+#include "backgroundReads.h"
 #include "../bridge/volumeTexture3d.h"
 #include "../data/transferFunctionPresets.h"
 #include "../rendering/volumeOpacity.h"
@@ -61,6 +75,9 @@ namespace vis
             float volumeDims[4] = {2, 2, 2, 0};
             float clipMin[4] = {0, 0, 0, 0};
             float clipMax[4] = {1, 1, 1, 0};
+            float decode[11][4] = {};
+            float bricks[4] = {1, 1, 1, static_cast<float>(kBrickCells)};
+            float brickAtlas[4] = {1, 1, 1, 0};
         };
 
         Data& data()
@@ -76,6 +93,10 @@ namespace vis
             _components.resize(count);
             return _components;
         }
+
+        /// Called with the components' uniforms as they are drawn, for what the renderer settles
+        /// after the update; empty for nothing.
+        void setAtDraw(std::function<void(std::span<float>)> atDraw) { _atDraw = std::move(atDraw); }
 
         /// Binds under the slot the composed shader gave it; null unbinds.
         void setComponentTexture(const int slot, Texture* texture)
@@ -120,6 +141,9 @@ namespace vis
         const void* customUniformData(size_t& outSize) const override
         {
             _data.clipMin[3] = _device && _device->hdrPass() ? 1.0f / _exposure : 0.0f;
+            if (_atDraw) {
+                _atDraw(_components);
+            }
             if (_components.empty()) {
                 outSize = sizeof(_data);
                 return &_data;
@@ -135,7 +159,8 @@ namespace vis
         mutable Data _data;     // clipMin.w is set as it is drawn
         const GraphicsDevice* _device = nullptr;
         float _exposure = 1.0f;
-        std::vector<float> _components;
+        mutable std::vector<float> _components;
+        std::function<void(std::span<float>)> _atDraw;
         std::vector<TextureSlot> _textures;
         mutable std::vector<float> _block;
     };
@@ -349,7 +374,7 @@ namespace vis
     std::string VolumeRender::wantedVariant() const
     {
         if (_mode == Mode::Maximum) {
-            return "maximum";   // the largest value alone: nothing to light, no surface in it
+            return _drawBricks ? "maximum+bricks" : "maximum";   // the largest value alone: nothing to light, no surface in it
         }
         std::string key = _isosurface ? "isosurface+composite" : "composite";
         const int channels = channelCount();
@@ -359,8 +384,11 @@ namespace vis
         // With channels, each field is lit by its own gradient where they are mixed.
         if (_lighting && channels == 0) key += "+lit";
         if (_gradientOpacity) key += "+gradientOpacity";
-        if (_lighting || _isosurface || shaded || _gradientOpacity) key += "+shading";
+        if (_lighting || _isosurface || shaded || _gradientOpacity) {
+            key += !sceneLit() ? "+shading" : (_receiving ? "+sceneShadingReceiving" : "+sceneShading");
+        }
         if (_skipEmpty) key += "+skip";
+        if (_drawBricks) key += "+bricks";
         return key;
     }
 
@@ -381,6 +409,8 @@ namespace vis
 
     namespace
     {
+        // Steps of rays through the light grid done on the drawing thread at most: about a millisecond or two.
+        constexpr size_t kLightSamplesHere = size_t{1} << 20;
         constexpr int kNextSlot = 31;   // the gloss map's: the next frame's volume
     }
 
@@ -392,6 +422,12 @@ namespace vis
             _material->setBaseColorTexture(nullptr);
             _material->setEmissiveTexture(nullptr);
             _material->clearComponentTextures();
+            _material->setAtDraw({});
+        }
+        if (_casterMaterial) {
+            // An instance left behind casts nothing.
+            _casterMaterial->setOpacityMap(nullptr);
+            _casterMaterial->setOpacity(0.0f);
         }
     }
 
@@ -423,7 +459,7 @@ namespace vis
 
     bool VolumeRender::blending() const
     {
-        return _volume && _volume->valid() && _next && _alpha > 0.0f && _next != _volume && _next->valid() &&
+        return !_bricks && _volume && _volume->valid() && _next && _alpha > 0.0f && _next != _volume && _next->valid() &&
                _next->dims == _volume->dims;
     }
 
@@ -591,6 +627,7 @@ namespace vis
 
         std::vector<std::shared_ptr<VolumeShaderComponent>> components;
         _channelsComponent.reset();
+        _sceneShading.reset();
         _channelsTransferUploaded = 0;   // a new material needs the textures re-bound
         if (_mode == Mode::Maximum) {
             components.push_back(std::make_shared<VolumeMaximumComponent>());
@@ -607,7 +644,14 @@ namespace vis
             // With channels, each field is lit by its own gradient where they are mixed.
             if (_lighting && channels == 0) components.push_back(std::make_shared<VolumeLitComponent>());
             if (_gradientOpacity) components.push_back(_gradientComponent);
-            if (_lighting || _isosurface || shaded || _gradientOpacity) components.push_back(_shadingComponent);
+            if (_lighting || _isosurface || shaded || _gradientOpacity) {
+                if (sceneLit()) {
+                    _sceneShading = std::make_shared<VolumeSceneShadingComponent>(_receiving);
+                    components.push_back(_sceneShading);
+                } else {
+                    components.push_back(_shadingComponent);
+                }
+            }
             // Last, so the other components keep their texture slots.
             if (_skipEmpty) components.push_back(_skipComponent);
         }
@@ -615,8 +659,11 @@ namespace vis
         _occupancyKey.clear();
         _gradientUploaded = 0;
         _composed = std::make_shared<ComposedVolumeShader>(
-            composeVolumeShader(components, blendsFloatTexels(engine->graphicsDevice().get())));
+            composeVolumeShader(components, blendsFloatTexels(engine->graphicsDevice().get()), _drawBricks));
         _components = std::move(components);   // the composed shader points at them
+        if (sizeof(VolumeRenderMaterial::Data) + _composed->uniformFloatCount * sizeof(float) > kPerDrawUniformCapacity) {
+            spdlog::warn("[volumeRender] the uniforms of {} are more than a draw can have", _shaderKey);
+        }
         if (!_composed->error.empty()) {
             spdlog::warn("[volumeRender] {}", _composed->error);
         }
@@ -643,7 +690,10 @@ namespace vis
         _material->setBlendState(blend);
         _material->setTransparent(true);
 
-        if (_volumeTexture && _volumeTexture->texture) _material->setBaseColorTexture(_volumeTexture->texture.get());
+        bindVolume();
+        if (_receiving && _sceneShading) {
+            _material->setAtDraw([this](const std::span<float> block) { writeSuns(block); });
+        }
         if (_transferTexture) _material->setEmissiveTexture(_transferTexture.get());
 
         if (!_quad) {
@@ -669,7 +719,7 @@ namespace vis
         auto instance = std::make_unique<MeshInstance>(_quad, _material, e);
         instance->setCull(false);   // full-screen quad; the shader finds the box
         instance->setCastShadows(false);
-        instance->setReceiveShadows(false);
+        instance->setReceiveShadows(true);  // else the shadow maps are not bound
         render->addMeshInstance(std::move(instance));
         render->setCastShadows(false);
         _drawn = true;
@@ -691,17 +741,24 @@ namespace vis
             _uploadedVolume = nullptr;
             _uploadedNext = nullptr;
         }
-        if (_volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
-            auto uploaded = sharedVolumeTexture(_volume, device);
+        if (_uploadedPrecision != _precision) {
+            _uploadedVolume = _uploadedNext = _detailUploaded = nullptr;
+            for (Channel& c : _channels) c.uploaded = nullptr;
+            _uploadedPrecision = _precision;
+        }
+        if (!_bricks && _volume && _volume->valid() && (_uploadedVolume != _volume.get() || _uploadedVersion != _volume->version)) {
+            auto uploaded = sharedVolumeTexture(_volume, device, _precision);
             _material->setBaseColorTexture(uploaded ? uploaded->texture.get() : nullptr);
             _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
+            _drawnDims = _volume->dims;
+            _drawnDomain = _volume->domain;
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
         }
         // The next frame's texture: the one a later pair draws as its own, so each frame uploads once.
         const bool mixing = blending();
         if (mixing && (_uploadedNext != _next.get() || _uploadedNextVersion != _next->version)) {
-            auto uploaded = sharedVolumeTexture(_next, device);
+            auto uploaded = sharedVolumeTexture(_next, device, _precision);
             _material->setComponentTexture(kNextSlot, uploaded ? uploaded->texture.get() : nullptr);
             _nextTexture = std::move(uploaded);     // after the rebind: frees the old one
             _uploadedNext = _next.get();
@@ -756,7 +813,9 @@ namespace vis
         if (const int slot = _composed ? _composed->textureSlot(VolumeDetailComponent::textureName()) : -1; slot >= 0) {
             if (hasDetail() && (_detailUploaded != _detailVolume.get() || _detailUploadedVersion != _detailVolume->version ||
                                    !_detailTexture)) {
-                auto fresh = sharedVolumeTexture(_detailVolume, device);
+                const auto fits = fitting(_detailVolume, device);
+                _detailDims = fits->dims;
+                auto fresh = sharedVolumeTexture(fits, device, _precision);
                 _detailTexture = std::move(fresh);
                 _detailUploaded = _detailVolume.get();
                 _detailUploadedVersion = _detailVolume->version;
@@ -777,7 +836,9 @@ namespace vis
         for (size_t j = 0; j < drawn.size(); ++j) {
             Channel& c = _channels[static_cast<size_t>(drawn[j])];
             if (c.uploaded != c.volume.get() || c.uploadedVersion != c.volume->version || !c.texture) {
-                auto fresh = sharedVolumeTexture(c.volume, device);
+                const auto fits = fitting(c.volume, device);
+                c.textureDims = fits->dims;
+                auto fresh = sharedVolumeTexture(fits, device, _precision);
                 c.texture = std::move(fresh);   // keep the old one alive until now so its address isn't reused at once
                 c.uploaded = c.volume.get();
                 c.uploadedVersion = c.volume->version;
@@ -840,14 +901,7 @@ namespace vis
         };
         std::vector<Marked> marked;
         if (haveVolume) {
-            Marked own{0, _volume.get(), {}, _transferVersion};
-            own.look.windowMin = effectiveWindowMin();
-            own.look.windowMax = effectiveWindowMax();
-            own.look.density = _density;
-            own.look.threshold = _threshold;
-            own.look.alphaFromTransfer = opacityFromTable();
-            own.look.isosurface = _isosurface;
-            own.look.isovalue = _isovalue;
+            Marked own{0, _volume.get(), ownVisibility(), _transferVersion};
             marked.push_back(std::move(own));
             for (const int index : drawn) {
                 const Channel& c = _channels[static_cast<size_t>(index)];
@@ -945,6 +999,623 @@ namespace vis
         _skipComponent->cells = {static_cast<float>(cells[0]), static_cast<float>(cells[1]), static_cast<float>(cells[2])};
     }
 
+    int VolumeRender::brickCount() const
+    {
+        return _drawBricks ? static_cast<int>(_bricks->shown()->bricks) : 0;
+    }
+
+    bool VolumeRender::computing() const { return _lightWork.valid() || (_bricks && _bricks->busy()); }
+
+    int VolumeRender::brickLevel() const { return _drawBricks ? _bricks->shown()->level : 0; }
+
+    VolumeVisibility VolumeRender::ownVisibility() const
+    {
+        VolumeVisibility look;
+        look.windowMin = effectiveWindowMin();
+        look.windowMax = effectiveWindowMax();
+        look.density = _density;
+        look.threshold = _threshold;
+        look.alphaFromTransfer = opacityFromTable();
+        look.isosurface = _isosurface;
+        look.isovalue = _isovalue;
+        return look;
+    }
+
+    std::shared_ptr<const Volume3D> VolumeRender::fitting(const std::shared_ptr<const Volume3D>& volume, GraphicsDevice* device) const
+    {
+        const int longest = std::max({volume->dims[0], volume->dims[1], volume->dims[2]});
+        const int most = maxVolumeTextureSize(*device);
+        if (longest <= most) {
+            return volume;
+        }
+        const int step = (longest - 1 + most - 2) / (most - 1);
+        spdlog::warn("[volumeRender] a channel or detail volume of {} samples a side is more than a texture holds: one in {} is drawn",
+            longest, step);
+        return std::make_shared<Volume3D>(coarseVolume(*volume, step));
+    }
+
+    void VolumeRender::syncBricks()
+    {
+        Engine* engine = entity() ? entity()->findEngine() : nullptr;
+        GraphicsDevice* device = engine ? engine->graphicsDevice().get() : nullptr;
+        if (!device) {
+            return;
+        }
+        const size_t budget = static_cast<size_t>(static_cast<double>(_textureBudget) * 1048576.0);
+        bool cut = false;
+        if (_volume && _volume->valid()) {
+            if (_precision != VolumePrecision::Full && (_gapsOf != _volume.get() || _gapsOfVersion != _volume->version)) {
+                _gaps = hasGaps(*_volume);
+                _gapsOf = _volume.get();
+                _gapsOfVersion = _volume->version;
+            }
+            const VolumePrecision precision = usablePrecision(_precision, _gaps, detail_volumeTexture::formatSupport(*device));
+            cut = _volume->data.size() * bytesPerSample(precision) > budget ||
+                  std::max({_volume->dims[0], _volume->dims[1], _volume->dims[2]}) > maxVolumeTextureSize(*device);
+        }
+        if (cut) {
+            if (!_bricks) _bricks = std::make_unique<BrickedVolume>();
+            syncRange();
+            BrickedVolume::Want want{_volume, _precision, budget, ownVisibility()};
+            if (_mode == Mode::Maximum) {
+                // The largest value counts whether or not it shows, unless it is a ramp's.
+                want.look.isosurface = false;
+                want.look.density = 1.0f;
+                if (want.look.alphaFromTransfer) {
+                    want.look.alphaFromTransfer = false;
+                    want.look.threshold = -1.0f;
+                }
+            } else if (want.look.alphaFromTransfer) {
+                want.look.setTransferTable(transferTable());
+            }
+            _bricks->update(want, device);
+            _drawBricks = _bricks->shown() != nullptr;
+        } else if (_bricks) {
+            _drawBricks = false;
+            _uploadedVolume = nullptr;
+            bindVolume();
+            _bricks.reset();
+        }
+        if (_drawBricks) {
+            _drawnDims = _bricks->shown()->dims;
+            _drawnDomain = _bricks->shown()->domain;
+        }
+        if (_material && _shaderKey == wantedVariant()) {
+            bindVolume();
+        }
+    }
+
+    void VolumeRender::bindVolume()
+    {
+        if (_drawBricks) {
+            const BrickedVolume::Shown& shown = *_bricks->shown();
+            if (_material) {
+                _material->setBaseColorTexture(shown.atlas.get());
+                _material->setComponentTexture(kNextSlot, shown.index.get());
+            }
+            _atlas = shown.atlas;   // after the rebind: frees the old ones
+            _brickIndex = shown.index;
+            _volumeTexture.reset();
+            _nextTexture.reset();
+            _uploadedVolume = _uploadedNext = nullptr;
+            return;
+        }
+        if (_material) {
+            _material->setBaseColorTexture(_volumeTexture ? _volumeTexture->texture.get() : nullptr);
+            if (_brickIndex) _material->setComponentTexture(kNextSlot, nullptr);
+        }
+        _atlas.reset();
+        _brickIndex.reset();
+    }
+
+    bool VolumeRender::sceneLit() const
+    {
+        return _lightFrom == LightFrom::Scene && _mode == Mode::Composite;
+    }
+
+    int VolumeRender::lightCount() const
+    {
+        return _sceneShading ? static_cast<int>(std::min(_sceneShading->lights.size(), VolumeSceneShadingComponent::kMaxLights)) : 0;
+    }
+
+    void VolumeRender::syncLights(const CameraComponent& camera)
+    {
+        Engine* engine = entity()->findEngine();
+        GraphicsDevice* device = engine->graphicsDevice().get();
+        const Scene* scene = engine->scene().get();
+        const auto* render = entity()->findComponent<RenderComponent>();
+        if (!scene || !render || (!sceneLit() && !_castShadows)) {
+            _receiving = false;
+            syncCaster(device, nullptr);
+            return;
+        }
+
+        struct Found
+        {
+            const LightComponent* source;
+            VolumeSceneShadingComponent::Light light;
+            float brightness;
+        };
+        std::vector<Found> found;
+        const LightComponent* caster = nullptr;
+        int casters = 0;
+        int sun = 0;
+        bool receives = false;
+        std::array<EntityId, VolumeSceneShadingComponent::kMaxSuns> suns{};
+        std::optional<ShadowType> sunType;
+        const Matrix4& world = entity()->worldTransform();
+        const Vector3 middle = world.transformPoint(Vector3((_drawnDomain.min[0] + _drawnDomain.max[0]) * 0.5f,
+            (_drawnDomain.min[1] + _drawnDomain.max[1]) * 0.5f, (_drawnDomain.min[2] + _drawnDomain.max[2]) * 0.5f));
+        const float reach = world.transformPoint(Vector3(_drawnDomain.max[0], _drawnDomain.max[1], _drawnDomain.max[2])).distance(middle);
+        for (const LightComponent* source : instancesOf<LightComponent>(scene->componentRegistry())) {
+            if (!source || !source->active() || (source->mask() & MASK_AFFECT_DYNAMIC) == 0u) continue;
+            const bool reachesLayer = std::any_of(render->layers().begin(), render->layers().end(),
+                [&](const int layer) { return source->rendersLayer(layer) && camera.rendersLayer(layer); });
+            if (!reachesLayer) continue;
+            const float intensity = std::max(source->renderIntensity(scene->physicalUnits()), 0.0f);
+            const bool directional = source->type() == LightType::LIGHTTYPE_DIRECTIONAL;
+            if (source->castShadows()) {
+                ++casters;
+                if (directional && !caster) caster = source;
+            }
+            Found f{source, {}, intensity};
+            // The renderer gives shadow maps to directional lights in this order, all of the first's type.
+            if (directional && source->castShadows() && source->light() && source->light()->shadowMap() &&
+                sun < static_cast<int>(suns.size()) && (!sunType || *sunType == source->light()->shadowType())) {
+                sunType = source->light()->shadowType();
+                if (*sunType != SHADOW_VSM_16F) {     // moments, not depths
+                    f.light.sun = sun;
+                    receives = true;
+                    suns[static_cast<size_t>(sun)] = source->entity()->id();
+                }
+                ++sun;
+            }
+            if (!(intensity > 0.0f)) continue;
+            using Kind = VolumeSceneShadingComponent::LightKind;
+            f.light.kind = directional ? Kind::Directional : (source->type() == LightType::LIGHTTYPE_SPOT ? Kind::Spot : Kind::Point);
+            const Vector3 along = source->direction().lengthSquared() > 1.0e-8f ? source->direction().normalized() : Vector3(0.0f, -1.0f, 0.0f);
+            const Vector3 place = directional ? along * -1.0f : source->position();
+            f.light.place = {place.getX(), place.getY(), place.getZ()};
+            f.light.direction = {along.getX(), along.getY(), along.getZ()};
+            const Color color = source->color();
+            f.light.radiance = {gammaToLinear(color.r) * intensity, gammaToLinear(color.g) * intensity, gammaToLinear(color.b) * intensity};
+            f.light.range = source->range();
+            f.light.linearFalloff = source->falloffMode() == LightFalloff::LIGHTFALLOFF_LINEAR;
+            constexpr float kRadians = 0.017453292f;
+            f.light.outerCos = std::cos(std::max(source->outerConeAngle(), 0.0f) * kRadians);
+            f.light.innerCos = std::max(std::cos(std::max(source->innerConeAngle(), 0.0f) * kRadians), f.light.outerCos + 1.0e-5f);
+            f.brightness *= std::max({gammaToLinear(color.r), gammaToLinear(color.g), gammaToLinear(color.b)});
+            if (!directional) {
+                const float nearest = std::max(source->position().distance(middle) - reach, 0.0f);
+                if (nearest >= f.light.range) continue;
+                f.brightness *= f.light.linearFalloff ? 1.0f - nearest / f.light.range : 16.0f / (nearest * nearest + 1.0f);
+            }
+            found.push_back(std::move(f));
+        }
+
+        // One flat caster stands for the volume, so it is right for one light alone.
+        if (_castShadows && casters > 1 && !_warnedCaster) {
+            _warnedCaster = true;
+            spdlog::warn("[volumeRender] castShadows needs the scene's only light casting shadows to be a directional one; no shadow thrown");
+        }
+        const bool casting = _castShadows && casters == 1 && caster;
+        if (!sceneLit() || !_sceneShading) {
+            _receiving = false;
+            syncLightGrid(device, {});
+            syncCaster(device, casting ? caster : nullptr);
+            return;
+        }
+
+        std::stable_sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.brightness > b.brightness; });
+        if (found.size() > VolumeSceneShadingComponent::kMaxLights) found.resize(VolumeSceneShadingComponent::kMaxLights);
+        std::vector<GridLight> through;
+        const Matrix4 toLocal = world.inverse();
+        const Vector3 localZero = toLocal.transformPoint(Vector3(0.0f, 0.0f, 0.0f));
+        for (Found& f : found) {
+            if (!_shadows || !f.source->castShadows() || through.size() == kGridLights) {
+                if (!_shadows) f.light.sun = -1;
+                continue;
+            }
+            f.light.gridChannel = static_cast<int>(through.size());
+            GridLight light;
+            light.directional = f.light.kind == VolumeSceneShadingComponent::LightKind::Directional;
+            Vector3 local = toLocal.transformPoint(Vector3(f.light.place[0], f.light.place[1], f.light.place[2]));
+            if (light.directional) local = local - localZero;
+            const float at[3] = {local.getX(), local.getY(), local.getZ()};
+            for (int a = 0; a < 3; ++a) {
+                const size_t k = static_cast<size_t>(a);
+                const float side = std::max(_drawnDomain.max[k] - _drawnDomain.min[k], 1.0e-20f);
+                const Vector4 axis = world.getColumn(a);
+                light.toLight[k] = at[k] / side;
+                light.position[k] = (at[k] - _drawnDomain.min[k]) / side;
+                light.sideLength[k] = side * Vector3(axis.getX(), axis.getY(), axis.getZ()).length();
+            }
+            through.push_back(light);
+        }
+        syncLightGrid(device, through);
+        syncCaster(device, casting ? caster : nullptr);
+
+        _sceneShading->ambient = _ambient;
+        _sceneShading->specular = _specular;
+        _sceneShading->shininess = _shininess;
+        _sceneShading->shadows = !through.empty() && _lightTexture;
+        for (size_t a = 0; a < 3; ++a) _sceneShading->gridCells[a] = static_cast<float>(_absorption.cells[a]);
+        _sceneShading->lights.clear();
+        for (const Found& f : found) _sceneShading->lights.push_back(f.light);
+        const auto texels = _sceneShading->lightTexels();
+        if (!_lightsTexture || !std::equal(texels.begin(), texels.end(), _lightTexels.begin(), _lightTexels.end())) {
+            TextureOptions options;
+            options.width = 4;
+            options.height = static_cast<uint32_t>(VolumeSceneShadingComponent::kMaxLights);
+            options.depth = 1;
+            options.format = PixelFormat::PIXELFORMAT_RGBA32F;
+            options.mipmaps = false;
+            options.numLevels = 1;
+            options.minFilter = FilterMode::FILTER_NEAREST;
+            options.magFilter = FilterMode::FILTER_NEAREST;
+            options.name = "VolumeLights";
+            auto fresh = std::make_shared<Texture>(device, options);
+            fresh->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            fresh->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+            fresh->setLevelData(0, reinterpret_cast<const uint8_t*>(texels.data()), sizeof(texels));
+            fresh->upload();
+            if (const int slot = _composed ? _composed->textureSlot(VolumeSceneShadingComponent::lightsName()) : -1; slot >= 0) {
+                _material->setComponentTexture(slot, fresh.get());
+            }
+            _lightsTexture = std::move(fresh);  // after the rebind: frees the old one
+            _lightTexels.assign(texels.begin(), texels.end());
+        }
+        if (const int slot = _composed ? _composed->textureSlot(VolumeSceneShadingComponent::lightsName()) : -1; slot >= 0) {
+            _material->setComponentTexture(slot, _lightsTexture.get());
+        }
+        _suns = suns;
+        _receiving = receives && _shadows;      // another shader, from the next update on
+        if (const int slot = _composed ? _composed->textureSlot(VolumeSceneShadingComponent::textureName()) : -1; slot >= 0) {
+            _material->setComponentTexture(slot, through.empty() || !_lightTexture ? nullptr : _lightTexture.get());
+        }
+    }
+
+    struct VolumeRender::LightInput
+    {
+        std::vector<std::vector<float>> tables;     // the looks' spans point into them
+        std::vector<VolumeAbsorption> looks;
+        VolumeThinning detail;
+        std::vector<detail_components::BackgroundRead> reads;
+        Vec3i cells{1, 1, 1};
+        Vec3f clipMin{}, clipMax{}, worldScale{1.0f, 1.0f, 1.0f};
+        std::vector<GridLight> lights;
+    };
+
+    struct VolumeRender::LightGrid
+    {
+        ExtinctionGrid absorption;
+        std::vector<uint16_t> texels;               // half floats, rgba
+        std::vector<float> key, lightKey;           // what they were made for
+    };
+
+    void VolumeRender::syncLightGrid(GraphicsDevice* device, const std::vector<GridLight>& lights)
+    {
+        if ((lights.empty() && !_castShadows) || !_volume || !_volume->valid()) {
+            return;
+        }
+        // Between two frames, the nearer one shades.
+        const std::shared_ptr<const Volume3D>& own = blending() && _alpha >= 0.5f ? _next : _volume;
+        std::vector<float> key;
+        const auto number = [&key](const uint64_t n) {
+            for (int shift = 0; shift < 64; shift += 22) key.push_back(static_cast<float>((n >> shift) & 0x3fffff));
+        };
+        const auto identify = [&number](const Volume3D& volume) {
+            number(reinterpret_cast<uintptr_t>(&volume));
+            number(volume.version);
+        };
+        const Matrix4& world = entity()->worldTransform();
+        Vec3f scale{1.0f, 1.0f, 1.0f}, size{1.0f, 1.0f, 1.0f};
+        for (int a = 0; a < 3; ++a) {
+            const Vector4 axis = world.getColumn(a);
+            const size_t k = static_cast<size_t>(a);
+            scale[k] = Vector3(axis.getX(), axis.getY(), axis.getZ()).length();
+            size[k] = (own->domain.max[k] - own->domain.min[k]) * scale[k];
+        }
+
+        LightInput in;
+        auto& [tables, looks, detail, reads, cells, clipMin, clipMax, worldScale, sources] = in;
+        VolumeAbsorption main;
+        main.volume = own.get();
+        main.windowMin = effectiveWindowMin();
+        main.windowMax = effectiveWindowMax();
+        main.density = _density;
+        main.threshold = _threshold;
+        main.isosurface = _isosurface;
+        main.isovalue = _isovalue;
+        main.isoAlpha = _isoColor[3];
+        looks.push_back(main);
+        identify(*own);
+        number(opacityFromTable() ? _transferVersion : 0);
+        number(_gradientOpacity ? _gradientVersion : 0);
+        const std::vector<int> drawn = drawnChannels();
+        for (const int index : drawn) {
+            const Channel& c = _channels[static_cast<size_t>(index)];
+            VolumeAbsorption look;
+            look.volume = c.volume.get();
+            look.windowMin = c.windowMin();
+            look.windowMax = c.windowMax();
+            look.density = c.look.density;
+            look.threshold = std::min(c.look.threshold, 0.999f);
+            look.isosurface = c.look.isosurface;
+            look.isovalue = c.look.isovalue;
+            look.isoAlpha = c.look.isoColor[3];
+            looks.push_back(look);
+            identify(*c.volume);
+            number(c.look.opacityFrom == OpacityFrom::TransferFunction ? _channelsTransferVersion : 0);
+        }
+        for (const VolumeAbsorption& look : looks) {
+            key.insert(key.end(), {look.windowMin, look.windowMax, look.density, look.threshold, look.isosurface ? 1.0f : 0.0f,
+                look.isovalue, look.isoAlpha});
+        }
+        if (hasDetail() && _detailOpacity > 0.0f) {
+            detail = {_detailVolume.get(), _detailMin, _detailMax, _detailOpacity};
+            identify(*_detailVolume);
+            key.push_back(_detailOpacity);
+        }
+        for (size_t a = 0; a < 3; ++a) {
+            clipMin[a] = std::min(_clipMin[a], _clipMax[a]);
+            clipMax[a] = std::max(_clipMin[a], _clipMax[a]);
+        }
+        key.insert(key.end(), {clipMin[0], clipMin[1], clipMin[2], clipMax[0], clipMax[1], clipMax[2], size[0], size[1], size[2],
+            static_cast<float>(_shadowResolution)});
+
+        std::vector<float> lightKey;
+        for (const GridLight& light : lights) {
+            lightKey.push_back(light.directional ? 1.0f : 0.0f);
+            for (const Vec3f& v : {light.toLight, light.position, light.sideLength}) lightKey.insert(lightKey.end(), v.begin(), v.end());
+        }
+
+        // What was drawn last stays until the worker is done.
+        if (_lightWork.valid() && _lightWork.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            takeLightGrid(device);
+        }
+        const bool sameLook = key == _absorptionKey;
+        if (_lightWork.valid() || (sameLook && (lights.empty() || lightKey == _lightGridKey))) {
+            return;
+        }
+        if (!sameLook) {
+            // The tables only when they are read.
+            if (opacityFromTable()) {
+                tables.push_back(transferTable());
+                looks[0].transferTable = tables.back();
+            }
+            if (_gradientOpacity) {
+                const bool magnitudes = !_gradientFunction.empty() && _gradientSpace == StopSpace::Values;
+                looks[0].gradientMax = magnitudes ? std::max(_gradientFunction.stops().back().position, 0.0f)
+                    : (_gradientOf == own.get() && _gradientOfVersion == own->version ? _gradientMax : volumeGradientMax(*own));
+                tables.push_back(opacityTable(_gradientFunction.empty() ? gradientOpacityRamp(_gradientLow, _gradientHigh) : _gradientFunction,
+                    0.0f, magnitudes ? looks[0].gradientMax : 1.0f, kTransferTexels));
+                looks[0].gradientTable = tables.back();
+            }
+            for (size_t j = 0; j < drawn.size(); ++j) {
+                const Channel& c = _channels[static_cast<size_t>(drawn[j])];
+                if (c.look.opacityFrom != OpacityFrom::TransferFunction) continue;
+                tables.push_back(transferOf(c.look.transferFunction, c.stops, c.stopSpace).generateLUTFlat(kTransferTexels));
+                looks[j + 1].transferTable = tables.back();
+            }
+            cells = lightGridCells(size, _shadowResolution);
+            worldScale = scale;
+            reads.emplace_back(own);
+            for (const int index : drawn) reads.emplace_back(_channels[static_cast<size_t>(index)].volume);
+            if (detail.volume) reads.emplace_back(_detailVolume);
+        }
+        sources = lights;
+        // Small work is done here, for a frame drawn right after a change to be right.
+        const size_t samples = sameLook ? _absorption.extinction.size()
+            : static_cast<size_t>(cells[0]) * static_cast<size_t>(cells[1]) * static_cast<size_t>(cells[2]);
+        const bool background = samples * std::max<size_t>(lights.size(), 1) * static_cast<size_t>(_shadowResolution) > kLightSamplesHere;
+        _lightWork = std::async(background ? std::launch::async : std::launch::deferred,
+            [in = std::move(in), sameLook, absorption = sameLook ? _absorption : ExtinctionGrid{}, key = std::move(key),
+                lightKey = std::move(lightKey)]() mutable {
+                LightGrid out;
+                if (sameLook) {
+                    out.absorption = std::move(absorption);
+                } else {
+                    out.absorption = volumeExtinctionGrid(in.looks, in.detail, in.cells, in.clipMin, in.clipMax, in.worldScale);
+                    in.reads.clear();
+                }
+                out.key = std::move(key);
+                out.lightKey = std::move(lightKey);
+                if (!in.lights.empty()) {
+                    const std::vector<float> through = lightTransmittance(out.absorption, in.lights);
+                    out.texels.resize(through.size());
+                    std::transform(through.begin(), through.end(), out.texels.begin(), [](const float v) { return halfFromFloat(v); });
+                }
+                return out;
+            });
+        if (!background) {
+            takeLightGrid(device);
+        }
+    }
+
+    void VolumeRender::computeNow()
+    {
+        Engine* engine = entity() ? entity()->findEngine() : nullptr;
+        if (_lightWork.valid() && engine) {
+            takeLightGrid(engine->graphicsDevice().get());
+        }
+    }
+
+    void VolumeRender::takeLightGrid(GraphicsDevice* device)
+    {
+        LightGrid made = _lightWork.get();
+        if (made.key != _absorptionKey) {
+            _absorption = std::move(made.absorption);
+            _absorptionKey = std::move(made.key);
+            _casterKey.clear();
+        }
+        _lightGridKey = std::move(made.lightKey);
+        const std::vector<uint16_t>& texels = made.texels;
+        if (texels.empty()) {
+            return;
+        }
+        TextureOptions options;
+        options.width = static_cast<uint32_t>(_absorption.cells[0]);
+        options.height = static_cast<uint32_t>(_absorption.cells[1]);
+        options.depth = static_cast<uint32_t>(_absorption.cells[2]);
+        options.format = PixelFormat::PIXELFORMAT_RGBA16F;
+        options.volume = true;
+        options.mipmaps = false;
+        options.numLevels = 1;
+        options.minFilter = FilterMode::FILTER_LINEAR;
+        options.magFilter = FilterMode::FILTER_LINEAR;
+        options.name = "VolumeLight";
+        auto fresh = std::make_shared<Texture>(device, options);
+        fresh->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        fresh->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        fresh->setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        fresh->setLevelData(0, reinterpret_cast<const uint8_t*>(texels.data()), texels.size() * sizeof(uint16_t));
+        fresh->upload();
+        if (const int slot = _composed ? _composed->textureSlot(VolumeSceneShadingComponent::textureName()) : -1; slot >= 0) {
+            _material->setComponentTexture(slot, fresh.get());
+        }
+        _lightTexture = std::move(fresh);   // after the rebind: frees the old one
+    }
+
+    void VolumeRender::syncCaster(GraphicsDevice* device, const LightComponent* light)
+    {
+        auto* render = entity()->findComponent<RenderComponent>();
+        const auto remove = [&] {
+            if (!_casterMaterial) return;
+            if (render) detail_components::removeDrawn(*render, _casterMaterial.get());
+            _casterMaterial->setOpacityMap(nullptr);
+            _casterMaterial.reset();
+            _casterTexture.reset();
+            _casterKey.clear();
+        };
+        if (light && !sceneLit()) {
+            syncLightGrid(device, {});
+        }
+        if (!light || !render || !_volume || !_volume->valid() || _absorption.empty()) {
+            remove();
+            return;
+        }
+        const Vector3 along = light->direction().lengthSquared() > 1.0e-8f ? light->direction().normalized() : Vector3(0.0f, -1.0f, 0.0f);
+        const Matrix4& world = entity()->worldTransform();
+        std::vector<float> key{along.getX(), along.getY(), along.getZ()};
+        key.resize(3 + 16);
+        world.store(key.data() + 3);
+        if (key == _casterKey && _casterMaterial) {
+            return;
+        }
+        remove();
+
+        // A rectangle across the light just behind the box, as wide as the box is from there.
+        const Vector3 helper = std::abs(along.getY()) < 0.9f ? Vector3(0.0f, 1.0f, 0.0f) : Vector3(1.0f, 0.0f, 0.0f);
+        const Vector3 u = helper.cross(along).normalized();
+        const Vector3 v = along.cross(u);
+        float lo[3] = {1.0e30f, 1.0e30f, 1.0e30f}, hi[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+        for (int c = 0; c < 8; ++c) {
+            const Vector3 corner = world.transformPoint(Vector3(c & 1 ? _drawnDomain.max[0] : _drawnDomain.min[0],
+                c & 2 ? _drawnDomain.max[1] : _drawnDomain.min[1], c & 4 ? _drawnDomain.max[2] : _drawnDomain.min[2]));
+            const float at[3] = {corner.dot(u), corner.dot(v), corner.dot(along)};
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], at[a]);
+                hi[a] = std::max(hi[a], at[a]);
+            }
+        }
+        const Matrix4 toLocal = world.inverse();
+        const auto place = [&](const float s, const float t) {
+            return toLocal.transformPoint(u * (lo[0] + (hi[0] - lo[0]) * s) + v * (lo[1] + (hi[1] - lo[1]) * t) + along * hi[2]);
+        };
+        const auto fraction = [this](const Vector3& local) {
+            const float at[3] = {local.getX(), local.getY(), local.getZ()};
+            Vec3f f{};
+            for (size_t a = 0; a < 3; ++a) {
+                f[a] = (at[a] - _drawnDomain.min[a]) / std::max(_drawnDomain.max[a] - _drawnDomain.min[a], 1.0e-20f);
+            }
+            return f;
+        };
+        const Vector3 zero = toLocal.transformPoint(Vector3(0.0f, 0.0f, 0.0f));
+        const Vec3f origin = fraction(zero), ahead = fraction(toLocal.transformPoint(along * -1.0f));
+        const Vec3f toLight{ahead[0] - origin[0], ahead[1] - origin[1], ahead[2] - origin[2]};
+        constexpr int kTexels = 128;
+        const std::vector<float> lost = lightSilhouette(_absorption, toLight, kTexels,
+            [&](const float s, const float t) { return fraction(place(s, t)); });
+        std::vector<uint8_t> texels(lost.size() * 4);
+        for (size_t i = 0; i < lost.size(); ++i) {
+            std::fill_n(texels.begin() + static_cast<std::ptrdiff_t>(i * 4), 4, static_cast<uint8_t>(std::lround(std::clamp(lost[i], 0.0f, 1.0f) * 255.0f)));
+        }
+        TextureOptions options;
+        options.width = options.height = kTexels;
+        options.depth = 1;
+        options.format = PixelFormat::PIXELFORMAT_RGBA8;
+        options.mipmaps = false;
+        options.numLevels = 1;
+        options.minFilter = FilterMode::FILTER_LINEAR;
+        options.magFilter = FilterMode::FILTER_LINEAR;
+        options.name = "VolumeShadow";
+        _casterTexture = std::make_shared<Texture>(device, options);
+        _casterTexture->setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        _casterTexture->setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        _casterTexture->setLevelData(0, texels.data(), texels.size());
+        _casterTexture->upload();
+
+        PrimitiveGeometry quad;
+        for (const auto& [s, t] : {std::pair{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}}) {
+            const Vector3 p = place(s, t);
+            quad.positions.insert(quad.positions.end(), {p.getX(), p.getY(), p.getZ()});
+            quad.normals.insert(quad.normals.end(), {0.0f, 0.0f, 1.0f});
+            quad.uvs.insert(quad.uvs.end(), {s, t});
+        }
+        quad.indices = {0, 1, 2, 0, 2, 3};
+        Engine* engine = entity()->findEngine();
+        auto mesh = createMeshFromGeometry(engine->graphicsDevice(), quad);
+        if (!mesh) {
+            _casterTexture.reset();
+            return;
+        }
+        // A caster as opaque as the volume is there: the shadow pass drops the rest of its texels.
+        _casterMaterial = std::make_shared<StandardMaterial>();
+        _casterMaterial->setName("vizVolumeCaster");
+        _casterMaterial->setCullMode(CullMode::CULLFACE_NONE);
+        _casterMaterial->setOpacityMap(_casterTexture.get());
+        _casterMaterial->setOpacityShadowDitherMode(DitherMode::DITHER_BLUENOISE);
+        if (!_nobody) _nobody = std::make_unique<Camera>();
+        auto instance = std::make_unique<MeshInstance>(std::move(mesh), _casterMaterial, entity());
+        instance->setOnlyCamera(_nobody.get());
+        instance->setCastShadows(true);
+        instance->setReceiveShadows(false);
+        render->addMeshInstance(std::move(instance));
+        _casterKey = std::move(key);
+    }
+
+    void VolumeRender::writeSuns(const std::span<float> block) const
+    {
+        if (!_sceneShading || !_composed || !_sceneShading->receives()) {
+            return;
+        }
+        const auto uniforms = std::find_if(_composed->uniforms.begin(), _composed->uniforms.end(),
+            [this](const ComposedVolumeShader::Uniforms& u) { return u.component == _sceneShading.get(); });
+        if (uniforms == _composed->uniforms.end() || uniforms->firstFloat + uniforms->floatCount > block.size()) {
+            return;
+        }
+        Engine* engine = entity() ? entity()->findEngine() : nullptr;
+        Entity* cameraEntity = findCamera();
+        auto* cameraComponent = cameraEntity ? cameraEntity->findComponent<CameraComponent>() : nullptr;
+        for (size_t i = 0; i < _suns.size(); ++i) {
+            auto& sun = _sceneShading->suns[i];
+            sun = {};
+            Entity* source = engine && _suns[i] ? engine->entityById(_suns[i]) : nullptr;
+            const auto* component = source ? source->findComponent<LightComponent>() : nullptr;
+            const Light* light = component ? component->light() : nullptr;
+            if (!light || !cameraComponent || !light->shadowMap() || !light->shadowMap()->shadowTexture()) continue;
+            Camera* fit = light->directionalFitCamera(cameraComponent->camera());
+            sun.matrices = light->shadowMatrixPalette(fit);
+            sun.distances = light->shadowCascadeDistances(fit);
+            sun.cascades = static_cast<float>(std::clamp(light->shadowCascadeCount(), 1, 4));
+            sun.bias = kDirectionalPcfDepthBias;
+            sun.mapSize = static_cast<float>(light->shadowMap()->shadowTexture()->width());
+            sun.strength = component->shadowIntensity();
+        }
+        _sceneShading->writeSuns(block.subspan(uniforms->firstFloat + VolumeSceneShadingComponent::sunsAt()));
+    }
+
     Entity* VolumeRender::findCamera() const
     {
         Engine* engine = entity() ? entity()->findEngine() : nullptr;
@@ -979,15 +1650,24 @@ namespace vis
 
     void VolumeRender::postUpdate(const float dt)
     {
+        syncBricks();
         ensureDrawn();
         if (!_material) {
             return;
         }
         syncTextures();
+        if (_drawBricks) {
+            _precisionInUse = _bricks->shown()->precision;
+            _textureMemory = static_cast<float>(static_cast<double>(_bricks->shown()->bytes) / 1048576.0);
+        } else {
+            _precisionInUse = _volumeTexture ? _volumeTexture->precision : VolumePrecision::Full;
+            _textureMemory = _volumeTexture ? static_cast<float>(static_cast<double>(_drawnDims[0]) * _drawnDims[1] * _drawnDims[2] *
+                static_cast<double>(bytesPerSample(_precisionInUse)) / 1048576.0) : 0.0f;
+        }
 
         // No volume draws nothing: the isosurface and channel paths ignore density.
         if (auto* render = entity()->findComponent<RenderComponent>()) {
-            const bool hasVolume = _volume && _volume->valid();
+            const bool hasVolume = _volume && _volume->valid() && (_drawBricks || (_volumeTexture && _volumeTexture->texture));
             for (MeshInstance* instance : render->meshInstances()) {
                 if (instance && instance->material() == _material.get()) {
                     instance->setVisible(hasVolume);
@@ -1031,7 +1711,8 @@ namespace vis
         _haveLastView = true;
         const bool moving = _stillFor < kSettleSeconds;
         _stepsInUse = moving ? std::max(static_cast<int>(std::lround(static_cast<float>(_steps) * _interactiveQuality)), 8) : _steps;
-        const Domain3D box = _volume ? _volume->domain : Domain3D{{0, 0, 0}, {1, 1, 1}};
+        // Of what is bound: a large volume is drawn once its bricks are there, the one before it until then.
+        const Domain3D box = _volume && _volume->valid() ? _drawnDomain : Domain3D{{0, 0, 0}, {1, 1, 1}};
         Domain3D clipped = box;
         for (int a = 0; a < 3; ++a) {
             d.boxMin[a] = box.min[a];
@@ -1059,7 +1740,7 @@ namespace vis
             }
         }
         for (int a = 0; a < 3; ++a) {
-            d.volumeDims[a] = _volume && _volume->valid() ? static_cast<float>(std::max(_volume->dims[a], 2)) : 2.0f;
+            d.volumeDims[a] = _volume && _volume->valid() ? static_cast<float>(std::max(_drawnDims[a], 2)) : 2.0f;
         }
         d.boxMin[3] = _volume && _volume->valid() ? _density : 0.0f;   // no volume: nothing visible
         d.boxMax[3] = _brightness;
@@ -1079,7 +1760,7 @@ namespace vis
         _detailComponent->opacityStrength = _detailOpacity;
         if (_detailVolume && _detailVolume->valid()) {
             for (size_t a = 0; a < 3; ++a) {
-                _detailComponent->dims[a] = static_cast<float>(std::max(_detailVolume->dims[a], 2));
+                _detailComponent->dims[a] = static_cast<float>(std::max(_detailDims[a], 2));
             }
         }
         if (_channelsComponent) {
@@ -1097,11 +1778,41 @@ namespace vis
                 out.isovalue = c.look.isovalue;
                 out.isoColor = c.look.isoColor;
                 for (size_t a = 0; a < 3; ++a) {
-                    out.dims[a] = static_cast<float>(std::max(c.volume->dims[a], 2));
+                    out.dims[a] = static_cast<float>(std::max(c.textureDims[a], 2));
+                }
+            }
+        }
+        const auto decodeWith = [&d](const int entry, const VolumeDecode& decode) {
+            if (entry < 0) return;
+            d.decode[entry][0] = decode.scale;
+            d.decode[entry][1] = decode.offset;
+            d.decode[entry][2] = decode.missingBelow;
+        };
+        for (int i = 0; i < 11; ++i) decodeWith(i, {});
+        if (_drawBricks) {
+            const BrickedVolume::Shown& shown = *_bricks->shown();
+            decodeWith(0, shown.decode);
+            for (size_t a = 0; a < 3; ++a) {
+                d.bricks[a] = static_cast<float>(shown.counts[a]);
+                d.brickAtlas[a] = 1.0f / static_cast<float>(shown.atlasTexels[a]);
+            }
+        } else if (_volumeTexture) {
+            decodeWith(0, _volumeTexture->decode);
+        }
+        if (_nextTexture) decodeWith(1, _nextTexture->decode);
+        if (_composed) {
+            if (_detailTexture) decodeWith(_composed->decodeIndex(VolumeDetailComponent::textureName()), _detailTexture->decode);
+            if (_channelsComponent) {
+                const std::vector<int> drawn = drawnChannels();
+                for (size_t j = 0; j < drawn.size(); ++j) {
+                    if (const auto& texture = _channels[static_cast<size_t>(drawn[j])].texture) {
+                        decodeWith(_composed->decodeIndex(VolumeChannelsComponent::volumeName(j)), texture->decode);
+                    }
                 }
             }
         }
         syncOccupancy();
+        syncLights(*cameraComponent);
         if (_composed && _composed->uniformFloatCount > 0) {
             _composed->writeUniforms(_material->componentUniforms(_composed->uniformFloatCount));
         }
@@ -1117,4 +1828,5 @@ namespace vis
     }
 
     const Material* VolumeRender::drawnMaterial() const { return _material.get(); }
+    const Material* VolumeRender::casterMaterial() const { return _casterMaterial.get(); }
 }

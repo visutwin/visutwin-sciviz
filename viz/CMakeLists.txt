@@ -82,6 +82,7 @@ endif()
 # ── The engine side: components and bridges ────────────────────────────
 if(VISUTWIN_VIZ_HAS_ENGINE)
     add_library(visutwin-viz STATIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/bridge/brickedVolume.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/navierStokesScene.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sensorGlyphBridge.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sharedVolumeTexture.cpp

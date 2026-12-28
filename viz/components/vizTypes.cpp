@@ -74,7 +74,11 @@ namespace vis
             if constexpr (requires { script.drawnMaterial(); }) {
                 if (auto* render = entity.findComponent<RenderComponent>()) {
                     for (MeshInstance* instance : render->meshInstances()) {
-                        if (instance && instance->material() == script.drawnMaterial()) {
+                        bool drawn = instance && instance->material() == script.drawnMaterial();
+                        if constexpr (requires { script.casterMaterial(); }) {
+                            drawn = drawn || (instance && script.casterMaterial() && instance->material() == script.casterMaterial());
+                        }
+                        if (drawn) {
                             instance->setVisible(visible);
                         }
                     }
@@ -140,6 +144,9 @@ namespace vis
             auto* render = entity.findComponent<RenderComponent>();
             if (render) {
                 detail_components::removeDrawn(*render, script->drawnMaterial());
+                if constexpr (requires { script->casterMaterial(); }) {
+                    if (script->casterMaterial()) detail_components::removeDrawn(*render, script->casterMaterial());
+                }
             }
             if (!entity.removeComponent<ScriptComponent>()) {
                 return false;
@@ -229,6 +236,13 @@ namespace vis
         /// A transfer-function preset by its index in presets::names().
         enum class PresetIndex : int {};
 
+        std::vector<EnumOption> precisionOptions()
+        {
+            return {{static_cast<int>(VolumePrecision::Full), "full"}, {static_cast<int>(VolumePrecision::Half), "half"},
+                {static_cast<int>(VolumePrecision::Normalized16), "normalized16"},
+                {static_cast<int>(VolumePrecision::Normalized8), "normalized8"}};
+        }
+
         void registerVolumeRender(PropertyRegistry& registry)
         {
             auto type = registry.registerType<VolumeRender>("volumeRender",
@@ -257,7 +271,28 @@ namespace vis
                     .describe("Samples composited front to back, or the largest value along each ray (which draws "
                         "neither lighting nor the isosurface).")
                 .property("lighting", &VolumeRender::lighting, &VolumeRender::setLighting)
-                    .describe("Composited samples are shaded by the field's gradient, lit from where the eye is.")
+                    .describe("Composited samples are shaded by the field's gradient, lit as lightFrom says.")
+                .property("lightFrom", &VolumeRender::lightFrom, &VolumeRender::setLightFrom)
+                    .options({{static_cast<int>(VolumeRender::LightFrom::Headlight), "headlight"},
+                        {static_cast<int>(VolumeRender::LightFrom::Scene), "scene"}})
+                    .describe("Lit samples and the isosurface are lit from where the eye is, or by the scene's "
+                        "lights (the eight brightest there).")
+                .property("lightCount", &VolumeRender::lightCount)
+                    .describe("The scene's lights that light it now.")
+                .property("shadows", &VolumeRender::shadows, &VolumeRender::setShadows)
+                    .describe("With the scene's lights: the volume shadows itself from those that cast shadows (up "
+                        "to four), and the scene's geometry shadows it from directional ones (up to two, not VSM).")
+                .property("shadowResolution", &VolumeRender::shadowResolution, &VolumeRender::setShadowResolution)
+                    .range(8.0f, 192.0f, 8.0f)
+                    .describe("Cells along the box's longest side in the grid that holds the light through the "
+                        "volume: sharper shadows, made anew at more cost when the look or a light changes.")
+                .property("castShadows", &VolumeRender::castShadows, &VolumeRender::setCastShadows)
+                    .describe("The volume throws a shadow on the scene behind it, from a directional light that is "
+                        "the only light casting shadows.")
+                .property("castingShadow", &VolumeRender::castingShadow)
+                    .describe("Whether it does now.")
+                .property("computing", &VolumeRender::computing)
+                    .describe("Shadows or bricks are being made on a worker thread; the last ones are drawn meanwhile.")
                 .property("ambient", &VolumeRender::ambient, &VolumeRender::setAmbient)
                     .range(0.0f, 1.0f, 0.01f)
                     .describe("The part of a lit colour that shows whatever the surface faces.")
@@ -310,6 +345,24 @@ namespace vis
                         "picture is the same either way.")
                 .property("emptySpace", &VolumeRender::emptySpace)
                     .describe("The part of the box (0 to 1) rays pass over now.")
+                .property("precision", &VolumeRender::precision, &VolumeRender::setPrecision)
+                    .options(precisionOptions())
+                    .describe("The texels the GPU reads its volumes from: 32-bit floats, 16-bit floats, or 16- or "
+                        "8-bit integers across the volume's range. The volume itself stays as it is.")
+                .property("precisionInUse", &VolumeRender::precisionInUse)
+                    .options(precisionOptions())
+                    .describe("What the volume is drawn from now: missing samples need a float format, and a device "
+                        "may lack one of the others.")
+                .property("textureBudget", &VolumeRender::textureBudget, &VolumeRender::setTextureBudget)
+                    .range(16.0f, 16384.0f, 16.0f)
+                    .describe("MiB the volume's texture may take. A larger volume is cut into bricks, and only those "
+                        "that show are kept; a coarser volume is drawn when those do not fit.")
+                .property("textureMemory", &VolumeRender::textureMemory)
+                    .describe("MiB it takes now.")
+                .property("brickCount", &VolumeRender::brickCount)
+                    .describe("Bricks kept; 0 when the volume is drawn from one texture.")
+                .property("brickLevel", &VolumeRender::brickLevel)
+                    .describe("How coarse the volume drawn is: every 2^level-th sample along each axis.")
                 .property("interactiveQuality", &VolumeRender::interactiveQuality, &VolumeRender::setInteractiveQuality)
                     .range(0.1f, 1.0f, 0.05f)
                     .describe("The fraction of steps a ray takes while the camera or the entity moves; all of them "
@@ -641,7 +694,11 @@ namespace vis
                 .property("mode", &S::mode, &S::setMode)
                     .options({{static_cast<int>(S::Mode::Gpu), "gpu"}, {static_cast<int>(S::Mode::Cpu), "cpu"}})
                     .describe("gpu: sampled per pixel in a shader, unlit, the plane and look changed at no CPU cost "
-                              "(cpu is used where the shader is not to be had). cpu: a lit mesh at `resolution`.")
+                              "(cpu is used where the shader is not to be had, or the volume is longer than a "
+                              "texture can be). cpu: a lit mesh at `resolution`.")
+                .property("precision", &S::precision, &S::setPrecision)
+                    .options(precisionOptions())
+                    .describe("The texels the GPU reads the volume from (gpu mode), as volumeRender's.")
                 .property("resolution", &S::resolution, &S::setResolution)
                     .range(8.0f, 1024.0f, 8.0f)
                     .describe("Samples across the slice's longer side (cpu mode).")
