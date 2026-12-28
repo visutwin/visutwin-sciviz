@@ -40,7 +40,7 @@ concurrency:
 
 env:
   # Must match builtin-baseline in vcpkg.json; the cache key hashes both.
-  VCPKG_COMMIT: b28822c442ec9a981a56bc2d3d9333758ea8c30a
+  VCPKG_COMMIT: 66627352a6f9913c1e29d5776c1df82d8730e824
 
 jobs:
   core:
