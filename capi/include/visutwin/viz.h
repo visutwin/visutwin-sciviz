@@ -286,8 +286,8 @@ typedef struct vtv_netcdf_read_desc
  *  fill values are missing. VT_ERROR_INVALID_ARGUMENT for no such variable, step or index.
  *
  *  With desc->max_samples, a variable of more samples is not kept in memory: the volume is a coarser
- *  one of at most that many, and a volumeRender reads the rest from the file as the view needs it.
- *  Only for evenly spaced data of three axes; other data is refused. */
+ *  one of at most that many, and a volumeRender reads the rest from the file as the view needs it,
+ *  resampling curved and uneven grids on the way. A flat map over the limit is refused. */
 VTV_API vt_status vtv_netcdf_read_volume(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
     vtv_volume* out);
 

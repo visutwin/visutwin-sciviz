@@ -23,11 +23,14 @@
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include <netcdf.h>
 
+#include "../algorithms/columnVolume.h"
+#include "../algorithms/parallel.h"
 #include "../algorithms/resampleGrid3d.h"
 #include "../algorithms/volumeOverview.h"
 
@@ -740,17 +743,18 @@ namespace vis::io
                     if (!term) return std::nullopt;
                     const std::string name = list[i].substr(0, list[i].size() - 1);
                     if (name == height) out.unit = text(v->group, v->id, "units");
-                    out._terms[name] = std::move(*term);
+                    const auto known = std::find(kTerms.begin(), kTerms.end(), name);
+                    if (known != kTerms.end()) out._terms[size_t(known - kTerms.begin())] = std::move(*term);
                 }
-                const auto all = [&](const std::initializer_list<const char*> names) {
-                    return std::all_of(names.begin(), names.end(), [&](const char* n) { return out._terms.contains(n); });
+                const auto all = [&](const std::initializer_list<TermId> ids) {
+                    return std::all_of(ids.begin(), ids.end(), [&](const TermId id) { return out._terms[id].has_value(); });
                 };
                 bool complete = false;
                 switch (out._formula) {
-                case Formula::OceanSigma: complete = all({"sigma", "eta", "depth"}); break;
+                case Formula::OceanSigma: complete = all({Sigma, Eta, Depth}); break;
                 case Formula::OceanS1:
-                case Formula::OceanS2: complete = all({"s", "C", "eta", "depth", "depth_c"}); break;
-                case Formula::HybridPressure: complete = all({"b", "ps"}) && (all({"ap"}) || all({"a", "p0"})); break;
+                case Formula::OceanS2: complete = all({S, C, Eta, Depth, DepthC}); break;
+                case Formula::HybridPressure: complete = all({B, Ps}) && (all({Ap}) || all({A, P0})); break;
                 }
                 if (!complete) return std::nullopt;
                 out.pressure = out._formula == Formula::HybridPressure;
@@ -771,15 +775,13 @@ namespace vis::io
         private:
             [[nodiscard]] double centre(const size_t i, const size_t j, const size_t k) const
             {
-                const auto term = [&](const char* name) { return _terms.find(name)->second.at(i, j, k); };
-                if (_formula == Formula::HybridPressure) {
-                    return (_terms.contains("ap") ? term("ap") : term("a") * term("p0")) + term("b") * term("ps");
-                }
-                const double depth = term("depth");
-                double eta = term("eta");
+                const auto term = [&](const TermId id) { return _terms[id]->at(i, j, k); };
+                if (_formula == Formula::HybridPressure) return (_terms[Ap] ? term(Ap) : term(A) * term(P0)) + term(B) * term(Ps);
+                const double depth = term(Depth);
+                double eta = term(Eta);
                 if (std::isnan(eta)) eta = 0.0;   // on land
-                if (_formula == Formula::OceanSigma) return eta + term("sigma") * (depth + eta);
-                const double s = term("s"), c = term("C"), critical = term("depth_c");
+                if (_formula == Formula::OceanSigma) return eta + term(Sigma) * (depth + eta);
+                const double s = term(S), c = term(C), critical = term(DepthC);
                 if (_formula == Formula::OceanS1) {
                     const double level = critical * s + (depth - critical) * c;
                     return level + eta * (1.0 + level / depth);
@@ -787,9 +789,11 @@ namespace vis::io
                 return eta + (eta + depth) * (critical * s + depth * c) / (critical + depth);
             }
 
+            enum TermId : uint8_t { Sigma, Eta, Depth, S, C, DepthC, A, B, Ap, P0, Ps };
+            static constexpr std::array<std::string_view, 11> kTerms{"sigma", "eta", "depth", "s", "C", "depth_c", "a", "b", "ap", "p0", "ps"};
             enum class Formula : uint8_t { OceanSigma, OceanS1, OceanS2, HybridPressure };
             Formula _formula = Formula::OceanSigma;
-            std::map<std::string, Term, std::less<>> _terms;
+            std::array<std::optional<Term>, kTerms.size()> _terms;
             Between _between;
         };
 
@@ -832,13 +836,102 @@ namespace vis::io
             for (const size_t n : cut) x[n] = kNaN;
         }
 
+        /// Reads boxes of a variable's grid, x fastest; missing samples are NaN.
+        class Samples
+        {
+        public:
+            Samples(const Variable& v, const Plan& p, const Grid& g, const File& file)
+                : _v(v), _start(p.index), _dims(g.dims), _flipped(g.flipped), _chunks(checkedChunks(v, g.count(), file)), _unpack(v, file.id)
+            {
+                for (int i = 0; i < int(p.dims.size()); ++i) if (p.axisOf(i) >= 0) _along.push_back({size_t(i), size_t(p.axisOf(i))});
+            }
+
+            /// Whole chunks at a time: a compressed one is otherwise inflated again for every layer.
+            void read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const
+            {
+                const size_t stride[3] = {1, size_t(count[0]), size_t(count[0]) * size_t(count[1])};
+                std::vector<size_t> start = _start, size(_start.size(), 1);
+                for (const auto& [dim, a] : _along) {
+                    start[dim] = size_t(_flipped[a] ? _dims[a] - first[a] - count[a] : first[a]);
+                    size[dim] = size_t(count[a]);
+                }
+                const size_t slow = _along[0].dim, begin = start[slow], end = begin + size[slow];
+                const size_t layer = stride[2] * size_t(count[2]) / size[slow];
+                const size_t chunk = chunkAlong(_along[0]);
+                const size_t thick = std::min(chunk * std::max<size_t>(1, kSlabSamples / layer / chunk), std::max<size_t>(1, kMaxSlabSamples / layer));
+                const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
+                    const size_t a = _along[k].axis;
+                    return (_flipped[a] ? size_t(count[a]) - 1 - i : i) * stride[a];
+                };
+                const bool three = _along.size() == 3;
+                const size_t rows = three ? size[_along[1].dim] : 1, last = _along.size() - 1, columns = size[_along[last].dim];
+                std::vector<double> slab;
+                for (size_t at = begin; at < end;) {
+                    start[slow] = at;
+                    size[slow] = std::min(thick < chunk ? at + thick : at / chunk * chunk + thick, end) - at;
+                    slab.resize(size[slow] * layer);
+                    need(nc_get_vara_double(_v.group, _v.id, start.data(), size.data(), slab.data()), "variable '" + _v.name + "'");
+                    const double* in = slab.data();
+                    for (size_t i = 0; i < size[slow]; ++i) {
+                        for (size_t j = 0; j < rows; ++j) {
+                            const size_t base = place(0, at - begin + i) + (three ? place(1, j) : 0);
+                            for (size_t k = 0; k < columns; ++k) out[base + place(last, k)] = float(_unpack(*in++));
+                        }
+                    }
+                    at += size[slow];
+                }
+            }
+
+            /// Slices along z in a chunk; 1 when not chunked.
+            [[nodiscard]] int slabDepth() const
+            {
+                for (const Along& along : _along) if (along.axis == 2) return int(chunkAlong(along));
+                return 1;
+            }
+
+        private:
+            struct Along { size_t dim, axis; };   // in the file's order, slowest first
+
+            [[nodiscard]] size_t chunkAlong(const Along& along) const
+            {
+                return _chunks.empty() ? 1 : std::clamp<size_t>(_chunks[along.dim], 1, size_t(_dims[along.axis]));
+            }
+
+            Variable _v;
+            std::vector<size_t> _start;
+            Vec3i _dims;
+            std::array<bool, 3> _flipped;
+            std::vector<size_t> _chunks;
+            Unpacker _unpack;
+            std::vector<Along> _along;
+        };
+
+        /// WRF's heights: of the geopotential, whose levels stand between the cells' centres.
+        struct Geopotential
+        {
+            Samples change, base;
+
+            /// At the centres from `first` on.
+            void read(const Vec3i& first, const Vec3i& count, const std::span<double> out) const
+            {
+                constexpr double gravity = 9.81;   // WRF's own
+                const size_t layer = size_t(count[0]) * size_t(count[1]);
+                std::vector<float> a(layer * (size_t(count[2]) + 1)), b(a.size());
+                change.read(first, {count[0], count[1], count[2] + 1}, a);
+                base.read(first, {count[0], count[1], count[2] + 1}, b);
+                const auto height = [&](const size_t i) { return (double(a[i]) + b[i]) / gravity; };
+                for (size_t i = 0; i < out.size(); ++i) out[i] = 0.5 * (height(i) + height(i + layer));
+            }
+        };
+
         /// Places a field by two-dimensional coordinates, a formula for its levels, or both.
         struct Columns
         {
             Term x, y;
             std::vector<double> levels;          ///< Without a formula.
             std::optional<Levels> formula;
-            std::optional<Term> heights;
+            std::optional<Geopotential> geopotential;
+            std::optional<Term> heights;         ///< The geopotential's, once read.
             bool down = false;                   ///< Levels count downwards; a formula tells itself.
             std::array<bool, 3> staggered{};     ///< Samples stand between these positions.
             std::optional<Term> sine, cosine;    ///< Of the angle from the grid's y to north.
@@ -850,11 +943,32 @@ namespace vis::io
             }
         };
 
+        /// Of the variable of a name, when it varies along just the plan's x, y and z.
+        std::optional<Samples> samplesOn(const char* name, const Plan& p, const File& file, const int group)
+        {
+            const auto v = nearest(group, name);
+            if (!v) return std::nullopt;
+            Plan own;
+            Grid g;
+            for (const int id : dimsOf(*v)) {
+                const auto dim = std::find_if(p.dims.begin(), p.dims.end(), [&](const Dim& d) { return d.id == id; });
+                if (dim == p.dims.end()) return std::nullopt;
+                const int at = int(dim - p.dims.begin()), a = p.axisOf(at);
+                if (a >= 0) {
+                    own.axis[size_t(a)] = int(own.dims.size());
+                    g.dims[size_t(a)] = int(dim->length);
+                }
+                own.index.push_back(p.index[size_t(at)]);
+                own.dims.push_back(*dim);
+            }
+            if (std::find(own.axis.begin(), own.axis.end(), -1) != own.axis.end()) return std::nullopt;
+            return Samples(*v, own, g, file);
+        }
+
         /// WRF output, which does not follow the CF conventions: XLONG and XLAT, heights from the
         /// geopotential, soil depths from ZS. All at the cells' centres.
         std::optional<Columns> wrfColumns(const Variable& v, const Plan& p, const File& file)
         {
-            constexpr double gravity = 9.81;   // WRF's own
             Columns out;
             Plan centres = p;
             const auto length = [&](const int a) { return centres.dims[size_t(centres.axis[size_t(a)])].length; };
@@ -899,18 +1013,9 @@ namespace vis::io
                 d.name = "bottom_top_stag";
                 if (nc_inq_dimid(v.group, d.name.c_str(), &d.id) == NC_NOERR && nc_inq_dimlen(v.group, d.id, &d.length) == NC_NOERR &&
                     d.length == length(2) + 1) {
-                    const auto change = read("PH", full), base = read("PHB", full);
-                    if (change && base && change->stride[2] && base->stride[2]) {
-                        Term z;
-                        z.stride[0] = 1;
-                        z.stride[1] = length(0);
-                        z.stride[2] = length(0) * length(1);
-                        z.data.reserve(z.stride[2] * length(2));
-                        const auto height = [&](const size_t i, const size_t j, const size_t k) { return (change->at(i, j, k) + base->at(i, j, k)) / gravity; };
-                        for (size_t k = 0; k < length(2); ++k) for (size_t j = 0; j < length(1); ++j) {
-                            for (size_t i = 0; i < length(0); ++i) z.data.push_back(0.5 * (height(i, j, k) + height(i, j, k + 1)));
-                        }
-                        out.heights = std::move(z);
+                    const auto change = samplesOn("PH", full, file, v.group), base = samplesOn("PHB", full, file, v.group);
+                    if (change && base) {
+                        out.geopotential.emplace(*change, *base);
                         out.names[2] = "height";
                         out.units[2] = "m";
                         return out;
@@ -931,21 +1036,19 @@ namespace vis::io
             return out;
         }
 
-        /// Samples between the positions averaged to them.
-        void centre(const Columns& c, Grid& g, std::vector<float>& values)
+        /// Samples between the positions averaged to them: one less along each staggered axis.
+        void centre(const std::array<bool, 3>& staggered, Vec3i& dims, std::vector<float>& values)
         {
-            const size_t step[3] = {1, size_t(g.dims[0]), size_t(g.dims[0]) * size_t(g.dims[1])};
-            const Vec3i from = g.dims;
+            const size_t step[3] = {1, size_t(dims[0]), size_t(dims[0]) * size_t(dims[1])};
             size_t beyond[3] = {0, 0, 0};
             for (size_t a = 0; a < 3; ++a) {
-                if (!c.staggered[a]) continue;
+                if (!staggered[a]) continue;
                 beyond[a] = step[a];
-                --g.dims[a];
-                g.axes[a].pop_back();
+                --dims[a];
             }
-            if (from == g.dims) return;
+            if (staggered == std::array<bool, 3>{}) return;
             size_t n = 0;   // written behind what is read
-            for (size_t k = 0; k < size_t(g.dims[2]); ++k) for (size_t j = 0; j < size_t(g.dims[1]); ++j) for (size_t i = 0; i < size_t(g.dims[0]); ++i) {
+            for (size_t k = 0; k < size_t(dims[2]); ++k) for (size_t j = 0; j < size_t(dims[1]); ++j) for (size_t i = 0; i < size_t(dims[0]); ++i) {
                 const size_t at = i + j * step[1] + k * step[2];
                 float sum = 0.0f;
                 for (int corner = 0; corner < 8; ++corner) {
@@ -954,6 +1057,12 @@ namespace vis::io
                 values[n++] = sum / 8.0f;
             }
             values.resize(n);
+        }
+
+        void centre(const Columns& c, Grid& g, std::vector<float>& values)
+        {
+            centre(c.staggered, g.dims, values);
+            for (size_t a = 0; a < 3; ++a) g.axes[a].resize(size_t(g.dims[a]));
         }
 
         /// Hours from the first of WRF's times, as 2000-01-24_12:00:00; empty when not so.
@@ -1091,76 +1200,6 @@ namespace vis::io
             return out;
         }
 
-        /// Reads boxes of a variable's grid, x fastest; missing samples are NaN.
-        class Samples
-        {
-        public:
-            Samples(const Variable& v, const Plan& p, const Grid& g, const File& file)
-                : _v(v), _start(p.index), _dims(g.dims), _flipped(g.flipped), _chunks(checkedChunks(v, g.count(), file)), _unpack(v, file.id)
-            {
-                for (int i = 0; i < int(p.dims.size()); ++i) if (p.axisOf(i) >= 0) _along.push_back({size_t(i), size_t(p.axisOf(i))});
-            }
-
-            /// Whole chunks at a time: a compressed one is otherwise inflated again for every layer.
-            void read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const
-            {
-                const size_t stride[3] = {1, size_t(count[0]), size_t(count[0]) * size_t(count[1])};
-                std::vector<size_t> start = _start, size(_start.size(), 1);
-                for (const auto& [dim, a] : _along) {
-                    start[dim] = size_t(_flipped[a] ? _dims[a] - first[a] - count[a] : first[a]);
-                    size[dim] = size_t(count[a]);
-                }
-                const size_t slow = _along[0].dim, begin = start[slow], end = begin + size[slow];
-                const size_t layer = stride[2] * size_t(count[2]) / size[slow];
-                const size_t chunk = chunkAlong(_along[0]);
-                const size_t thick = std::min(chunk * std::max<size_t>(1, kSlabSamples / layer / chunk), std::max<size_t>(1, kMaxSlabSamples / layer));
-                const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
-                    const size_t a = _along[k].axis;
-                    return (_flipped[a] ? size_t(count[a]) - 1 - i : i) * stride[a];
-                };
-                const bool three = _along.size() == 3;
-                const size_t rows = three ? size[_along[1].dim] : 1, last = _along.size() - 1, columns = size[_along[last].dim];
-                std::vector<double> slab;
-                for (size_t at = begin; at < end;) {
-                    start[slow] = at;
-                    size[slow] = std::min(thick < chunk ? at + thick : at / chunk * chunk + thick, end) - at;
-                    slab.resize(size[slow] * layer);
-                    need(nc_get_vara_double(_v.group, _v.id, start.data(), size.data(), slab.data()), "variable '" + _v.name + "'");
-                    const double* in = slab.data();
-                    for (size_t i = 0; i < size[slow]; ++i) {
-                        for (size_t j = 0; j < rows; ++j) {
-                            const size_t base = place(0, at - begin + i) + (three ? place(1, j) : 0);
-                            for (size_t k = 0; k < columns; ++k) out[base + place(last, k)] = float(_unpack(*in++));
-                        }
-                    }
-                    at += size[slow];
-                }
-            }
-
-            /// Slices along z in a chunk; 1 when not chunked.
-            [[nodiscard]] int slabDepth() const
-            {
-                for (const Along& along : _along) if (along.axis == 2) return int(chunkAlong(along));
-                return 1;
-            }
-
-        private:
-            struct Along { size_t dim, axis; };   // in the file's order, slowest first
-
-            [[nodiscard]] size_t chunkAlong(const Along& along) const
-            {
-                return _chunks.empty() ? 1 : std::clamp<size_t>(_chunks[along.dim], 1, size_t(_dims[along.axis]));
-            }
-
-            Variable _v;
-            std::vector<size_t> _start;
-            Vec3i _dims;
-            std::array<bool, 3> _flipped;
-            std::vector<size_t> _chunks;
-            Unpacker _unpack;
-            std::vector<Along> _along;
-        };
-
         std::vector<float> readSamples(const Variable& v, const Plan& p, const Grid& g, const File& file)
         {
             std::vector<float> out(g.count());
@@ -1183,8 +1222,17 @@ namespace vis::io
         }
 
         template <class Curvilinear, class Value>
-        std::shared_ptr<Curvilinear> makeCurvilinear(const Columns& c, const Vec3i dims, std::vector<Value> values)
+        std::shared_ptr<Curvilinear> makeCurvilinear(Columns& c, const Vec3i dims, std::vector<Value> values)
         {
+            if (c.geopotential && !c.heights) {
+                Term z;
+                z.stride[0] = 1;
+                z.stride[1] = size_t(dims[0]);
+                z.stride[2] = z.stride[1] * size_t(dims[1]);
+                z.data.resize(values.size());
+                c.geopotential->read({0, 0, 0}, dims, z.data);
+                c.heights = std::move(z);
+            }
             auto r = std::make_shared<Curvilinear>();
             r->dims = dims;
             r->values = std::move(values);
@@ -1419,7 +1467,111 @@ namespace vis::io
         private:
             std::unique_ptr<File> _file;
             std::optional<Samples> _samples;
-            mutable std::string _error = "it cannot be read";
+            mutable std::string _error;
+        };
+
+        /// The same of a variable in columns, or on uneven axes: placed as when it is read whole.
+        class ColumnParts final : public ColumnSource
+        {
+        public:
+            ColumnParts(const std::string& path, const NetcdfSelection& select, const size_t count) : _file(std::make_unique<File>(path))
+            {
+                const Variable v = selected(variablesOf(*_file), select);
+                Plan p = planOf(v, select);
+                if (!p.error.empty()) throw Failure(p.error);
+                _columns = columnsOf(v, p, select, *_file);
+                const Grid g = gridOf(p, select.coordinates && !_columns, *_file, kMaxStreamedSamples);
+                if (g.count() != count) throw Failure("the file changed while it was read");
+                (void)nc_set_var_chunk_cache(v.group, v.id, kChunkCacheBytes, 4099, 0.75f);
+                _samples.emplace(v, p, g, *_file);
+                layerDepth = _samples->slabDepth();
+                dims = g.dims;
+                if (_columns) for (size_t a = 0; a < 3; ++a) dims[a] -= _columns->staggered[a] ? 1 : 0;
+                else _levels = g.axes[2];
+                x.reserve(size_t(dims[0]) * size_t(dims[1]));
+                y.reserve(x.capacity());
+                for (size_t j = 0; j < size_t(dims[1]); ++j) for (size_t i = 0; i < size_t(dims[0]); ++i) {
+                    x.push_back(_columns ? _columns->x.at(i, j, 0) : g.axes[0][i]);
+                    y.push_back(_columns ? _columns->y.at(i, j, 0) : g.axes[1][j]);
+                }
+                if (_columns) _columns->x = _columns->y = {};
+                else volumeDims = evenDims(g);
+            }
+
+            ~ColumnParts() override
+            {
+                const std::lock_guard lock(libraryMutex);
+                _file.reset();
+            }
+
+            [[nodiscard]] bool heights(const Vec3i& first, const Vec3i& count, const std::span<double> out) const override
+            {
+                if (_columns && _columns->geopotential) {
+                    return guard([&] { _columns->geopotential->read(first, count, out); });
+                }
+                const size_t row = size_t(count[0]);
+                parallelFor(size_t(count[1]) * size_t(count[2]), [&](const size_t n) {
+                    const size_t j = size_t(first[1]) + n % size_t(count[1]), k = size_t(first[2]) + n / size_t(count[1]);
+                    for (size_t i = 0; i < row; ++i) out[n * row + i] = _columns ? _columns->z(size_t(first[0]) + i, j, k) : _levels[k];
+                }, std::max<size_t>(1, 16384 / row));
+                return true;
+            }
+
+            [[nodiscard]] bool values(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+            {
+                const std::array<bool, 3> staggered = _columns ? _columns->staggered : std::array<bool, 3>{};
+                if (staggered == std::array<bool, 3>{}) return guard([&] { _samples->read(first, count, out); });
+                Vec3i wider = count;
+                for (size_t a = 0; a < 3; ++a) wider[a] += staggered[a] ? 1 : 0;
+                std::vector<float> samples(size_t(wider[0]) * size_t(wider[1]) * size_t(wider[2]));
+                if (!guard([&] { _samples->read(first, wider, samples); })) return false;
+                centre(staggered, wider, samples);
+                std::copy(samples.begin(), samples.end(), out.begin());
+                return true;
+            }
+
+            [[nodiscard]] std::string error() const
+            {
+                const std::lock_guard lock(libraryMutex);
+                return _error;
+            }
+
+            Vec3i volumeDims{0, 0, 0};      ///< For uneven axes.
+
+        private:
+            /// Each axis as fine as its finest spacing, within four times its samples or 256: every
+            /// sample of the volume is gone through once.
+            static Vec3i evenDims(const Grid& g)
+            {
+                Vec3i out{};
+                for (size_t a = 0; a < 3; ++a) {
+                    const auto& c = g.axes[a];
+                    double finest = c.back() - c.front();
+                    for (size_t i = 1; i < c.size(); ++i) finest = std::min(finest, c[i] - c[i - 1]);
+                    const double most = std::max(4.0 * double(c.size()), 256.0);
+                    out[a] = std::max(g.dims[a], int(std::min(std::round((c.back() - c.front()) / finest) + 1.0, most)));
+                }
+                return out;
+            }
+
+            template <class Read>
+            [[nodiscard]] bool guard(const Read& read) const
+            {
+                const std::lock_guard lock(libraryMutex);
+                try {
+                    read();
+                    return true;
+                } catch (const std::exception& e) {
+                    _error = e.what();
+                    return false;
+                }
+            }
+
+            std::unique_ptr<File> _file;
+            std::optional<Samples> _samples;
+            std::optional<Columns> _columns;
+            std::vector<double> _levels;    ///< Without columns.
+            mutable std::string _error;
         };
 
         Resampling resamplingOf(const NetcdfData& d) { return d.categories ? Resampling::Nearest : Resampling::Linear; }
@@ -1446,7 +1598,7 @@ namespace vis::io
                     out.axisNames[a] = columns->names[a];
                     out.axisUnits[a] = columns->units[a];
                 }
-                out.zDown = columns->formula ? columns->formula->pressure : columns->down || (out.zDown && !columns->heights);
+                out.zDown = columns->formula ? columns->formula->pressure : columns->down || (out.zDown && !columns->geopotential);
             }
             if (p.time < 0) {
                 out.times = {0.0};
@@ -1580,21 +1732,21 @@ namespace vis::io
     Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
     {
         std::shared_ptr<Parts> parts;
+        std::shared_ptr<ColumnParts> columnParts;
         auto result = guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
             const Variable v = selected(variablesOf(file), select);
             Plan p = planOf(v, select);
             if (!p.error.empty()) throw Failure(p.error);
-            const auto columns = columnsOf(v, p, select, file);
+            auto columns = columnsOf(v, p, select, file);
             describe(out, v, p, columns, select, file);
 
             Grid g = gridOf(p, select.coordinates && !columns, file, select.maxSamples > 0 ? kMaxStreamedSamples : kMaxSamples);
             if (select.maxSamples > 0 && g.count() > select.maxSamples) {
-                const bool flat = std::find(g.dims.begin(), g.dims.end(), 1) != g.dims.end();
-                if (columns || !g.even || flat) {
-                    throw Failure("variable '" + v.name + "' has over maxSamples samples and is " + (flat ? "flat" : "not evenly spaced") +
-                        ": it can only be read whole (maxSamples = 0)" + (flat ? "" : ", or with coordinates = false"));
+                if (std::find(g.dims.begin(), g.dims.end(), 1) != g.dims.end()) {
+                    throw Failure("variable '" + v.name + "' has over maxSamples samples and is flat: it can only be read whole (maxSamples = 0)");
                 }
-                parts = std::make_shared<Parts>(path, select, g.count());
+                if (columns || !g.even) columnParts = std::make_shared<ColumnParts>(path, select, g.count());
+                else parts = std::make_shared<Parts>(path, select, g.count());
                 return;
             }
             auto samples = readSamples(v, p, g, file);
@@ -1628,19 +1780,28 @@ namespace vis::io
             volume->markMissing([](const float x) { return !std::isfinite(x); });
             out.volume = std::move(volume);
         });
-        if (!result || !parts) {
+        if (!result || (!parts && !columnParts)) {
             return result;
         }
         // Outside the lock, which every read of a part takes for itself.
         NetcdfData& out = *result.value;
-        parts->nearest = out.categories;
+        const auto why = [&] { return parts ? parts->error() : columnParts->error(); };
         try {
-            out.volume = makeOverview(parts, select.maxSamples);
+            std::shared_ptr<VolumeDetail> detail = parts;
+            if (columnParts) {
+                std::string error;
+                detail = columnVolume(columnParts, columnParts->volumeDims, resamplingOf(out), error);
+                if (!detail) {
+                    return Result<NetcdfData>::fail(path + ": " + (why().empty() ? error + ": read it whole (maxSamples = 0), or with coordinates = false" : why()));
+                }
+            }
+            detail->nearest = out.categories;
+            out.volume = makeOverview(detail, select.maxSamples);
         } catch (const std::bad_alloc&) {
             return Result<NetcdfData>::fail(path + ": not enough memory");
         }
         if (!out.volume) {
-            return Result<NetcdfData>::fail(path + ": " + parts->error());
+            return Result<NetcdfData>::fail(path + ": " + (why().empty() ? "it cannot be read" : why()));
         }
         out.volume->quantity = out.variable;
         out.volume->unit = out.unit;

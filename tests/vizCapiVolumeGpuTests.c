@@ -681,6 +681,87 @@ static int writeBraid(const char* path, size_t nx, size_t ny, size_t nz)
     return bad == NC_NOERR;
 }
 
+/* A sea over a turned grid, on levels that follow its floor. */
+static int writeSea(const char* path)
+{
+    enum { NX = 160, NY = 120, NZ = 14 };
+    static double lon[NY][NX], lat[NY][NX], h[NY][NX], eta[NY][NX], s[NZ], c[NZ];
+    static float t[NZ][NY][NX];
+    const double hc = 5.0;
+    const char* const standard = "ocean_s_coordinate_g2";
+    const char* const terms = "s: s C: cs eta: eta depth: h depth_c: hc";
+    int id, dims[3], v[8], i, j, k, status = 0;
+    for (k = 0; k < NZ; ++k) {
+        s[k] = (k + 0.5) / NZ - 1.0;
+        c[k] = -s[k] * s[k];
+        for (j = 0; j < NY; ++j) {
+            for (i = 0; i < NX; ++i) {
+                lon[j][i] = 0.5 * i - 0.2 * j + 0.0005 * i * j;
+                lat[j][i] = 0.2 * i + 0.5 * j;
+                h[j][i] = 25.0 + 30.0 * i / NX + 5.0 * sin(0.1 * j);
+                t[k][j][i] = (float)(1.0 + sin(0.12 * i + 0.3 * k) * cos(0.1 * j) + 0.05 * k);
+            }
+        }
+    }
+    if (nc_create(path, NC_CLOBBER | NC_64BIT_OFFSET, &id) != NC_NOERR) return 0;
+    status |= nc_def_dim(id, "s", NZ, &dims[0]) | nc_def_dim(id, "j", NY, &dims[1]) | nc_def_dim(id, "i", NX, &dims[2]);
+    status |= nc_def_var(id, "lon", NC_DOUBLE, 2, dims + 1, &v[0]) | nc_def_var(id, "lat", NC_DOUBLE, 2, dims + 1, &v[1]);
+    status |= nc_def_var(id, "h", NC_DOUBLE, 2, dims + 1, &v[2]) | nc_def_var(id, "eta", NC_DOUBLE, 2, dims + 1, &v[3]);
+    status |= nc_def_var(id, "s", NC_DOUBLE, 1, dims, &v[4]) | nc_def_var(id, "cs", NC_DOUBLE, 1, dims, &v[5]);
+    status |= nc_def_var(id, "hc", NC_DOUBLE, 0, NULL, &v[6]) | nc_def_var(id, "temp", NC_FLOAT, 3, dims, &v[7]);
+    status |= nc_put_att_text(id, v[0], "units", 12, "degrees_east") | nc_put_att_text(id, v[1], "units", 13, "degrees_north");
+    status |= nc_put_att_text(id, v[4], "standard_name", strlen(standard), standard) | nc_put_att_text(id, v[4], "formula_terms", strlen(terms), terms);
+    status |= nc_put_att_text(id, v[7], "coordinates", 7, "lon lat") | nc_enddef(id);
+    status |= nc_put_var_double(id, v[0], &lon[0][0]) | nc_put_var_double(id, v[1], &lat[0][0]) | nc_put_var_double(id, v[2], &h[0][0]);
+    status |= nc_put_var_double(id, v[3], &eta[0][0]) | nc_put_var_double(id, v[4], s) | nc_put_var_double(id, v[5], c);
+    status |= nc_put_var_double(id, v[6], &hc) | nc_put_var_float(id, v[7], &t[0][0][0]);
+    return (nc_close(id) | status) == NC_NOERR;
+}
+
+static void fromCurvedFile(void)
+{
+    const char* path = getenv("VISUTWIN_VIZ_FLOAT_FILTER") ? "viz-capi-sea-blend.nc" : "viz-capi-sea.nc";
+    scene s;
+    vtv_netcdf file = 0;
+    vtv_netcdf_read_desc desc;
+    vtv_volume whole = 0, parts = 0;
+    vt_entity cloud;
+    uint8_t *full = (uint8_t*)malloc(BYTES), *other = (uint8_t*)malloc(BYTES);
+    int32_t bricks = 0, level = 0;
+    int most;
+    double apart;
+
+    printf("\na curved grid read as it is drawn\n");
+    if (!writeSea(path)) {
+        check(0, "the test file is written");
+        return;
+    }
+    if (!start(&s, (vt_vec3){30, 45, 70})) return;
+    vt_set_float(s.engine, s.camera, property("camera.farClip"), 5000.0f);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.variable = "temp";
+    check(vtv_netcdf_open(s.engine, path, &file) == VT_OK && vtv_netcdf_read_volume(s.engine, file, &desc, &whole) == VT_OK, "read whole");
+    desc.max_samples = 100000;
+    check(vtv_netcdf_read_volume(s.engine, file, &desc, &parts) == VT_OK, "and in parts");
+    cloud = cloudOf(&s, whole);
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 0.3f);
+    vt_set_int(s.engine, cloud, property("volumeRender.steps"), 1500);
+    draw(&s, full, "sea-whole");
+    vtv_entity_set_volume(s.engine, cloud, parts);
+    draw(&s, other, "sea-parts");
+    vt_get_int(s.engine, cloud, property("volumeRender.brickCount"), &bricks);
+    vt_get_int(s.engine, cloud, property("volumeRender.brickLevel"), &level);
+    apart = difference(full, other, &most);
+    printf("  %d bricks, level %d: differs by %.2f on average, %d at most\n", (int)bricks, (int)level, apart, most);
+    check(brightness(full, 0, 0, 1, 1) > 10.0 && bricks > 20 && level == 0 && apart < 1.5, "drawn as the volume in memory is");
+    vtv_netcdf_release(s.engine, file);
+    vt_engine_destroy(s.engine);
+    remove(path);
+    free(full);
+    free(other);
+}
+
 static void fromFile(void)
 {
     /* CTest runs this program twice, perhaps at once. */
@@ -789,6 +870,7 @@ int main(void)
     vtv_register_types();
 #ifdef VTV_TEST_NETCDF
     fromFile();
+    fromCurvedFile();
 #endif
     formatsAndBricks();
     slices();

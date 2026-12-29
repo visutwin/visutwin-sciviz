@@ -17,6 +17,8 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -146,6 +148,62 @@ namespace vis
             std::map<int, std::vector<Cell>> _open;
         };
 
+        /// As SlabGather, of boxes in any order: every output is kept until the end.
+        template <class Cell>
+        class BoxGather
+        {
+        public:
+            BoxGather(const Vec3i& dims, std::array<std::vector<Reads>, 3> reads)
+                : _reads(std::move(reads)), _into{readers(_reads[0], dims[0]), readers(_reads[1], dims[1]), readers(_reads[2], dims[2])},
+                  _nx(_reads[0].size()), _plane(_nx * _reads[1].size()), _cells(_plane * _reads[2].size()) {}
+
+            /// How far apart two samples of one output stand along x or y.
+            [[nodiscard]] int span() const
+            {
+                int most = 0;
+                for (size_t a = 0; a < 2; ++a) for (const Reads& r : _reads[a]) most = std::max(most, r.last - r.first);
+                return most;
+            }
+
+            /// Boxes over span() apart may come from several threads.
+            void add(const Vec3i& first, const Vec3i& count, const float* samples)
+            {
+                int from = std::numeric_limits<int>::max(), to = -1;
+                for (int i = first[0]; i < first[0] + count[0]; ++i) {
+                    from = std::min(from, _into[0][size_t(i)].first);
+                    to = std::max(to, _into[0][size_t(i)].last);
+                }
+                if (from > to) return;
+                std::vector<Cell> row(size_t(to - from) + 1);
+                for (int k = first[2]; k < first[2] + count[2]; ++k) {
+                    const Reads z = _into[2][size_t(k)];
+                    for (int j = first[1]; j < first[1] + count[1]; ++j, samples += count[0]) {
+                        const Reads y = _into[1][size_t(j)];
+                        if (z.first > z.last || y.first > y.last) continue;
+                        for (int x = from; x <= to; ++x) {
+                            const Reads r = _reads[0][size_t(x)];
+                            Cell cell;
+                            for (int i = std::max(r.first, first[0]); i <= std::min(r.last, first[0] + count[0] - 1); ++i) cell.add(samples[i - first[0]]);
+                            row[size_t(x - from)] = cell;
+                        }
+                        for (int oz = z.first; oz <= z.last; ++oz) for (int oy = y.first; oy <= y.last; ++oy) {
+                            Cell* const out = &_cells[size_t(oz) * _plane + size_t(oy) * _nx + size_t(from)];
+                            for (size_t x = 0; x < row.size(); ++x) out[x].join(row[x]);
+                        }
+                    }
+                }
+            }
+
+            [[nodiscard]] std::span<const Cell> plane(const size_t z) const { return std::span(_cells).subspan(z * _plane, _plane); }
+            [[nodiscard]] size_t planes() const { return _reads[2].size(); }
+            [[nodiscard]] const std::array<std::vector<Reads>, 3>& reads() const { return _reads; }
+
+        private:
+            std::array<std::vector<Reads>, 3> _reads, _into;
+            size_t _nx, _plane;
+            std::vector<Cell> _cells;
+        };
+
         struct MeanCell
         {
             float sum = 0.0f;
@@ -184,7 +242,7 @@ namespace vis
         inline int count(const Reads& r) { return r.last - r.first + 1; }
 
         /// The means of a plane, into slice z of a volume and its gaps.
-        inline void storeMeans(const std::array<std::vector<Reads>, 3>& reads, const int z, const std::vector<MeanCell>& cells, Volume3D& out,
+        inline void storeMeans(const std::array<std::vector<Reads>, 3>& reads, const int z, const std::span<const MeanCell> cells, Volume3D& out,
             std::vector<uint8_t>& gaps)
         {
             size_t o = size_t(z) * cells.size(), i = 0;
@@ -213,10 +271,10 @@ namespace vis
         return out;
     }
 
-    /// Reads the whole of `detail` once, a slab at a time, and returns its overview: every 2nd, 4th,
+    /// Reads the whole of `detail` once, in slabs or as it sweeps, and returns its overview: every 2nd, 4th,
     /// ... sample, the first that is at most `maxSamples`, over the same box. Fills in the rest of
-    /// `detail` on the way, which takes a little more than the same memory again. Null when it
-    /// cannot be read, or an axis has fewer than two samples.
+    /// `detail` on the way, which takes a little more than the same memory again (four times it while
+    /// a detail sweeps). Null when it cannot be read, or an axis has fewer than two samples.
     [[nodiscard]] inline std::shared_ptr<Volume3D> makeOverview(const std::shared_ptr<VolumeDetail>& detail, const size_t maxSamples)
     {
         using namespace detail_bricks;
@@ -245,35 +303,58 @@ namespace vis
 
         auto even = coarseReads(d.dims, overview->dims);
         if (d.nearest) for (auto& axis : even) for (Reads& r : axis) r.first = r.last = (r.first + r.last) / 2;
-        SlabGather<MeanCell> over(d.dims, std::move(even)), exact(d.dims, levelReads(d.dims, level, d.nearest));
-        SlabGather<RangeCell> ranges(d.dims, rangeReads(d.dims));
-        const size_t slice = size_t(d.dims[0]) * size_t(d.dims[1]);
-        const int chunk = std::max(d.slabDepth, 1);
-        int depth = int(std::clamp<size_t>(kSlabSamples / slice, 1, size_t(d.dims[2])));
-        if (depth > chunk) depth -= depth % chunk;
-        std::vector<float> slab(size_t(depth) * slice);
-        std::vector<uint8_t> holes(size_t(depth), 0);
-        for (int z = 0; z < d.dims[2]; z += depth) {
-            const int now = std::min(depth, d.dims[2] - z);
-            if (!d.read({0, 0, z}, {d.dims[0], d.dims[1], now}, std::span(slab).first(size_t(now) * slice))) return nullptr;
-            over.begin(z, now);
-            exact.begin(z, now);
-            ranges.begin(z, now);
-            parallelFor(size_t(now), [&](const size_t k) {
-                const float* const from = slab.data() + k * slice;
-                over.reduce(int(k), from);
-                exact.reduce(int(k), from);
-                ranges.reduce(int(k), from);
-                if (!holes[k]) holes[k] = std::all_of(from, from + slice, [](const float v) { return std::isfinite(v); }) ? 0 : 1;
+        const auto storeRanges = [&d](const int out, const std::span<const RangeCell> cells) {
+            for (size_t i = 0; i < cells.size(); ++i) {
+                d.ranges.lo[size_t(out) * cells.size() + i] = cells[i].lo;
+                d.ranges.hi[size_t(out) * cells.size() + i] = cells[i].hi;
+            }
+        };
+        d.gaps = false;
+        if (d.sweeps) {
+            BoxGather<MeanCell> over(d.dims, std::move(even)), exact(d.dims, levelReads(d.dims, level, d.nearest));
+            BoxGather<RangeCell> ranges(d.dims, rangeReads(d.dims));
+            std::mutex mutex;
+            size_t present = 0;
+            const bool done = d.sweep(std::max({over.span(), exact.span(), ranges.span()}), [&](const Vec3i& first, const Vec3i& n, const float* box) {
+                over.add(first, n, box);
+                exact.add(first, n, box);
+                ranges.add(first, n, box);
+                const auto here = std::count_if(box, box + samples(n), [](const float v) { return std::isfinite(v); });
+                const std::lock_guard lock(mutex);
+                present += size_t(here);
             });
-            over.merge([&](const int out, const std::vector<MeanCell>& cells) { storeMeans(over.reads(), out, cells, *overview, gaps); });
-            exact.merge([&](const int out, const std::vector<MeanCell>& cells) { storeMeans(exact.reads(), out, cells, coarse, coarseGaps); });
-            ranges.merge([&](const int out, const std::vector<RangeCell>& cells) {
-                for (size_t i = 0; i < cells.size(); ++i) {
-                    d.ranges.lo[size_t(out) * cells.size() + i] = cells[i].lo;
-                    d.ranges.hi[size_t(out) * cells.size() + i] = cells[i].hi;
-                }
-            });
+            if (!done) return nullptr;
+            d.gaps = present < size_t(d.dims[0]) * size_t(d.dims[1]) * size_t(d.dims[2]);
+            parallelFor(over.planes(), [&](const size_t z) { storeMeans(over.reads(), int(z), over.plane(z), *overview, gaps); });
+            parallelFor(exact.planes(), [&](const size_t z) { storeMeans(exact.reads(), int(z), exact.plane(z), coarse, coarseGaps); });
+            for (size_t z = 0; z < ranges.planes(); ++z) storeRanges(int(z), ranges.plane(z));
+        } else {
+            SlabGather<MeanCell> over(d.dims, std::move(even)), exact(d.dims, levelReads(d.dims, level, d.nearest));
+            SlabGather<RangeCell> ranges(d.dims, rangeReads(d.dims));
+            const size_t slice = size_t(d.dims[0]) * size_t(d.dims[1]);
+            const int chunk = std::max(d.slabDepth, 1);
+            int depth = int(std::clamp<size_t>(kSlabSamples / slice, 1, size_t(d.dims[2])));
+            if (depth > chunk) depth -= depth % chunk;
+            std::vector<float> slab(size_t(depth) * slice);
+            std::vector<uint8_t> holes(size_t(depth), 0);
+            for (int z = 0; z < d.dims[2]; z += depth) {
+                const int now = std::min(depth, d.dims[2] - z);
+                if (!d.read({0, 0, z}, {d.dims[0], d.dims[1], now}, std::span(slab).first(size_t(now) * slice))) return nullptr;
+                over.begin(z, now);
+                exact.begin(z, now);
+                ranges.begin(z, now);
+                parallelFor(size_t(now), [&](const size_t k) {
+                    const float* const from = slab.data() + k * slice;
+                    over.reduce(int(k), from);
+                    exact.reduce(int(k), from);
+                    ranges.reduce(int(k), from);
+                    if (!holes[k]) holes[k] = std::all_of(from, from + slice, [](const float v) { return std::isfinite(v); }) ? 0 : 1;
+                });
+                d.gaps = d.gaps || std::find(holes.begin(), holes.end(), 1) != holes.end();
+                over.merge([&](const int out, const std::vector<MeanCell>& cells) { storeMeans(over.reads(), out, cells, *overview, gaps); });
+                exact.merge([&](const int out, const std::vector<MeanCell>& cells) { storeMeans(exact.reads(), out, cells, coarse, coarseGaps); });
+                ranges.merge(storeRanges);
+            }
         }
         settleGaps(*overview, std::move(gaps));
         settleGaps(coarse, std::move(coarseGaps));
@@ -281,7 +362,6 @@ namespace vis
             Volume3D next = nextLevel(d.coarse.back(), d.nearest);
             d.coarse.push_back(std::move(next));
         }
-        d.gaps = std::any_of(holes.begin(), holes.end(), [](const uint8_t h) { return h != 0; });
         d.min = std::numeric_limits<float>::infinity();
         d.max = -d.min;
         for (size_t b = 0; b < d.ranges.size(); ++b) {

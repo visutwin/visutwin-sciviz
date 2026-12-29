@@ -13,6 +13,7 @@
 //
 #pragma once
 
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -32,9 +33,18 @@ namespace vis
         /// The box lies within dims. Called from worker threads, possibly several at once.
         [[nodiscard]] virtual bool read(const Vec3i& first, const Vec3i& count, std::span<float> out) const = 0;
 
+        /// A box as read() fills it, and its first sample and size.
+        using Take = std::function<void(const Vec3i& first, const Vec3i& count, const float* samples)>;
+
+        /// For a source kept in another order than the volume's: hands the whole over once in boxes of
+        /// any order. A sample that is not missing is in one of them, and NaN in any others. Boxes taken
+        /// at the same time are over `apart` samples from each other along x or y. False when it fails.
+        [[nodiscard]] virtual bool sweep(int /*apart*/, const Take& /*take*/) const { return false; }
+
         Vec3i dims{0, 0, 0};            ///< At full resolution.
         Domain3D domain{};
         int slabDepth = 1;              ///< Slices along z best read together (a file's chunks).
+        bool sweeps = false;            ///< makeOverview() goes by sweep(), not by slabs along z.
         bool nearest = false;           ///< Values name kinds: coarser samples are single ones, not means.
 
         // Filled in by makeOverview().

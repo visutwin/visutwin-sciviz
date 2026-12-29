@@ -72,7 +72,8 @@ namespace vis::io
         /// readNetcdf() does not keep a variable of more samples in memory: the volume is a coarser
         /// one of at most this many, and VolumeRender reads the rest from the file as the view needs
         /// it (volumeDetail.h). The file is read through once and stays open, and about as much
-        /// memory again is used. Only for evenly spaced data of three axes; other data fails. 0: always read whole.
+        /// memory again is used. Curved and uneven grids are resampled as they are read, at about
+        /// their own resolution (columnVolume.h); a flat map fails. 0: always read whole.
         size_t maxSamples = 0;
     };
 

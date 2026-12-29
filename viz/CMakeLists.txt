@@ -37,6 +37,7 @@ target_include_directories(visutwin-viz-insitu
 # included and used, nothing to link); these are compiled once here instead of in every file
 # that includes them. Nothing of the engine: the CPU unit tests link it, and so does visutwin-viz.
 add_library(visutwin-viz-core STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/columnVolume.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/contourExtractor3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/cuttingPlane3d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/flyingEdges3d.cpp

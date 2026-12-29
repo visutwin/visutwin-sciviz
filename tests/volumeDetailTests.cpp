@@ -12,10 +12,13 @@
 #include <memory>
 #include <random>
 #include <set>
+#include <span>
+#include <string>
 #include <utility>
 
 #include "support/check.h"
 #include "viz/algorithms/brickSelection.h"
+#include "viz/algorithms/columnVolume.h"
 #include "viz/algorithms/volumeOverview.h"
 
 using namespace vis;
@@ -45,6 +48,69 @@ namespace
         Volume3D volume;
         mutable std::atomic<int> reads{0};
         bool broken = false;
+    };
+
+    /// Columns over a turned grid, on ground that rises to a third of the height; some have no place.
+    struct Hills final : ColumnSource
+    {
+        explicit Hills(const bool falling) : down(falling)
+        {
+            dims = {70, 55, 23};
+            for (int j = 0; j < dims[1]; ++j) for (int i = 0; i < dims[0]; ++i) {
+                const bool gone = i > 50 && j < 12;
+                x.push_back(gone ? NAN : 1000.0 + 0.9 * i - 0.4 * j);
+                y.push_back(0.4 * i + 0.9 * j + 0.003 * i * j);
+            }
+        }
+
+        [[nodiscard]] double height(const int i, const int j, const int k) const
+        {
+            const double ground = 30.0 * std::exp(-0.004 * ((i - 30) * (i - 30) + (j - 25) * (j - 25)));
+            const double t = double(down ? dims[2] - 1 - k : k) / (dims[2] - 1);
+            return ground + (100.0 - ground) * t * t;
+        }
+        [[nodiscard]] static float value(const int i, const int j, const int k)
+        {
+            return i % 17 == 3 && k > 8 && j > 30 ? NAN : float(std::sin(0.3 * i) + 0.1 * j + 0.2 * k);
+        }
+
+        template <class T, class Of>
+        void each(const Vec3i& first, const Vec3i& count, const std::span<T> out, const Of& of) const
+        {
+            size_t n = 0;
+            for (int k = 0; k < count[2]; ++k) for (int j = 0; j < count[1]; ++j) for (int i = 0; i < count[0]; ++i) {
+                out[n++] = T(of(first[0] + i, first[1] + j, first[2] + k));
+            }
+        }
+        [[nodiscard]] bool heights(const Vec3i& first, const Vec3i& count, const std::span<double> out) const override
+        {
+            each(first, count, out, [&](const int i, const int j, const int k) { return bent && k == 7 ? 500.0 : height(i, j, k); });
+            return true;
+        }
+        [[nodiscard]] bool values(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+        {
+            each(first, count, out, value);
+            read += out.size();
+            return !broken;
+        }
+
+        [[nodiscard]] CurvilinearScalarField3D grid(const Vec3d& origin) const
+        {
+            CurvilinearScalarField3D g;
+            g.dims = dims;
+            g.domain.origin = origin;
+            const Hills own(down);
+            for (int k = 0; k < dims[2]; ++k) for (int j = 0; j < dims[1]; ++j) for (int i = 0; i < dims[0]; ++i) {
+                const size_t c = size_t(j) * size_t(dims[0]) + size_t(i);
+                g.positions.push_back({float(own.x[c] - origin[0]), float(own.y[c] - origin[1]), float(height(i, j, k) - origin[2])});
+                g.values.push_back(value(i, j, k));
+            }
+            g.updateDomain();
+            return g;
+        }
+
+        bool down, bent = false, broken = false;
+        mutable std::atomic<size_t> read{0};
     };
 
     Volume3D noise(const Vec3i dims, const bool gaps)
@@ -125,6 +191,60 @@ int main()
         bool holds = wide.size() == exact.size();
         for (size_t i = 0; holds && i < wide.size(); ++i) holds = wide.lo[i] <= exact.lo[i] && wide.hi[i] >= exact.hi[i];
         check(holds, "ranges over other cells leave nothing out");
+    }
+
+    for (const bool down : {false, true}) {
+        std::cout << (down ? "\nthe same, downwards\n" : "\na grid of columns, against the whole of it resampled\n");
+        std::string error;
+        const size_t layer = 70 * 55;
+        for (const Resampling how : {Resampling::Linear, Resampling::Nearest}) for (const size_t layers : {size_t(1), size_t(5), size_t(40)}) {
+            auto source = std::make_shared<Hills>(down);
+            source->atOnce = layers * layer;
+            source->layerDepth = 2;
+            const auto detail = columnVolume(source, {}, how, error);
+            if (!check(detail != nullptr, std::to_string(layers) + " layers at a time" + (error.empty() ? "" : ": " + error))) continue;
+            const auto grid = source->grid(detail->domain.origin);
+            const Vec3i own = resampleDims(grid, size_t{1} << 38);     // to rounding
+            check(detail->dims[0] == own[0] && detail->dims[1] == own[1] && std::abs(detail->dims[2] - own[2]) <= 1 &&
+                detail->domain.max == grid.domain.max && detail->domain.min == grid.domain.min, "  its size and box");
+            const auto whole = resampleToVolume(grid, detail->dims, how);
+            const auto overview = makeOverview(detail, whole->data.size() / 7);
+            if (!check(overview && detail->coarseLevel == 1, "  gone through")) continue;
+            check(source->read == layer * 23, "  each value once");
+            const auto reads = detail_bricks::levelReads(whole->dims, 1, detail->nearest);
+            const Volume3D means = detail_bricks::meansOf(*whole, reads, levelDims(whole->dims, 1));
+            const VolumeRangeGrid ranges = brickRanges(*whole);
+            check(sameValues(detail->coarse[0], means, 1.0e-5f) && detail->ranges.lo == ranges.lo && detail->ranges.hi == ranges.hi && detail->gaps,
+                "  the means and ranges of the whole");
+            check(how == Resampling::Nearest || sameValues(*overview, coarseVolume(*whole, 2), 1.0e-5f), "  the overview");
+            source->read = 0;
+            std::mt19937 rng(9);
+            bool same = true;
+            size_t asked = 0;
+            for (int n = 0; n < 60 && same; ++n) {
+                Vec3i first, count;
+                for (size_t a = 0; a < 3; ++a) {
+                    first[a] = int(rng() % unsigned(whole->dims[a]));
+                    count[a] = 1 + int(rng() % unsigned(std::min(whole->dims[a] - first[a], 20)));
+                }
+                std::vector<float> box(size_t(count[0]) * size_t(count[1]) * size_t(count[2]));
+                asked += layer * 23;
+                same = detail->read(first, count, box);
+                for (size_t i = 0; same && i < box.size(); ++i) {
+                    const size_t at = whole->index(first[0] + int(i % size_t(count[0])), first[1] + int(i / size_t(count[0]) % size_t(count[1])),
+                        first[2] + int(i / (size_t(count[0]) * size_t(count[1]))));
+                    same = whole->isMissing(at) ? std::isnan(box[i]) : box[i] == whole->data[at];
+                }
+            }
+            check(same && source->read < asked / 20, "  boxes out of it, from a few of its samples");
+        }
+        auto source = std::make_shared<Hills>(down);
+        source->broken = true;
+        const auto unread = columnVolume(source, {}, Resampling::Linear, error);
+        check(unread && !makeOverview(unread, 1000), "no overview when its values cannot be read");
+        source = std::make_shared<Hills>(down);
+        source->bent = true;
+        check(!columnVolume(source, {}, Resampling::Linear, error) && error.find("neither") != std::string::npos, "heights that turn back are refused");
     }
 
     std::cout << "\nwhat cannot be read\n";

@@ -23,6 +23,7 @@
 #include "support/check.h"
 #include "support/plainHdf5Fixture.h"
 #include "viz/algorithms/resampleGrid3d.h"
+#include "viz/algorithms/volumeOverview.h"
 #include "viz/algorithms/volumeBricks.h"
 #include "viz/io/netcdfFiles.h"
 #include "viz/volumeDetail.h"
@@ -783,17 +784,152 @@ int main()
             check(equal, "  a box out of its middle");
             check(!readNetcdf(file(name), {.variable = "temp", .maxSamples = 10'000'000}).value->volume->detail, "  read whole when it is not too large");
         }
+    }
+
+    std::cout << "\ncurved and uneven grids read in parts\n";
+    {
+        // Against the whole file resampled to the same samples.
+        const auto compare = [&](const std::string& name, const NetcdfSelection& select, const char* what) {
+            const auto whole = readNetcdf(file(name), select);
+            NetcdfSelection some = select;
+            some.maxSamples = 400;
+            const auto parts = readNetcdf(file(name), some);
+            if (!check(whole && parts && parts.value->volume && parts.value->volume->detail, std::string(what) + (parts ? "" : ": " + parts.error))) return;
+            const Volume3D& coarse = *parts.value->volume;
+            const VolumeDetail& detail = *coarse.detail;
+            const Resampling how = whole.value->categories ? Resampling::Nearest : Resampling::Linear;
+            const auto all = whole.value->curvilinearScalars ? resampleToVolume(*whole.value->curvilinearScalars, detail.dims, how)
+                                                             : resampleToVolume(*whole.value->rectilinearScalars, detail.dims, how);
+            if (!check(all != nullptr, "  the whole")) return;
+            std::vector<float> box(all->data.size());
+            size_t wrong = 0, present = 0;
+            const float slack = 1.0e-4f * (all->valueRange().second - all->valueRange().first);
+            if (check(detail.read({0, 0, 0}, detail.dims, box), "  read")) {
+                for (size_t i = 0; i < box.size(); ++i) {
+                    present += std::isfinite(box[i]);
+                    wrong += all->isMissing(i) == std::isfinite(box[i]) || (!all->isMissing(i) && std::abs(all->data[i] - box[i]) > slack);
+                }
+            }
+            check(present > 20 && wrong == 0, "  the samples of the whole file resampled (" + std::to_string(wrong) + " of " + std::to_string(box.size()) + " differ)");
+            const Volume3D means = nextLevel(*all, detail.nearest);
+            bool same = detail.coarseLevel > 1 || means.dims == detail.coarse[0].dims;
+            for (size_t i = 0; detail.coarseLevel == 1 && same && i < means.data.size(); ++i) {
+                same = means.isMissing(i) == detail.coarse[0].isMissing(i) && (means.isMissing(i) || std::abs(means.data[i] - detail.coarse[0].data[i]) <= slack);
+            }
+            const auto [lo, hi] = all->valueRange();
+            check(same && std::abs(detail.min - lo) <= slack && std::abs(detail.max - hi) <= slack, "  its means and range");
+            const auto near = [](const double a, const double b) { return std::abs(a - b) < 1.0e-3 * (1.0 + std::abs(b)); };
+            bool placed = coarse.axisNames == whole.value->axisNames && parts.value->zDown == whole.value->zDown;
+            for (size_t a = 0; a < 3; ++a) {
+                placed = placed && near(coarse.domain.origin[a] + coarse.domain.min[a], all->domain.origin[a] + all->domain.min[a]) &&
+                         near(coarse.domain.origin[a] + coarse.domain.max[a], all->domain.origin[a] + all->domain.max[a]);
+            }
+            check(placed, "  over the same box");
+        };
+        constexpr int nx = 24, ny = 20, nz = 9;
+        {
+            const Writer w("sea.nc");
+            const int z = w.dim("s_rho", nz), y = w.dim("eta_rho", ny), x = w.dim("xi_rho", nx), yu = w.dim("eta_u", ny), xu = w.dim("xi_u", nx - 1);
+            const int s = w.var("s_rho", NC_DOUBLE, {z}), cs = w.var("cs", NC_DOUBLE, {z}), hc = w.var("hc", NC_DOUBLE, {}), h = w.var("h", NC_DOUBLE, {y, x}),
+                      e = w.var("zeta", NC_DOUBLE, {y, x}), lon = w.var("lon_rho", NC_DOUBLE, {y, x}), lat = w.var("lat_rho", NC_DOUBLE, {y, x}),
+                      lonu = w.var("lon_u", NC_DOUBLE, {yu, xu}), latu = w.var("lat_u", NC_DOUBLE, {yu, xu}), t = w.var("temp", NC_FLOAT, {z, y, x}),
+                      u = w.var("u", NC_FLOAT, {z, yu, xu}), kind = w.var("kind", NC_INT, {z, y, x});
+            w.att(s, "standard_name", "ocean_s_coordinate_g2");
+            w.att(s, "formula_terms", "s: s_rho C: cs eta: zeta depth: h depth_c: hc");
+            for (const int c : {lon, lonu}) w.att(c, "units", "degrees_east");
+            for (const int c : {lat, latu}) w.att(c, "units", "degrees_north");
+            w.att(t, "coordinates", "lon_rho lat_rho");
+            w.att(kind, "coordinates", "lon_rho lat_rho");
+            w.att(kind, "flag_meanings", "sand rock water");
+            w.att(u, "coordinates", "lon_u lat_u");
+            w.att(t, "_FillValue", NC_FLOAT, {1.0e30});
+            const size_t chunks[3] = {4, 7, 24};
+            ok(nc_def_var_chunking(w.id, t, NC_CHUNKED, chunks));
+            w.end();
+            std::vector<double> d[12];
+            const auto place = [](const double i, const double j, std::vector<double>& a, std::vector<double>& b) {
+                a.push_back(10.0 + 0.0866 * i - 0.05 * j + 0.002 * j * j);
+                b.push_back(50.0 + 0.05 * i + 0.0866 * j);
+            };
+            for (int k = 0; k < nz; ++k) {
+                const double level = (k + 0.5) / nz - 1.0;
+                d[0].push_back(level);
+                d[1].push_back(-level * level);
+                for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+                    d[6].push_back(i > 15 && j < 4 ? 1.0e30 : std::sin(0.4 * i) + 0.2 * j + 0.3 * k);
+                    d[7].push_back((i / 5 + j / 4 + k / 3) % 3);
+                    if (i + 1 < nx) d[8].push_back(0.1 * i * j - k);
+                    if (k > 0) continue;
+                    d[2].push_back(40.0 + 30.0 * i + 5.0 * j);
+                    d[3].push_back(0.05 * i);
+                    place(i, j, d[4], d[5]);
+                    if (i + 1 < nx) place(i + 0.5, j, d[9], d[10]);
+                }
+            }
+            w.put(s, d[0]);
+            w.put(cs, d[1]);
+            w.put(hc, {20});
+            w.put(h, d[2]);
+            w.put(e, d[3]);
+            w.put(lon, d[4]);
+            w.put(lat, d[5]);
+            w.put(lonu, d[9]);
+            w.put(latu, d[10]);
+            w.put(t, d[6]);
+            w.put(kind, d[7]);
+            w.put(u, d[8]);
+        }
+        compare("sea.nc", {.variable = "temp"}, "ROMS, with gaps");
+        compare("sea.nc", {.variable = "u"}, "  at the cells' sides");
+        compare("sea.nc", {.variable = "kind"}, "  kinds");
+        {
+            const Writer w("air.nc");
+            const int t = w.dim("Time", 2), z = w.dim("bottom_top", nz), y = w.dim("south_north", ny), x = w.dim("west_east", nx), zs = w.dim("bottom_top_stag", nz + 1),
+                      xs = w.dim("west_east_stag", nx + 1);
+            const int lon = w.var("XLONG", NC_FLOAT, {t, y, x}), lat = w.var("XLAT", NC_FLOAT, {t, y, x}), ph = w.var("PH", NC_FLOAT, {t, zs, y, x}),
+                      phb = w.var("PHB", NC_FLOAT, {t, zs, y, x}), warm = w.var("T", NC_FLOAT, {t, z, y, x}), u = w.var("U", NC_FLOAT, {t, z, y, xs}),
+                      up = w.var("W", NC_FLOAT, {t, zs, y, x});
+            w.end();
+            std::vector<double> d[7];
+            for (int s = 0; s < 2; ++s) for (int k = 0; k <= nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i <= nx; ++i) {
+                if (k < nz) d[5].push_back(i * 0.3 + std::cos(0.3 * j) + s);
+                if (i == nx) continue;
+                if (k < nz) d[4].push_back(std::sin(0.3 * i + s) * k + j);
+                d[2].push_back(9.81 * (5.0 * s + 2.0 * i));
+                d[3].push_back(9.81 * (60.0 * k * (k + 1) + 300.0 * std::exp(-0.02 * ((i - 12) * (i - 12) + (j - 9) * (j - 9)))));
+                d[6].push_back(k * 0.5 + 0.1 * i);
+                if (k > 0) continue;
+                d[0].push_back(-90.0 + 0.1 * i + 0.01 * j);
+                d[1].push_back(40.0 + 0.1 * j - 0.01 * i);
+            }
+            w.put(lon, d[0]);
+            w.put(lat, d[1]);
+            w.put(ph, d[2]);
+            w.put(phb, d[3]);
+            w.put(warm, d[4]);
+            w.put(u, d[5]);
+            w.put(up, d[6]);
+        }
+        compare("air.nc", {.variable = "T", .step = 1}, "WRF");
+        compare("air.nc", {.variable = "U"}, "  staggered along x");
+        compare("air.nc", {.variable = "W"}, "  staggered along z");
+        check(!readNetcdf(file("air.nc"), {.variable = "T", .maxSamples = 100'000}).value->volume, "  read whole when it is not too large");
         {
             const Writer w("uneven.nc");
-            const int k = w.dim("depth", 3), j = w.dim("lat", 20), i = w.dim("lon", 20);
-            const int vz = w.var("depth", NC_DOUBLE, {k});
-            w.var("temp", NC_FLOAT, {k, j, i});
+            const int k = w.dim("depth", 6), j = w.dim("lat", 20), i = w.dim("lon", 20);
+            const int vz = w.var("depth", NC_DOUBLE, {k}), vy = w.var("lat", NC_DOUBLE, {j}), v = w.var("temp", NC_FLOAT, {k, j, i});
+            w.var("map", NC_FLOAT, {j, i});
             w.end();
-            w.put(vz, {0.0, 1.0, 5.0});
+            std::vector<double> y;
+            for (int n = 0; n < 20; ++n) y.push_back(50.0 - n - 0.02 * n * n);
+            w.put(vz, {0.0, 1.0, 5.0, 12.0, 14.0, 30.0});
+            w.put(vy, y);
+            w.put(v, numbered(2400));
         }
-        const auto uneven = readNetcdf(file("uneven.nc"), {.variable = "temp", .maxSamples = 100});
-        check(!uneven && has(uneven.error, "not evenly spaced"), "uneven data over the limit is refused");
-        check(readNetcdf(file("uneven.nc"), {.variable = "temp", .coordinates = false, .maxSamples = 100}).value != nullptr, "but not by sample numbers");
+        compare("uneven.nc", {.variable = "temp"}, "uneven axes, falling latitudes");
+        const auto flat = readNetcdf(file("uneven.nc"), {.variable = "map", .maxSamples = 100});
+        check(!flat && has(flat.error, "flat"), "a flat map over the limit is refused");
+        check(readNetcdf(file("uneven.nc"), {.variable = "temp", .coordinates = false, .maxSamples = 100}).value->volume != nullptr, "by sample numbers");
     }
 
     std::filesystem::remove_all(dir);
