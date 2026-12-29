@@ -647,6 +647,42 @@ vt_status vtv_entity_set_volume(vt_engine* engine, const vt_entity entity, const
     });
 }
 
+vt_status vtv_entity_set_blend(vt_engine* engine, const vt_entity entity, const vtv_volume next, const float alpha)
+{
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
+            return status;
+        }
+        Engine* native = nullptr;
+        nativeEngine(engine, native);
+        Entity* e = native->entityById(EntityId{entity});
+        if (!e) {
+            return fail(VT_ERROR_NOT_FOUND, "no entity " + std::to_string(entity) + " in this engine");
+        }
+        auto* render = viz<vis::VolumeRender>(*e);
+        auto* slice = viz<vis::Slice>(*e);
+        if (!render && !slice) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender or slice");
+        }
+        if (!std::isfinite(alpha)) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "alpha is not a number");
+        }
+        std::shared_ptr<vis::Volume3D> source;
+        if (next != 0) {
+            const std::lock_guard lock(enginesMutex);
+            const auto it = volumes->volumes.find(next);
+            if (it == volumes->volumes.end()) {
+                return fail(VT_ERROR_NOT_FOUND, "no volume " + std::to_string(next) + " in this engine");
+            }
+            source = it->second;
+        }
+        if (render) render->setBlend(source, alpha);
+        if (slice) slice->setBlend(source, alpha);
+        return VT_OK;
+    });
+}
+
 namespace
 {
     /// A file's scalars as a uniform volume: its own, or its rectilinear or curvilinear grid's

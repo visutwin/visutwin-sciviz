@@ -38,6 +38,7 @@
 #include "support/mixedGrid.h"
 #include "platform/graphics/vertexBuffer.h"
 #include "viz/algorithms/glyphGenerator3d.h"
+#include "viz/algorithms/volumeOverview.h"
 #include "viz/bridge/dataHandle.h"
 #include "viz/bridge/sensorGlyphBridge.h"
 #include "viz/bridge/sharedVolumeTexture.h"
@@ -954,6 +955,42 @@ int main()
             engine->update(frame);
             check(render->volume() == c && !render->blendVolume() && near(render->valueMax(), 3.0f, 1e-5f),
                 "on a frame's own time, that frame alone");
+
+            // Read in parts, the frame to come is there ahead of its time while playing.
+            struct Even final : VolumeDetail
+            {
+                explicit Even(const float v) : value(v) { dims = {70, 40, 40}; domain = {{0, 0, 0}, {7, 4, 4}}; }
+                [[nodiscard]] bool read(const Vec3i&, const Vec3i&, const std::span<float> out) const override
+                {
+                    std::fill(out.begin(), out.end(), value);
+                    return true;
+                }
+                float value;
+            };
+            auto parts = std::make_shared<TimeSeries<Volume3D>>();
+            std::vector<std::shared_ptr<Volume3D>> steps;
+            for (int i = 0; i < 3; ++i) {
+                steps.push_back(makeOverview(std::make_shared<Even>(float(i)), 20000));
+                parts->push(double(i), steps.back());
+            }
+            cloudSource->setVolumes(parts);
+            cloudSource->setInterpolate(false);
+            cloudSource->setLoop(true);
+            const auto coming = [&](const double time, const float speed, const bool playing) {
+                cloudSource->setTime(static_cast<float>(time));
+                cloudSource->setSpeed(speed);
+                cloudSource->setPlaying(playing);
+                engine->update(frame);
+                engine->update(frame);
+                return render->blendVolume();
+            };
+            check(steps[0] && coming(0.2, 0.01f, true) == steps[1] && render->volume() == steps[0] && render->blendAlpha() == 0.0f,
+                "of frames read in parts the next is read ahead");
+            check(coming(1.2, 0.01f, true) == steps[0] && coming(1.5, -0.01f, true) == steps[0] && coming(0.5, -0.01f, true) == steps[1],
+                "round the end of a loop, whose last frame takes no time, and backwards");
+            cloudSource->setLoop(false);
+            check(coming(1.2, 0.01f, true) == steps[2] && !coming(1.2, 0.01f, false), "to the last without one, and not when paused");
+            cloudSource->setPlaying(false);
         }
         write(*e, "timeSeries.interpolate", false);
 

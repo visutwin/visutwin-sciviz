@@ -68,6 +68,18 @@ namespace vis
         return mixed.data ? mixed.data : pair.from;
     }
 
+    std::shared_ptr<const Volume3D> TimeSeriesSource::comingVolume() const
+    {
+        const auto frames = _volumes->frames();
+        if (!_playing || _speed == 0.0f || frames.size() < 2) {
+            return nullptr;
+        }
+        const size_t at = TimeSeries<Volume3D>::bracket(frames, _time).lower, last = frames.size() - 1;
+        // In a loop the last frame has no time of its own.
+        if (_speed > 0.0f) return at + 1 < last || (at < last && !_loop) ? frames[at + 1].data : _loop ? frames[0].data : nullptr;
+        return at > 0 ? frames[at - 1].data : _loop ? frames[last - 1].data : nullptr;
+    }
+
     void TimeSeriesSource::initialize() { refresh(); }
 
     void TimeSeriesSource::update(const float dt)
@@ -143,7 +155,8 @@ namespace vis
             // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
             if (auto* s = scriptOf<VolumeRender>(*e)) {
                 s->setVolume(pair.from);
-                s->setBlend(pair.to, pair.alpha);
+                // One read in parts needs its bricks before its turn.
+                s->setBlend(pair.to || !pair.from || !pair.from->detail ? pair.to : comingVolume(), pair.alpha);
             }
             if (auto* s = scriptOf<Slice>(*e)) {
                 s->setVolume(pair.from);

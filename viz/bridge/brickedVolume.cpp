@@ -112,6 +112,7 @@ namespace vis
         next->domain = packed->plan.volume->domain;
         next->dims = packed->plan.volume->dims;
         next->counts = packed->plan.ranges.cells;
+        next->planes = next->counts[2];
         next->level = packed->plan.level;
         next->bricks = packed->plan.bricks.size();
         next->bytes = packed->bricks.texels.size();

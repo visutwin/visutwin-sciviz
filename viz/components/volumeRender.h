@@ -108,7 +108,10 @@ namespace vis
 
         /// Draws `alpha` (0-1) of the way from the volume to `next`, as between two frames of a
         /// time series: mixed in the shader from the two textures, so moving alpha uploads
-        /// nothing. Null, 0, a volume sampled otherwise or one drawn from bricks draws the volume alone.
+        /// nothing. Null, 0, a volume sampled otherwise or one cut into bricks draws the volume alone.
+        /// Two volumes read in parts (volumeDetail.h) share textureBudget and brickMemory, and with
+        /// alpha 0 the bricks of `next` are read ahead: once computing() is false, setVolume(next)
+        /// shows it as sharp.
         void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
         [[nodiscard]] float blendAlpha() const { return _alpha; }
@@ -338,6 +341,8 @@ namespace vis
     private:
         void syncTextures();
         [[nodiscard]] bool blending() const;
+        /// As blending(), whatever the alpha.
+        [[nodiscard]] bool blendable() const;
         void syncRange();
         void syncOccupancy();
         void syncBricks();

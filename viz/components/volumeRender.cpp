@@ -482,8 +482,16 @@ namespace vis
 
     bool VolumeRender::blending() const
     {
-        return !_bricks && !_streamed && _volume && _volume->valid() && _next && _alpha > 0.0f && _next != _volume && _next->valid() &&
-               _next->dims == _volume->dims;
+        return _alpha > 0.0f && blendable();
+    }
+
+    bool VolumeRender::blendable() const
+    {
+        if (_bricks || !_volume || !_volume->valid() || !_next || _next == _volume || !_next->valid() || _next->dims != _volume->dims) {
+            return false;
+        }
+        if (_volume->detail) return _next->detail && StreamedBricks::alike(*_volume->detail, *_next->detail);
+        return !_streamed && !_next->detail;
     }
 
     void VolumeRender::syncRange()
@@ -780,7 +788,7 @@ namespace vis
             _uploadedVersion = _volume->version;
         }
         // The next frame's texture: the one a later pair draws as its own, so each frame uploads once.
-        const bool mixing = blending();
+        const bool mixing = blending() && !_streamed;
         if (mixing && (_uploadedNext != _next.get() || _uploadedNextVersion != _next->version)) {
             auto uploaded = sharedVolumeTexture(_next, device, _precision);
             _material->setComponentTexture(kNextSlot, uploaded ? uploaded->texture.get() : nullptr);
@@ -965,7 +973,7 @@ namespace vis
                 std::swap(_ranges[0], _nextRanges);
             }
             if (next && (_nextRanges.volume != next || _nextRanges.version != next->version || _nextRanges.grid.cells != cells)) {
-                _nextRanges = {next, next->version, volumeRangeGrid(*next, cells)};
+                _nextRanges = {next, next->version, next->detail ? detailRangeGrid(*next->detail, cells) : volumeRangeGrid(*next, cells)};
             }
             for (Marked& m : marked) {
                 Ranges& ranges = _ranges[m.ranges];
@@ -1136,7 +1144,7 @@ namespace vis
         if (streamed) {
             if (!_streamed) _streamed = std::make_unique<StreamedBricks>();
             const auto memory = static_cast<size_t>(static_cast<double>(_brickMemory) * 1048576.0);
-            _streamed->update({_volume->detail, _precision, budget, memory, look(), brickView()}, device);
+            _streamed->update({_volume->detail, blendable() ? _next->detail : nullptr, blending(), _precision, budget, memory, look(), brickView()}, device);
             _drawBricks = shownBricks() != nullptr;
         } else if (cut) {
             if (!_bricks) _bricks = std::make_unique<BrickedVolume>();
@@ -1848,7 +1856,7 @@ namespace vis
             d.clipMin[a] = clipped.min[a];
             d.clipMax[a] = clipped.max[a];
         }
-        d.clipMax[3] = blending() && _nextTexture ? _alpha : 0.0f;
+        d.clipMax[3] = blending() && (_nextTexture || _streamed) ? _alpha : 0.0f;
         // The quad covers the screen, so report the volume's box instead (for framing and C API bounds).
         if (auto* render = entity()->findComponent<RenderComponent>()) {
             BoundingBox local;
@@ -1917,6 +1925,10 @@ namespace vis
         if (_drawBricks) {
             const BrickedVolume::Shown& shown = *shownBricks();
             decodeWith(0, shown.decode);
+            decodeWith(1, shown.nextDecode);
+            d.decode[0][3] = static_cast<float>(shown.firstPlane);
+            d.decode[1][3] = static_cast<float>(shown.nextPlane);
+            d.brickAtlas[3] = 1.0f / static_cast<float>(shown.planes);
             for (size_t a = 0; a < 3; ++a) {
                 d.bricks[a] = static_cast<float>(shown.counts[a]);
                 d.brickAtlas[a] = 1.0f / static_cast<float>(shown.atlasTexels[a]);

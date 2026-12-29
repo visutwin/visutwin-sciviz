@@ -718,6 +718,145 @@ static int writeSea(const char* path)
     return (nc_close(id) | status) == NC_NOERR;
 }
 
+/* Three steps of a braid that moves and fades. */
+static int writeSteps(const char* path, size_t nx, size_t ny, size_t nz)
+{
+    int id, var, dims[4], bad;
+    size_t t, x, y, z, i = 0;
+    int s;
+    float* data = (float*)malloc(sizeof(float) * 3 * nx * ny * nz);
+    for (t = 0; t < 3; ++t) for (z = 0; z < nz; ++z) for (y = 0; y < ny; ++y) for (x = 0; x < nx; ++x, ++i) {
+        float most = 0.0f;
+        for (s = 0; s < 3; ++s) {
+            const float turn = 0.03f * (float)x + 2.0944f * (float)s + 0.5f * (float)t;
+            const float dy = (float)y / (float)(ny - 1) - 0.5f - 0.28f * cosf(turn);
+            const float dz = (float)z / (float)(nz - 1) - 0.5f - 0.28f * sinf(turn);
+            most = fmaxf(most, (1.0f - sqrtf(dy * dy + dz * dz) / 0.2f) * (0.75f + 0.25f * sinf(0.4f * (float)x)));
+        }
+        data[i] = most * (1.0f - 0.25f * (float)t);
+    }
+    if (nc_create(path, NC_CLOBBER | NC_NETCDF4, &id) != NC_NOERR) return 0;
+    bad = nc_def_dim(id, "time", 3, &dims[0]) | nc_def_dim(id, "z", nz, &dims[1]) | nc_def_dim(id, "y", ny, &dims[2]) |
+        nc_def_dim(id, "x", nx, &dims[3]);
+    bad |= nc_def_var(id, "braid", NC_FLOAT, 4, dims, &var) | nc_enddef(id) | nc_put_var_float(id, var, data) | nc_close(id);
+    free(data);
+    return bad == NC_NOERR;
+}
+
+static void blendedSteps(void)
+{
+    const char* path = getenv("VISUTWIN_VIZ_FLOAT_FILTER") ? "viz-capi-steps-blend.nc" : "viz-capi-steps.nc";
+    static const char* const precisions[] = {"full", "half", "normalized8"};
+    scene s;
+    vtv_netcdf file = 0;
+    vtv_netcdf_read_desc desc;
+    vtv_volume whole[3] = {0, 0, 0}, parts[3] = {0, 0, 0};
+    vt_entity cloud;
+    uint8_t *full = (uint8_t*)malloc(BYTES), *other = (uint8_t*)malloc(BYTES);
+    int32_t computing = 1, level = 0, quit = 0;
+    uint32_t w, h;
+    int i, k, most, ok = 1;
+    double apart, alone;
+
+    printf("\nbetween two steps read as they are drawn\n");
+    if (!writeSteps(path, 700, 70, 70)) {
+        check(0, "the test file is written");
+        return;
+    }
+    if (!start(&s, (vt_vec3){150, 35, 130})) return;
+    vt_set_float(s.engine, s.camera, property("camera.farClip"), 5000.0f);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    ok = vtv_netcdf_open(s.engine, path, &file) == VT_OK;
+    for (i = 0; i < 3 && ok; ++i) {
+        desc.step = i;
+        desc.max_samples = 0;
+        ok = vtv_netcdf_read_volume(s.engine, file, &desc, &whole[i]) == VT_OK;
+        desc.max_samples = 100000;
+        ok = ok && vtv_netcdf_read_volume(s.engine, file, &desc, &parts[i]) == VT_OK;
+    }
+    check(ok, "three steps, whole and in parts");
+    if (!ok) return;
+    cloud = cloudOf(&s, whole[0]);
+    vt_set_float(s.engine, cloud, property("volumeRender.density"), 0.3f);
+    vt_set_int(s.engine, cloud, property("volumeRender.steps"), 1500);
+    for (k = 0; k < 3; ++k) {
+        vt_set_text(s.engine, cloud, property("volumeRender.precision"), precisions[k]);
+        vtv_entity_set_volume(s.engine, cloud, whole[0]);
+        check(vtv_entity_set_blend(s.engine, cloud, whole[1], 0.5f) == VT_OK, "halfway to the next");
+        draw(&s, full, "steps-whole");
+        vtv_entity_set_volume(s.engine, cloud, parts[0]);
+        vtv_entity_set_blend(s.engine, cloud, 0, 0.0f);
+        draw(&s, other, "steps-alone");
+        alone = difference(full, other, &most);
+        vtv_entity_set_blend(s.engine, cloud, parts[1], 0.5f);
+        draw(&s, other, "steps-parts");
+        vt_get_int(s.engine, cloud, property("volumeRender.brickLevel"), &level);
+        apart = difference(full, other, &most);
+        printf("  %s: differs by %.2f on average, %d at most; the first step alone by %.2f\n", precisions[k], apart, most, alone);
+        check(level == 0 && apart < 1.5 && alone > 3.0 * apart, "mixed as the volumes in memory are");
+    }
+    vt_set_text(s.engine, cloud, property("volumeRender.precision"), "full");
+
+    /* On to the next step, its bricks read before. */
+    for (i = 0; i < 2; ++i) {
+        const int from = i == 0 ? 1 : 0, to = i == 0 ? 2 : 1;   /* ahead, then a step back and on again */
+        vtv_entity_set_volume(s.engine, cloud, whole[to]);
+        vtv_entity_set_blend(s.engine, cloud, 0, 0.0f);
+        draw(&s, full, "steps-next-whole");
+        vtv_entity_set_volume(s.engine, cloud, parts[from]);
+        vtv_entity_set_blend(s.engine, cloud, parts[to], 0.0f);
+        draw(&s, other, "steps-before");
+        alone = difference(full, other, &most);
+        vtv_entity_set_volume(s.engine, cloud, parts[to]);
+        vtv_entity_set_blend(s.engine, cloud, 0, 0.0f);
+        vt_frame(s.engine, 1.0f / 60.0f, &quit);
+        vt_get_bool(s.engine, cloud, property("volumeRender.computing"), &computing);
+        vt_camera_read_pixels(s.engine, s.camera, other, BYTES, &w, &h);
+        apart = difference(full, other, &most);
+        printf("  the next step's first frame: differs by %.2f, the step before by %.2f\n", apart, alone);
+        check(!computing && apart < 1.5 && alone > 3.0 * apart, "the next step is sharp from its first frame");
+    }
+
+    /* Little room: both share it. */
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 4.0f);
+    vtv_entity_set_volume(s.engine, cloud, whole[0]);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 1024.0f);
+    vtv_entity_set_blend(s.engine, cloud, whole[1], 0.5f);
+    draw(&s, full, "steps-whole");
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 4.0f);
+    vtv_entity_set_volume(s.engine, cloud, parts[0]);
+    vtv_entity_set_blend(s.engine, cloud, parts[1], 0.5f);
+    draw(&s, other, "steps-small");
+    {
+        float memory = 0.0f;
+        vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &memory);
+        apart = difference(full, other, &most);
+        printf("  in %.1f MiB: differs by %.2f\n", memory, apart);
+        check(memory <= 4.0f && apart < 6.0, "within the budget, coarser");
+    }
+
+    /* One in parts and one in memory do not mix; nor does a step to a volume let go. */
+    vtv_entity_set_blend(s.engine, cloud, whole[1], 0.5f);
+    draw(&s, other, "steps-unlike");
+    vtv_entity_set_blend(s.engine, cloud, 0, 0.0f);
+    draw(&s, full, "steps-first");
+    check(difference(full, other, &most) < 0.5, "one in parts and one in memory: the first alone");
+    vtv_entity_set_blend(s.engine, cloud, parts[1], 0.5f);
+    vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    vtv_volume_release(s.engine, parts[1]);
+    vtv_netcdf_release(s.engine, file);
+    vtv_entity_set_volume(s.engine, cloud, 0);
+    vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    check(vtv_entity_set_blend(s.engine, cloud, 999999, 0.5f) == VT_ERROR_NOT_FOUND &&
+        vtv_entity_set_blend(s.engine, s.camera, 0, 0.0f) == VT_ERROR_NO_TARGET &&
+        vtv_entity_set_blend(s.engine, cloud, 0, NAN) == VT_ERROR_INVALID_ARGUMENT, "refusals");
+    vt_engine_destroy(s.engine);
+    remove(path);
+    free(full);
+    free(other);
+}
+
 static void fromCurvedFile(void)
 {
     const char* path = getenv("VISUTWIN_VIZ_FLOAT_FILTER") ? "viz-capi-sea-blend.nc" : "viz-capi-sea.nc";
@@ -871,6 +1010,7 @@ int main(void)
 #ifdef VTV_TEST_NETCDF
     fromFile();
     fromCurvedFile();
+    blendedSteps();
 #endif
     formatsAndBricks();
     slices();

@@ -45,6 +45,9 @@ namespace vis
             std::shared_ptr<visutwin::canvas::Texture> atlas;   ///< Samples, encoded as `decode` says.
             std::shared_ptr<visutwin::canvas::Texture> index;   ///< PackedBricks::index, a texel for each brick.
             VolumeDecode decode{};
+            VolumeDecode nextDecode{};          ///< Of the step blended towards (streamedBricks.h).
+            int firstPlane = 0, nextPlane = 0;  ///< Of the index, along z: where each step's bricks begin.
+            int planes = 1;                     ///< Of the index.
             VolumePrecision precision = VolumePrecision::Full;
             Domain3D domain{};
             Vec3i dims{2, 2, 2};                ///< Samples along each axis at the level drawn.

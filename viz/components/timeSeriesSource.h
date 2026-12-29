@@ -117,6 +117,8 @@ namespace vis
         };
         template <class T>
         Between<T> between(const TimeSeries<T>& series);
+        /// The frame after the one in force, while playing.
+        [[nodiscard]] std::shared_ptr<const Volume3D> comingVolume() const;
         /// The two mixed on the CPU, for what cannot mix them itself.
         template <class T>
         std::shared_ptr<const T> mixedOf(const Between<T>& pair, Mixed<T>& mixed);

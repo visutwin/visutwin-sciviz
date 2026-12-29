@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 14
+#define VTV_API_VERSION_MINOR 15
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -107,6 +107,16 @@ VTV_API vt_status vtv_isosurface_set_volume(vt_engine* engine, vt_entity entity,
 /** The volume used by all of the entity's isosurface, volumeRender, slice and probe components; 0
  *  for none. VT_ERROR_NO_TARGET when it has none of them. */
 VTV_API vt_status vtv_entity_set_volume(vt_engine* engine, vt_entity entity, vtv_volume volume);
+
+/** Draws the entity's volumeRender and slice `alpha` (0 to 1) of the way from their volume to `next`,
+ *  as between two time steps; 0 for `next` to stop. Both volumes need the same dims, and both or neither
+ *  come from max_samples. With two that do, alpha 0 reads ahead what `next` needs on the screen: once
+ *  volumeRender.computing is false, vtv_entity_set_volume(next) shows it as sharp at once. To play:
+ *
+ *     vtv_entity_set_volume(engine, entity, step[i]);  vtv_entity_set_blend(engine, entity, step[i + 1], 0..1);
+ *
+ *  VT_ERROR_NO_TARGET when the entity has neither component. Since 0.15. */
+VTV_API vt_status vtv_entity_set_blend(vt_engine* engine, vt_entity entity, vtv_volume next, float alpha);
 
 /* Vector fields and streamlines */
 

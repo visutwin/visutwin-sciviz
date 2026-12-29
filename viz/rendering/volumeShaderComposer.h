@@ -173,9 +173,10 @@ struct VolumeData
     float4 volumeDims;      // xyz: samples along each axis, w: 1 when opacity is the transfer function's alpha
     float4 clipMin;         // xyz: the part of the box rays march through, in the entity's space, w: 1 / exposure into a linear target, else 0
     float4 clipMax;         // xyz, w: how far towards the next frame (0: none)
-    float4 decode[11];      // texels to values: the volume, the next frame, then the components' textures in order
+    float4 decode[11];      // texels to values: the volume, the next frame, then the components' textures in order;
+                            // w, of the first two: where their bricks begin in the index, along z
     float4 bricks;          // xyz: bricks along each axis, w: cells along a brick
-    float4 brickAtlas;      // xyz: 1 / the atlas's texels
+    float4 brickAtlas;      // xyz: 1 / the atlas's texels, w: 1 / the index's depth
 //@UNIFORMS
 };
 VT_DECLARE_MATERIAL_UNIFORMS(VolumeData, volumeData)
@@ -188,6 +189,16 @@ VT_DECLARE_sceneDepthGrab
 //@FILTER
 
 //@VOLUME
+float vizVolume(float3 uvw)
+{
+    const float value = vizOwn(uvw);
+    if (volumeData.clipMax.w <= 0.0) {
+        return value;
+    }
+    // Between two frames: missing where either is.
+    const float next = vizNext(uvw);
+    return min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, volumeData.clipMax.w);
+}
 #define VIZ_VOLUME(uvw) vizVolume(uvw)
 #define VIZ_TRANSFER(s) vizSampleFlat(VT_MAP_LANE_emissiveMap, float2(s, 0.5))
 //@TEXTURES
@@ -295,32 +306,28 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
 }
 )slang";
 
-        inline constexpr const char* kOneTexture = R"slang(float vizVolume(float3 uvw)
-{
-    const float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw, volumeData.decode[0]);
-    if (volumeData.clipMax.w <= 0.0) {
-        return value;
-    }
-    // Between two frames: missing where either is.
-    const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw, volumeData.decode[1]);
-    return min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, volumeData.clipMax.w);
-}
+        // Each defines vizOwn(uvw) and vizNext(uvw), the next frame's.
+        inline constexpr const char* kOneTexture = R"slang(#define vizOwn(uvw) vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw, volumeData.decode[0])
+#define vizNext(uvw) vizSampleVolume(VT_MAP_LANE_glossMap, uvw, volumeData.decode[1])
 )slang";
 
         /// base colour lane: the atlas; gloss lane: the index (brickedVolume.h).
-        inline constexpr const char* kBrickAtlas = R"slang(float vizVolume(float3 uvw)
+        inline constexpr const char* kBrickAtlas = R"slang(float vizBricks(float3 uvw, float4 decode)
 {
     const float3 dims = volumeData.volumeDims.xyz;
     const float3 p = clamp(uvw * dims - 0.5, float3(0.0, 0.0, 0.0), dims - 1.0);
     const float3 brick = min(floor(p / volumeData.bricks.w), volumeData.bricks.xyz - 1.0);
-    const float4 entry = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, (brick + 0.5) / volumeData.bricks.xyz, 0.0);
+    const float3 at = float3((brick.xy + 0.5) / volumeData.bricks.xy, (brick.z + decode.w + 0.5) * volumeData.brickAtlas.w);
+    const float4 entry = VT_MAP_VOLUME_SAMPLE_LEVEL(VT_MAP_LANE_glossMap, at, 0.0);
     if (entry.w <= 0.0) {
         return entry.x;     // not kept, since nothing in it shows: a value from its range
     }
     // w: the scale of a coarser brick, that holds this one among others (streamedBricks.h).
     const float3 texel = entry.xyz + (p - brick * volumeData.bricks.w) * entry.w + 0.5;
-    return vizSampleVolume(VT_MAP_LANE_baseColorMap, texel * volumeData.brickAtlas.xyz, volumeData.decode[0]);
+    return vizSampleVolume(VT_MAP_LANE_baseColorMap, texel * volumeData.brickAtlas.xyz, decode);
 }
+#define vizOwn(uvw) vizBricks(uvw, volumeData.decode[0])
+#define vizNext(uvw) vizBricks(uvw, volumeData.decode[1])
 )slang";
 
         /// Of a uniform's name: four, times the count in "name[count]".
@@ -345,7 +352,7 @@ float4 volumeRenderFragment(Varyings input) : SV_Target0
 
     /// The shader source for a list of components (null entries skipped); nothing is compiled here.
     /// `blendFloatTexels` is for a device that cannot filter float textures (floatTexelBlend.h);
-    /// `bricked` reads the volume from a brick atlas (brickedVolume.h) and draws no next frame.
+    /// `bricked` reads the volume from a brick atlas (brickedVolume.h).
     [[nodiscard]] inline ComposedVolumeShader composeVolumeShader(
         const std::span<const std::shared_ptr<VolumeShaderComponent>> components, const bool blendFloatTexels = false,
         const bool bricked = false)

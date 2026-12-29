@@ -307,8 +307,8 @@ int main()
         const auto bricked = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()}, false, true);
         const auto plain = composeVolumeShader(List{std::make_shared<VolumeCompositeComponent>()});
         check(bricked.key == "composite+bricks" && has(bricked.source, "volumeData.brickAtlas.xyz") && !has(plain.source, "volumeData.brickAtlas.xyz") &&
-                  has(plain.source, "volumeData.decode[1]"),
-            "read through the index, with no next frame");
+                  has(plain.source, "vizNext(uvw) vizSampleVolume(") && has(bricked.source, "vizNext(uvw) vizBricks("),
+            "read through the index, the next frame's too");
 
         // More textures than there are lanes: composed, with the reason, the rest reading nothing.
         List many;
