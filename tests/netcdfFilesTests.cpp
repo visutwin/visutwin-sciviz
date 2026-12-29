@@ -142,11 +142,47 @@ namespace
     }
 }
 
-int main()
+namespace
+{
+    std::shared_ptr<Volume3D> kept;     // let go of once the program is exiting
+
+    /// The program ends while threads read: its exit code tells.
+    int leaveReading()
+    {
+        {
+            const Writer w("exit.nc");
+            const int z = w.dim("z", 64), y = w.dim("y", 128), x = w.dim("x", 128);
+            const int v = w.var("temp", NC_FLOAT, {z, y, x});
+            const size_t chunks[3] = {8, 32, 32};
+            ok(nc_def_var_chunking(w.id, v, NC_CHUNKED, chunks));
+            ok(nc_def_var_deflate(w.id, v, 1, 1, 1));
+            w.end();
+            std::vector<double> data(size_t{64} * 128 * 128);
+            for (size_t i = 0; i < data.size(); ++i) data[i] = double(i % 1013);
+            w.put(v, data);
+        }
+        kept = readNetcdf(file("exit.nc"), {.variable = "temp", .maxSamples = 10'000}).value->volume;
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        if (!kept || !kept->detail) return 1;
+        for (int n = 0; n < 2; ++n) {
+            std::thread([detail = kept->detail] {
+                std::vector<float> box(size_t{20} * 20 * 20);
+                for (int i = 0; detail->read({i * 7 % 100, i * 5 % 100, i % 40}, {20, 20, 20}, box); ++i) {}
+                while (true) std::this_thread::sleep_for(std::chrono::seconds(1));
+            }).detach();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return 0;
+    }
+}
+
+int main(int argc, char** argv)
 {
     std::cout << std::unitbuf;
     dir = std::filesystem::temp_directory_path() / ("visutwin-viz-netcdf-" + std::to_string(std::random_device{}()));
     std::filesystem::create_directories(dir);
+    if (argc > 1 && std::string(argv[1]) == "exit") return leaveReading();
 
     testOcean("classic.nc", 0);
     testOcean("offset64.nc", NC_64BIT_OFFSET);

@@ -308,7 +308,26 @@ static void testFile(vt_engine* engine)
 }
 #endif
 
-int main(void)
+#ifdef VTV_TEST_NETCDF
+/* The program ends with the engine and a volume read in parts still there: its exit code tells. */
+static int leaveOpen(vt_engine* engine)
+{
+    const char* path = "viz-capi-exit.nc";
+    vtv_netcdf file = 0;
+    vtv_netcdf_read_desc desc;
+    vtv_volume volume = 0;
+    int ok = writeFile(path);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    desc.variable = "temp";
+    desc.max_samples = 20;
+    ok = ok && vtv_netcdf_open(engine, path, &file) == VT_OK && vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK;
+    remove(path);
+    return ok ? 0 : 1;
+}
+#endif
+
+int main(int argc, char** argv)
 {
     vt_engine* engine = NULL;
     vt_engine_desc desc;
@@ -319,6 +338,11 @@ int main(void)
         printf("no engine: %s\n", vt_last_error());
         return 1;
     }
+#ifdef VTV_TEST_NETCDF
+    if (argc > 1 && strcmp(argv[1], "exit") == 0) return leaveOpen(engine);
+#endif
+    (void)argc;
+    (void)argv;
     testFile(engine);
     vt_engine_destroy(engine);
     printf("viz-capi-netcdf: %d passed, %d failed\n", checks - failures, failures);

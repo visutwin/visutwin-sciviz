@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -106,7 +107,20 @@ namespace vis::io
             Clock::time_point _left{};
         };
 
-        FairMutex libraryMutex;
+        // Never destroyed: volumes let go of, and threads still reading, as the program exits use it.
+        FairMutex& libraryMutex = *new FairMutex;
+        bool libraryEnded = false;      // under the lock
+
+        /// The library shuts down in an exit handler of its own. One registered after it runs before:
+        /// it lets a read finish, and no other begins.
+        void endBeforeLibrary()
+        {
+            static const int registered = std::atexit([] {
+                const std::lock_guard lock(libraryMutex);
+                libraryEnded = true;
+            });
+            (void)registered;
+        }
 
         struct Failure : std::runtime_error
         {
@@ -217,6 +231,7 @@ namespace vis::io
         public:
             explicit File(const std::string& path)
             {
+                if (libraryEnded) throw Failure("cannot read " + path + ": the program is exiting");
                 std::error_code ec;
                 if (!std::filesystem::is_regular_file(path, ec)) throw Failure("cannot read " + path);
                 bytes = std::filesystem::file_size(path, ec);
@@ -224,8 +239,9 @@ namespace vis::io
                 if (!ClassicHeader(path, bytes).plausible()) throw Failure("cannot open " + path + ": a damaged header");
                 // Absolute, so that the library cannot take the name for a URL and go online.
                 need(nc_open(std::filesystem::absolute(path).string().c_str(), NC_NOWRITE, &id), "cannot open " + path);
+                endBeforeLibrary();
             }
-            ~File() { nc_close(id); }
+            ~File() { if (!libraryEnded) nc_close(id); }
             File(const File&) = delete;
             File& operator=(const File&) = delete;
 
@@ -1543,7 +1559,7 @@ namespace vis::io
                 else libraryMutex.lock();
                 const std::lock_guard lock(libraryMutex, std::adopt_lock);
                 try {
-                    if (_ahead && _ahead->stop) throw Failure("given up");
+                    if (libraryEnded || (_ahead && _ahead->stop)) throw Failure("given up");
                     read();
                     return true;
                 } catch (const std::exception& e) {
