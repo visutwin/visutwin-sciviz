@@ -153,14 +153,15 @@ namespace vis
         if (hasVolumes) {
             const auto pair = between(*_volumes);
             // These two mix the frames as they draw: nothing is copied or uploaded for a time between.
+            // One read in parts is read ahead of its turn.
+            const auto next = pair.to || !pair.from || !pair.from->detail ? pair.to : comingVolume();
             if (auto* s = scriptOf<VolumeRender>(*e)) {
                 s->setVolume(pair.from);
-                // One read in parts needs its bricks before its turn.
-                s->setBlend(pair.to || !pair.from || !pair.from->detail ? pair.to : comingVolume(), pair.alpha);
+                s->setBlend(next, pair.alpha);
             }
             if (auto* s = scriptOf<Slice>(*e)) {
                 s->setVolume(pair.from);
-                s->setBlend(pair.to, pair.alpha);
+                s->setBlend(next, pair.alpha);
             }
             auto* surface = scriptOf<Isosurface>(*e);
             auto* probe = scriptOf<Probe>(*e);

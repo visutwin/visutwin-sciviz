@@ -560,8 +560,8 @@ int main(const int argc, char** argv)
                 ++comingFrames;
                 const float each = frame.volume->detail ? kEachLargeStep : kEachStep;
                 const bool hurried = wantedField != variable || wantedStep != comingStep;
-                const bool sharp = !coming->volume->detail || !volumeEntity->enabled() || comingFor > kForBricks ||
-                                   (comingFrames > 2 && !render->computing());
+                const bool computing = (volumeEntity->enabled() && render->computing()) || (sliceEntity->enabled() && slice->computing());
+                const bool sharp = !coming->volume->detail || comingFor > kForBricks || (comingFrames > 2 && !computing);
                 bool now = hurried;
                 if (faded > 0.0f || (sharp && playing && fades && !flat)) {     // once begun, on to a step of the file
                     faded += dt / each;

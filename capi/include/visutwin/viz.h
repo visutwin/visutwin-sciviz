@@ -111,7 +111,7 @@ VTV_API vt_status vtv_entity_set_volume(vt_engine* engine, vt_entity entity, vtv
 /** Draws the entity's volumeRender and slice `alpha` (0 to 1) of the way from their volume to `next`,
  *  as between two time steps; 0 for `next` to stop. Both volumes need the same dims, and both or neither
  *  come from max_samples. With two that do, alpha 0 reads ahead what `next` needs on the screen: once
- *  volumeRender.computing is false, vtv_entity_set_volume(next) shows it as sharp at once. To play:
+ *  volumeRender.computing (or slice.computing) is false, vtv_entity_set_volume(next) shows it as sharp at once. To play:
  *
  *     vtv_entity_set_volume(engine, entity, step[i]);  vtv_entity_set_blend(engine, entity, step[i + 1], 0..1);
  *

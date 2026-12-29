@@ -738,6 +738,9 @@ namespace vis
                     .range(0.0f, 1.0f, 0.01f)
                 .property("gloss", &S::gloss, &S::setGloss)
                     .range(0.0f, 1.0f, 0.01f)
+                .property("computing", &S::computing)
+                    .describe("A volume read in parts (max_samples) is still drawn coarse, or the one it is blended with "
+                              "still being read. Gpu mode only: the cpu draws the coarser volume.")
                 .property("valueMin", &S::valueMin)
                     .describe("The volume's smallest value on the slice.")
                 .property("valueMax", &S::valueMax)

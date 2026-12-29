@@ -13,6 +13,9 @@
 // vertex-coloured mesh instead, rebuilt when the volume, plane or look change; it is also what a
 // device that cannot compile the shader gets.
 //
+// Of a volume read in parts (volumeDetail.h) the samples at the plane are read at full resolution on
+// a worker thread, and the coarser volume is drawn until they are there. Gpu mode only.
+//
 #pragma once
 
 #include <algorithm>
@@ -20,6 +23,7 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "core/math/color.h"
 #include "core/math/vector3.h"
@@ -65,7 +69,8 @@ namespace vis
 
         /// Draws `alpha` (0-1) of the way from the volume to `next`, as between two frames of a
         /// time series: mixed in the shader from the two textures, so moving alpha uploads
-        /// nothing. Null, 0 or a volume sampled otherwise draws the volume alone.
+        /// nothing. Null, 0 or a volume sampled otherwise draws the volume alone. At 0 a `next` read
+        /// in parts is read ahead: once computing() is false it can take the volume's place as sharp.
         void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
         [[nodiscard]] float blendAlpha() const { return _alpha; }
@@ -116,6 +121,9 @@ namespace vis
         /// Invalid with no volume.
         [[nodiscard]] ColorScale colorScale() const;
 
+        /// A volume read in parts is still drawn coarse, or its blendVolume() still being read.
+        [[nodiscard]] bool computing() const { return _computing; }
+
         /// The volume's range on the slice. In Gpu mode it is sampled when asked for, not per frame.
         [[nodiscard]] float valueMin() const;
         [[nodiscard]] float valueMax() const;
@@ -154,6 +162,8 @@ namespace vis
 
     private:
         class GpuMaterial;
+        struct Sharp;
+        struct Reading;
 
         void compute();
         [[nodiscard]] bool blending() const;
@@ -163,6 +173,12 @@ namespace vis
         [[nodiscard]] bool drawGpu();
         void releaseGpu();
         void sampleRange() const;
+        /// Reads what the plane cuts of the volumes read in parts; returns what is no longer wanted,
+        /// to be let go of once it is not bound.
+        std::vector<std::shared_ptr<Sharp>> updateSharp(visutwin::canvas::GraphicsDevice* device);
+        /// Null until it is there.
+        [[nodiscard]] const Sharp* sharpOf(const Volume3D* volume) const;
+        void stopReading();
         /// Recomputes and uploads the LIC image when its inputs changed; false draws none.
         [[nodiscard]] bool updateLic(visutwin::canvas::GraphicsDevice* device);
 
@@ -218,6 +234,12 @@ namespace vis
         uint64_t _uploadedNextVersion = 0;
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
+        std::vector<std::shared_ptr<Sharp>> _sharp;     // of the volume, and of the next
+        std::unique_ptr<Reading> _reading;              // one at a time
+        uint64_t _sharpCount = 0;
+        bool _computing = false;
+        const visutwin::canvas::Texture* _bound = nullptr;
+        const visutwin::canvas::Texture* _boundNext = nullptr;
         VolumePrecision _precision = VolumePrecision::Full;
         VolumePrecision _uploadedPrecision = VolumePrecision::Full;
         uint64_t _uploadedVersion = 0;
@@ -259,6 +281,8 @@ namespace vis
             uint64_t version = 0;
             Vec3f position{};
             Vec3f normal{};
+            uint64_t sharp = 0, nextSharp = 0;
+            float alpha = 0.0f;
             bool operator==(const RangeKey&) const = default;
         };
         mutable RangeKey _sampledFor;

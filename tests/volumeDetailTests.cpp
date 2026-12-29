@@ -19,6 +19,7 @@
 #include "support/check.h"
 #include "viz/algorithms/brickSelection.h"
 #include "viz/algorithms/columnVolume.h"
+#include "viz/algorithms/detailSlice.h"
 #include "viz/algorithms/volumeOverview.h"
 
 using namespace vis;
@@ -142,6 +143,100 @@ namespace
             if (a.isMissing(i) != b.isMissing(i) || (!a.isMissing(i) && std::abs(a.data[i] - b.data[i]) > tolerance)) return false;
         }
         return true;
+    }
+
+    /// Planes read by themselves, against the volume in memory.
+    void slicesOfDetail()
+    {
+        Volume3D v;
+        v.resize({181, 97, 64});
+        v.domain = {{-3.0f, 10.0f, 0.0f}, {5.0f, 11.0f, 400.0f}};
+        for (int z = 0; z < 64; ++z) for (int y = 0; y < 97; ++y) for (int x = 0; x < 181; ++x) {
+            v.at(x, y, z) = std::sin(0.31f * float(x)) + std::cos(0.23f * float(y)) * std::sin(0.4f * float(z));
+        }
+        const InMemory detail(v);
+        const auto placeOf = [&](const DetailSlice& s, const int x, const int y) {
+            const auto p = s.at(x, y);
+            Vec3f out;
+            for (size_t a = 0; a < 3; ++a) {
+                out[a] = v.domain.min[a] + float(std::clamp(p[a] / double(v.dims[a] - 1), 0.0, 1.0)) * (v.domain.max[a] - v.domain.min[a]);
+            }
+            return out;
+        };
+        const auto alike = [&](const DetailSlice& s, const float within) {
+            float worst = 0.0f;
+            for (int y = 0; y < s.height; ++y) for (int x = 0; x < s.width; ++x) {
+                worst = std::max(worst, std::abs(s.samples[size_t(y) * size_t(s.width) + size_t(x)] - v.sampleTrilinear(placeOf(s, x, y))));
+            }
+            return s.valid() && worst < within;
+        };
+        const Vec3f middle{0.5f, 0.5f, 0.5f};
+        for (int axis = 0; axis < 3; ++axis) {
+            Vec3f normal{0.0f, 0.0f, 0.0f}, at = middle;
+            normal[size_t(axis)] = 1.0f;
+            at[size_t(axis)] = 0.37f;
+            const DetailSlice s = readSlice(detail, v.domain, at, normal);
+            const std::multiset<int> sides{s.width, s.height};
+            std::multiset<int> want{v.dims[0], v.dims[1], v.dims[2]};
+            want.erase(want.find(v.dims[size_t(axis)]));
+            check(sides == want && alike(s, 1.0e-3f), "a plane across axis " + std::to_string(axis) + ": a pixel for each sample");
+            at[size_t(axis)] = 1.0f;
+            check(alike(readSlice(detail, v.domain, at, normal), 1.0e-3f), "  and in the last face");
+        }
+        // Tilted, in a box of another shape than the samples.
+        const DetailSlice tilted = readSlice(detail, v.domain, middle, {0.3f, 2.0f, 0.004f});
+        check(alike(tilted, 2.0e-2f), "an oblique plane");
+        float lo = 1.0e9f, hi = -1.0e9f;
+        for (int y = 0; y < tilted.height; ++y) for (int x = 0; x < tilted.width; ++x) if (tilted.inBox(x, y)) {
+            lo = std::min(lo, v.sampleTrilinear(placeOf(tilted, x, y)));
+            hi = std::max(hi, v.sampleTrilinear(placeOf(tilted, x, y)));
+        }
+        const auto range = rangeOf(tilted);
+        check(near(range.first, lo, 2.0e-2f) && near(range.second, hi, 2.0e-2f), "  and its range, in the box alone");
+
+        const DetailSlice small = readSlice(detail, v.domain, middle, {0.0f, 0.0f, 1.0f}, 50);
+        const DetailSlice few = readSlice(detail, v.domain, middle, {0.0f, 0.0f, 1.0f}, 8192, 3000);
+        check(std::max(small.width, small.height) == 50 && alike(small, 1.0e-2f), "no longer than a texture can be");
+        check(size_t(few.width) * size_t(few.height) <= 3000 && few.width > 25 && few.height > 25 && alike(few, 1.0e-2f), "nor larger than asked");
+
+        // More than is read at once, and only at the plane.
+        struct Counted final : VolumeDetail
+        {
+            Counted() { dims = {3000, 1500, 900}; }
+            [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+            {
+                samples += out.size();
+                size_t o = 0;
+                for (int z = 0; z < count[2]; ++z) for (int y = 0; y < count[1]; ++y) for (int x = 0; x < count[0]; ++x) {
+                    out[o++] = float(first[0] + x) + 2.0f * float(first[1] + y) - float(first[2] + z);
+                }
+                return true;
+            }
+            mutable std::atomic<size_t> samples{0};
+        } large;
+        const DetailSlice wide = readSlice(large, {{0, 0, 0}, {1, 1, 1}}, {0.5f, 0.5f, 0.5003f}, {0.0f, 0.0f, 1.0f});
+        bool linear = wide.valid() && size_t(wide.width) * size_t(wide.height) == size_t(3000) * 1500;
+        for (int y = 0; linear && y < wide.height; y += 7) for (int x = 0; x < wide.width; ++x) {
+            const auto p = wide.at(x, y);
+            linear = linear && std::abs(double(wide.samples[size_t(y) * size_t(wide.width) + size_t(x)]) - (p[0] + 2.0 * p[1] - p[2])) < 2.0e-2;
+        }
+        check(linear && large.samples < size_t(3000) * 1500 * 2 + 100000, "read in pieces, two layers of 900");
+
+        // Missing where a sample that counts is.
+        v.missing.assign(v.data.size(), 0);
+        v.missing[v.index(40, 30, 20)] = 1;
+        const InMemory holed(v);
+        const auto holes = [&](const float layer) {
+            const DetailSlice s = readSlice(holed, v.domain, {0.5f, 0.5f, layer / 63.0f}, {0.0f, 0.0f, 1.0f});
+            return std::count(s.samples.begin(), s.samples.end(), kVolumeMissingValue);
+        };
+        check(holes(20.0f) == 1 && holes(20.5f) == 1 && holes(19.5f) == 1 && holes(21.0f) == 0 && holes(19.0f) == 0, "a missing sample");
+
+        InMemory broken(v);
+        broken.broken = true;
+        const std::atomic<bool> stop{true};
+        check(!readSlice(broken, v.domain, middle, {1, 0, 0}).valid() && !readSlice(detail, v.domain, middle, {1, 0, 0}, 8192, 1 << 24, &stop).valid(),
+            "none when it cannot be read, or is given up");
     }
 }
 
@@ -375,5 +470,6 @@ int main()
         const auto one = BrickTree(ranges, 3).select(look, {}, 1000);
         check(one.size() == 1 && one[0] == BrickId{0, 70}, "only those that show");
     }
+    slicesOfDetail();
     return finish("volume-detail");
 }

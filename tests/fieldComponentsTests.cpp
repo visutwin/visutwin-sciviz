@@ -937,6 +937,7 @@ int main()
         Entity* cloud = addEntity(*engine, "SeriesCloud");
         auto* render = added<VolumeRender>(*cloud, "volumeRender");
         auto* cloudSource = added<TimeSeriesSource>(*cloud, "timeSeries");
+        auto* cloudSlice = added<Slice>(*cloud, "slice");
         if (check(render && cloudSource, "a timeSeries beside a volumeRender")) {
             cloudSource->setVolumes(volumes);
             cloudSource->setInterpolate(true);
@@ -986,6 +987,7 @@ int main()
             };
             check(steps[0] && coming(0.2, 0.01f, true) == steps[1] && render->volume() == steps[0] && render->blendAlpha() == 0.0f,
                 "of frames read in parts the next is read ahead");
+            check(cloudSlice->blendVolume() == steps[1] && cloudSlice->blendAlpha() == 0.0f, "for a slice too");
             check(coming(1.2, 0.01f, true) == steps[0] && coming(1.5, -0.01f, true) == steps[0] && coming(0.5, -0.01f, true) == steps[1],
                 "round the end of a loop, whose last frame takes no time, and backwards");
             cloudSource->setLoop(false);

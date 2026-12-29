@@ -8,8 +8,13 @@
 #include "../temporal/frameBlend.h"
 #include "finite.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <exception>
+#include <future>
 #include <limits>
 #include <tuple>
 #include <vector>
@@ -31,6 +36,7 @@
 
 #include "../algorithms/contourExtractor3d.h"
 #include "../algorithms/cuttingPlane3d.h"
+#include "../algorithms/detailSlice.h"
 #include "../algorithms/meshFilters.h"
 #include "../algorithms/surfaceLIC.h"
 #include "../bridge/sharedVolumeTexture.h"
@@ -38,6 +44,7 @@
 #include "../data/transferFunctionTexture.h"
 #include "../rendering/sliceShader.h"
 #include "../types/gridHelpers3d.h"
+#include "../volumeDetail.h"
 #include "coloredMesh.h"
 
 namespace vis
@@ -54,9 +61,36 @@ namespace vis
         {
             texture.setAddressU(AddressMode::ADDRESS_CLAMP_TO_EDGE);
             texture.setAddressV(AddressMode::ADDRESS_CLAMP_TO_EDGE);
-            texture.setAddressW(AddressMode::ADDRESS_CLAMP_TO_EDGE);
+        }
+
+        /// The range of all its samples, not of the coarser ones in memory: volumeRender's window too.
+        std::pair<float, float> fullRange(const Volume3D& volume)
+        {
+            return volume.detail ? std::pair{volume.detail->min, volume.detail->max} : volume.valueRange();
         }
     }
+
+    /// A volume read in parts, at the plane.
+    struct Slice::Sharp
+    {
+        struct Key
+        {
+            std::shared_ptr<const VolumeDetail> detail;
+            Vec3f position{}, normal{}, boxMin{}, boxMax{};
+            bool operator==(const Key&) const = default;
+        };
+        Key key;
+        uint64_t id = 0;
+        DetailSlice image;                  // empty when it could not be read
+        std::shared_ptr<Texture> texture;
+    };
+
+    struct Slice::Reading
+    {
+        Sharp::Key key;
+        std::atomic<bool> stop{false};
+        std::future<DetailSlice> image;     // the last: its end waits for the thread
+    };
 
     class Slice::GpuMaterial final : public ShaderMaterial
     {
@@ -137,6 +171,7 @@ namespace vis
 
     Slice::~Slice()
     {
+        stopReading();
         // The material keeps raw pointers to the textures.
         if (_gpuMaterial) {
             _gpuMaterial->setBaseColorTexture(nullptr);
@@ -205,14 +240,14 @@ namespace vis
             return {_windowMin, _windowMax};
         }
         if (_volume && (_rangeOf != _volume.get() || _rangeVersion != _volume->version)) {
-            std::tie(_rangeMin, _rangeMax) = _volume->valueRange();
+            std::tie(_rangeMin, _rangeMax) = fullRange(*_volume);
             _rangeOf = _volume.get();
             _rangeVersion = _volume->version;
         }
         if (blending()) {
             // The range moves with the mix, so the colours do not jump from frame to frame.
             if (_nextRangeOf != _next.get() || _nextRangeVersion != _next->version) {
-                std::tie(_nextRangeMin, _nextRangeMax) = _next->valueRange();
+                std::tie(_nextRangeMin, _nextRangeMax) = fullRange(*_next);
                 _nextRangeOf = _next.get();
                 _nextRangeVersion = _next->version;
             }
@@ -271,6 +306,17 @@ namespace vis
         if (!_gpuDrawn || !_volume || !_volume->valid()) {
             return;     // Cpu mode measured it while building the mesh
         }
+        const Sharp* const sharp = sharpOf(_volume.get());
+        const Sharp* const next = sharp && blending() ? sharpOf(_next.get()) : nullptr;
+        if (sharp && (!blending() || (next && next->image.width == sharp->image.width && next->image.height == sharp->image.height))) {
+            const RangeKey key{_volume.get(), _volume->version, _position, _normal, sharp->id, next ? next->id : 0, next ? _alpha : 0.0f};
+            if (!_hasSampled || key != _sampledFor) {
+                _sampledFor = key;
+                _hasSampled = true;
+                std::tie(_valueMin, _valueMax) = rangeOf(sharp->image, next ? &next->image : nullptr, _alpha);
+            }
+            return;
+        }
         const std::shared_ptr<const Volume3D> shown = shownVolume();
         const RangeKey key{shown.get(), shown->version, _position, _normal};
         if (_hasSampled && key == _sampledFor) {
@@ -299,8 +345,86 @@ namespace vis
         _valueMax = least <= largest ? largest : 0.0f;
     }
 
+    void Slice::stopReading()
+    {
+        _computing = false;
+        if (!_reading) return;
+        _reading->stop = true;
+        if (_reading->image.wait_for(std::chrono::seconds(0)) == std::future_status::ready) _reading.reset();
+    }
+
+    const Slice::Sharp* Slice::sharpOf(const Volume3D* volume) const
+    {
+        for (const auto& s : _sharp) if (volume && s->key.detail == volume->detail && s->texture) return s.get();
+        return nullptr;
+    }
+
+    std::vector<std::shared_ptr<Slice::Sharp>> Slice::updateSharp(GraphicsDevice* device)
+    {
+        std::vector<Sharp::Key> wanted;
+        for (const Volume3D* v : {_volume.get(), _next.get()}) {
+            if (v && v->valid() && v->detail) wanted.push_back({v->detail, _position, _normal, _volume->domain.min, _volume->domain.max});
+        }
+        const auto isWanted = [&](const Sharp::Key& key) { return std::find(wanted.begin(), wanted.end(), key) != wanted.end(); };
+        if (_reading) {
+            if (!isWanted(_reading->key)) _reading->stop = true;
+            if (_reading->image.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                if (!_reading->stop) {
+                    auto fresh = std::make_shared<Sharp>();
+                    fresh->key = _reading->key;
+                    fresh->id = ++_sharpCount;
+                    fresh->image = _reading->image.get();
+                    if (fresh->image.valid()) {
+                        TextureOptions options;
+                        options.width = static_cast<uint32_t>(fresh->image.width);
+                        options.height = static_cast<uint32_t>(fresh->image.height);
+                        options.format = PixelFormat::PIXELFORMAT_R32F;
+                        options.mipmaps = false;
+                        options.numLevels = 1;
+                        options.minFilter = FilterMode::FILTER_LINEAR;
+                        options.magFilter = FilterMode::FILTER_LINEAR;
+                        options.name = "SliceDetail";
+                        fresh->texture = std::make_shared<Texture>(device, options);
+                        clampToEdge(*fresh->texture);
+                        fresh->texture->setLevelData(0, reinterpret_cast<const uint8_t*>(fresh->image.samples.data()),
+                            fresh->image.samples.size() * sizeof(float));
+                        fresh->texture->upload();
+                    } else {
+                        spdlog::warn("[slice] the volume cannot be read at the plane; it stays coarse");
+                    }
+                    _sharp.push_back(std::move(fresh));
+                }
+                _reading.reset();
+            }
+        }
+        std::vector<std::shared_ptr<Sharp>> dropped;
+        std::erase_if(_sharp, [&](const std::shared_ptr<Sharp>& s) {
+            if (isWanted(s->key)) return false;
+            dropped.push_back(s);
+            return true;
+        });
+        _computing = false;
+        for (const Sharp::Key& key : wanted) {
+            if (std::any_of(_sharp.begin(), _sharp.end(), [&](const auto& s) { return s->key == key; })) continue;
+            _computing = true;
+            if (_reading) break;
+            _reading = std::make_unique<Reading>();
+            _reading->key = key;
+            _reading->image = std::async(std::launch::async, [key, stop = &_reading->stop]() -> DetailSlice {
+                try {
+                    return readSlice(*key.detail, {key.boxMin, key.boxMax}, key.position, key.normal, 8192, size_t{1} << 24, stop);
+                } catch (const std::exception& e) {
+                    spdlog::warn("[slice] {}", e.what());
+                    return {};
+                }
+            });
+        }
+        return dropped;
+    }
+
     void Slice::releaseGpu()
     {
+        stopReading();
         if (!_gpuDrawn) {
             return;
         }
@@ -315,6 +439,8 @@ namespace vis
         _gpuMaterial->setEmissiveTexture(nullptr);
         _gpuMaterial->setNextTexture(nullptr);
         _gpuMaterial->setLicTexture(nullptr);
+        _bound = _boundNext = nullptr;
+        _sharp.clear();
         _licTexture.reset();
         _hasLic = false;
         _volumeTexture.reset();
@@ -425,6 +551,8 @@ namespace vis
             _gpuBlended = false;
         }
 
+        // Kept until others are bound: a new texture at an old one's address would pass for it.
+        const auto oldVolume = _volumeTexture, oldNext = _nextTexture;
         if (_uploadedPrecision != _precision) {
             _uploadedVolume = _uploadedNext = nullptr;
             _uploadedPrecision = _precision;
@@ -434,8 +562,7 @@ namespace vis
             if (!uploaded) {
                 return false;   // longer than a texture can be: the CPU slices it
             }
-            _gpuMaterial->setBaseColorTexture(uploaded->texture.get());
-            _volumeTexture = std::move(uploaded);   // after the rebind: frees the old one
+            _volumeTexture = std::move(uploaded);
             _uploadedVolume = _volume.get();
             _uploadedVersion = _volume->version;
         }
@@ -443,12 +570,10 @@ namespace vis
         const bool mixing = blending();
         if (mixing && (_uploadedNext != _next.get() || _uploadedNextVersion != _next->version)) {
             auto uploaded = sharedVolumeTexture(_next, device, _precision);
-            _gpuMaterial->setNextTexture(uploaded ? uploaded->texture.get() : nullptr);
             _nextTexture = std::move(uploaded);
             _uploadedNext = _next.get();
             _uploadedNextVersion = _next->version;
         } else if (!mixing && _nextTexture) {
-            _gpuMaterial->setNextTexture(nullptr);
             _nextTexture.reset();
             _uploadedNext = nullptr;
         }
@@ -462,6 +587,18 @@ namespace vis
             _gpuMaterial->setEmissiveTexture(uploaded->texture.get());
             _transferTexture = std::move(uploaded->texture);
             _uploadedTransfer = _transferFunction;
+        }
+
+        const auto dropped = updateSharp(device);
+        const Sharp* const sharp = sharpOf(_volume.get());
+        const Sharp* const nextSharp = mixing && _nextTexture ? sharpOf(_next.get()) : nullptr;
+        if (Texture* own = sharp ? sharp->texture.get() : _volumeTexture->texture.get(); own != _bound) {
+            _gpuMaterial->setBaseColorTexture(own);
+            _bound = own;
+        }
+        if (Texture* next = nextSharp ? nextSharp->texture.get() : _nextTexture ? _nextTexture->texture.get() : nullptr; next != _boundNext) {
+            _gpuMaterial->setNextTexture(next);
+            _boundNext = next;
         }
 
         const float opacity = _material->opacity();
@@ -496,8 +633,10 @@ namespace vis
         params.opacity = opacity;
         params.blend = mixing && _nextTexture ? _alpha : 0.0f;
         params.licStrength = updateLic(device) ? _licStrength : 0.0f;
-        params.decode = _volumeTexture->decode;
-        if (_nextTexture) params.nextDecode = _nextTexture->decode;
+        if (sharp) params.image = {sharp->image.width, sharp->image.height};
+        else params.decode = _volumeTexture->decode;
+        if (nextSharp) params.nextImage = {nextSharp->image.width, nextSharp->image.height};
+        else if (_nextTexture) params.nextDecode = _nextTexture->decode;
         _gpuMaterial->setData(sliceShaderData(params));
         _gpuMaterial->setOutput(device, engine->scene() ? engine->scene()->exposure() : 1.0f);
 

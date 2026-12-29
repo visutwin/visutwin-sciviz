@@ -901,6 +901,118 @@ static void fromCurvedFile(void)
     free(other);
 }
 
+/* Until the slice is as sharp as it gets. */
+static void drawSlice(scene* s, vt_entity slice, uint8_t* out, const char* name)
+{
+    int32_t quit = 0, computing = 1;
+    int i;
+    vt_frame(s->engine, 1.0f / 60.0f, &quit);
+    for (i = 0; i < 5000 && computing; ++i) {
+        vt_frame(s->engine, 1.0f / 60.0f, &quit);
+        if (vt_get_bool(s->engine, slice, property("slice.computing"), &computing) != VT_OK) computing = 0;
+    }
+    check(!computing, "read");
+    draw(s, out, name);
+}
+
+static void slicesFromFile(void)
+{
+    const char* path = getenv("VISUTWIN_VIZ_FLOAT_FILTER") ? "viz-capi-cut-blend.nc" : "viz-capi-cut.nc";
+    static const vt_vec3 normals[] = {{0, 0, 1}, {0, 1, 0}, {0.2f, 1, 0.7f}};
+    scene s;
+    vtv_netcdf file = 0;
+    vtv_netcdf_read_desc desc;
+    vtv_volume whole[2] = {0, 0}, parts[2] = {0, 0};
+    vt_entity slice = 0;
+    uint8_t *full = (uint8_t*)malloc(BYTES), *other = (uint8_t*)malloc(BYTES), *first = (uint8_t*)malloc(BYTES);
+    int32_t computing = 0, quit = 0;
+    uint32_t w, h;
+    int i, most, ok;
+    float low = 0, high = 0, wholeLow = 0, wholeHigh = 0;
+    double apart, coarse;
+
+    printf("\na slice read from its file as it is drawn\n");
+    if (!writeSteps(path, 700, 70, 70)) {
+        check(0, "the test file is written");
+        return;
+    }
+    if (!start(&s, (vt_vec3){150, 75, 130})) return;
+    vt_set_float(s.engine, s.camera, property("camera.farClip"), 5000.0f);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = sizeof(desc);
+    ok = vtv_netcdf_open(s.engine, path, &file) == VT_OK;
+    for (i = 0; i < 2 && ok; ++i) {
+        desc.step = i;
+        desc.max_samples = 0;
+        ok = vtv_netcdf_read_volume(s.engine, file, &desc, &whole[i]) == VT_OK;
+        desc.max_samples = 100000;
+        ok = ok && vtv_netcdf_read_volume(s.engine, file, &desc, &parts[i]) == VT_OK;
+    }
+    check(ok && vt_entity_create(s.engine, 0, "Slice", &slice) == VT_OK && vt_component_add(s.engine, slice, "slice") == VT_OK, "two steps and a slice");
+    if (!ok) return;
+    for (i = 0; i < 3; ++i) {
+        vt_set_vec3(s.engine, slice, property("slice.normal"), normals[i]);
+        vtv_entity_set_volume(s.engine, slice, whole[0]);
+        drawSlice(&s, slice, full, "cut-whole");
+        vt_get_float(s.engine, slice, property("slice.valueMin"), &wholeLow);
+        vt_get_float(s.engine, slice, property("slice.valueMax"), &wholeHigh);
+        vtv_entity_set_volume(s.engine, slice, parts[0]);
+        vt_frame(s.engine, 1.0f / 60.0f, &quit);
+        vt_get_bool(s.engine, slice, property("slice.computing"), &computing);
+        vt_camera_read_pixels(s.engine, s.camera, first, BYTES, &w, &h);
+        drawSlice(&s, slice, other, "cut-parts");
+        vt_get_float(s.engine, slice, property("slice.valueMin"), &low);
+        vt_get_float(s.engine, slice, property("slice.valueMax"), &high);
+        coarse = difference(full, first, &most);
+        apart = difference(full, other, &most);
+        printf("  plane %d: differs by %.2f on average, %d at most; %.2f at first; %.3f to %.3f, whole %.3f to %.3f\n", i, apart, most, coarse,
+            low, high, wholeLow, wholeHigh);
+        check(computing && brightness(first, 0, 0, 1, 1) > 5.0 && coarse > 3.0 * apart, "coarse at once");
+        check(brightness(full, 0, 0, 1, 1) > 5.0 && apart < 0.6, "then as the volume in memory is");
+        /* In memory it is measured at 64 places a side. */
+        check(low <= wholeLow + 0.01f && high >= wholeHigh - 0.01f && low >= -0.001f && high <= 1.001f, "its range, of every sample");
+    }
+    vtv_entity_set_volume(s.engine, slice, whole[0]);
+    vtv_entity_set_blend(s.engine, slice, whole[1], 0.5f);
+    drawSlice(&s, slice, full, "cut-mixed-whole");
+    vtv_entity_set_volume(s.engine, slice, parts[0]);
+    vtv_entity_set_blend(s.engine, slice, parts[1], 0.5f);
+    drawSlice(&s, slice, other, "cut-mixed");
+    apart = difference(full, other, &most);
+    printf("  between two: differs by %.2f\n", apart);
+    check(apart < 0.6, "mixed as in memory");
+
+    /* On to the next, read before. */
+    vtv_entity_set_volume(s.engine, slice, whole[1]);
+    vtv_entity_set_blend(s.engine, slice, 0, 0.0f);
+    drawSlice(&s, slice, full, "cut-next-whole");
+    vtv_entity_set_volume(s.engine, slice, parts[0]);
+    vtv_entity_set_blend(s.engine, slice, parts[1], 0.0f);
+    drawSlice(&s, slice, other, "cut-before");
+    vtv_entity_set_volume(s.engine, slice, parts[1]);
+    vtv_entity_set_blend(s.engine, slice, 0, 0.0f);
+    vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    vt_get_bool(s.engine, slice, property("slice.computing"), &computing);
+    vt_camera_read_pixels(s.engine, s.camera, first, BYTES, &w, &h);
+    apart = difference(full, first, &most);
+    printf("  the next step's first frame: differs by %.2f, the step before by %.2f\n", apart, difference(full, other, &most));
+    check(!computing && apart < 0.6, "the next step is sharp from its first frame");
+
+    /* Moved and let go of while it is read. */
+    for (i = 0; i < 20; ++i) {
+        vt_set_vec3(s.engine, slice, property("slice.position"), (vt_vec3){0.5f, 0.02f * (float)i, 0.5f});
+        vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    }
+    check(vtv_netcdf_release(s.engine, file) == VT_OK && vtv_volume_release(s.engine, parts[1]) == VT_OK, "released");
+    vt_entity_destroy(s.engine, slice);
+    vt_frame(s.engine, 1.0f / 60.0f, &quit);
+    vt_engine_destroy(s.engine);
+    remove(path);
+    free(full);
+    free(other);
+    free(first);
+}
+
 static void fromFile(void)
 {
     /* CTest runs this program twice, perhaps at once. */
@@ -1008,6 +1120,7 @@ int main(void)
 {
     vtv_register_types();
 #ifdef VTV_TEST_NETCDF
+    slicesFromFile();
     fromFile();
     fromCurvedFile();
     blendedSteps();

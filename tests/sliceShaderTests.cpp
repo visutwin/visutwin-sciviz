@@ -124,5 +124,13 @@ int main()
     }
     check(covered, "an oblique plane: the box projects inside its image");
 
+    // An image in the volume's place lies as a LIC image does, with or without one.
+    lic.licStrength = 0.0f;
+    lic.nextImage = {7, 9};
+    const SliceShaderData id = sliceShaderData(lic);
+    check(id.image[0] == 0.0f && id.image[2] == 7.0f && id.image[3] == 9.0f && id.licOrigin[3] == 0.0f &&
+              near(id.licU[0] * oblique.width, oblique.u[0], 1e-6f) && near(id.licOrigin[0], oblique.origin[0], 1e-6f),
+        "an image in the volume's place: its size and frame, and no streaks");
+
     return finish("slice-shader");
 }

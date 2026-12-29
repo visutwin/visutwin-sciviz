@@ -8,6 +8,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -30,11 +31,12 @@ namespace vis
         float dims[4] = {2, 2, 2, 0};           // xyz: samples along each axis, w: contour levels
         float contour[4] = {0, 0, 0, 0};        // rgb, a: half-width in the volume's units
         float look[4] = {1, 0, 0, 0};           // x: opacity, y: how far towards the next frame (0: none), z: set as it is drawn
-        float licOrigin[4] = {0, 0, 0, 0};      // xyz: the LIC image's corner, w: its strength (0: none)
+        float licOrigin[4] = {0, 0, 0, 0};      // xyz: the images' corner, w: the LIC's strength (0: none)
         float licU[4] = {1, 0, 0, 0};           // xyz: its x axis over its width
         float licV[4] = {0, 1, 0, 0};           // xyz: its y axis over its height
         float decode[4] = {1, 0, -1.0e30f, 0};      // texels to values: the volume's (VolumeDecode)
         float nextDecode[4] = {1, 0, -1.0e30f, 0};  // and the next frame's
+        float image[4] = {0, 0, 0, 0};          // xy: pixels of the image in the volume's place (0: none), zw: of the next frame's
     };
 
     struct SliceShaderParams
@@ -51,6 +53,9 @@ namespace vis
         float blend = 0.0f;                     ///< 0-1 towards the next frame's volume.
         float licStrength = 0.0f;               ///< 0 draws no LIC image.
         VolumeDecode decode{}, nextDecode{};    ///< Of the two volumes' textures.
+        /// Pixels of a 2D texture over sliceLicFrame() that is there instead of the volume's, the first
+        /// and last on its edges; 0 for the volume itself.
+        std::array<int, 2> image{0, 0}, nextImage{0, 0};
     };
 
     /// The plane's in-plane axes, the same for a normal wherever the plane is.
@@ -66,7 +71,7 @@ namespace vis
         v = cross(n, u);
     }
 
-    /// Where a LIC image lies on the plane: the rectangle along its axes that holds the box's cut.
+    /// Where an image (of LIC, or of the samples at full resolution) lies on the plane: the rectangle along its axes that holds the box's cut.
     struct SliceLicFrame
     {
         Vec3f origin{0.0f, 0.0f, 0.0f};
@@ -133,7 +138,11 @@ namespace vis
         store(d.nextDecode, p.nextDecode);
         d.look[0] = std::clamp(p.opacity, 0.0f, 1.0f);
         d.look[1] = std::clamp(p.blend, 0.0f, 1.0f);
-        if (p.licStrength > 0.0f) {
+        for (size_t a = 0; a < 2; ++a) {
+            d.image[a] = static_cast<float>(p.image[a]);
+            d.image[a + 2] = static_cast<float>(p.nextImage[a]);
+        }
+        if (p.licStrength > 0.0f || p.image[0] > 0 || p.nextImage[0] > 0) {
             const SliceLicFrame f = sliceLicFrame(p);
             for (size_t a = 0; a < 3; ++a) {
                 d.licOrigin[a] = f.origin[a];
@@ -206,6 +215,7 @@ struct SliceData
     float4 licV;
     float4 decode;      // texels to values
     float4 nextDecode;
+    float4 image;       // xy: pixels of the image in the volume's place (0: none), zw: of the next frame's
 };
 VT_DECLARE_MATERIAL_UNIFORMS(SliceData, sliceData)
 VT_DECLARE_BINDLESS_TABLE
@@ -235,6 +245,11 @@ Varyings sliceVertex(VertexIn input)
     return output;
 }
 
+float sampleImage(uint lane, float2 at, float2 pixels, float4 decode)
+{
+    return vizDecode(vizSampleFlat(lane, (saturate(at) * (pixels - 1.0) + 0.5) / pixels).r, decode);
+}
+
 [shader("fragment")]
 float4 sliceFragment(Varyings input) : SV_Target0
 {
@@ -246,10 +261,22 @@ float4 sliceFragment(Varyings input) : SV_Target0
     }
     // Texture coordinates 0 and 1 are the outer faces of the first and last voxels.
     const float3 uvw = (saturate(f) * (sliceData.dims.xyz - 1.0) + 0.5) / sliceData.dims.xyz;
-    float value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw, sliceData.decode);
+    const float3 onPlane = input.local - sliceData.licOrigin.xyz;
+    const float2 st = float2(dot(onPlane, sliceData.licU.xyz), dot(onPlane, sliceData.licV.xyz));
+    float value;
+    if (sliceData.image.x > 0.0) {
+        value = sampleImage(VT_MAP_LANE_baseColorMap, st, sliceData.image.xy, sliceData.decode);
+    } else {
+        value = vizSampleVolume(VT_MAP_LANE_baseColorMap, uvw, sliceData.decode);
+    }
     if (sliceData.look.y > 0.0) {
         // Between two frames: missing where either is.
-        const float next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw, sliceData.nextDecode);
+        float next;
+        if (sliceData.image.z > 0.0) {
+            next = sampleImage(VT_MAP_LANE_glossMap, st, sliceData.image.zw, sliceData.nextDecode);
+        } else {
+            next = vizSampleVolume(VT_MAP_LANE_glossMap, uvw, sliceData.nextDecode);
+        }
         value = min(value, next) < -1.0e30 ? min(value, next) : lerp(value, next, sliceData.look.y);
     }
     if (value < -1.0e30) {
@@ -275,8 +302,7 @@ float4 sliceFragment(Varyings input) : SV_Target0
     }
     if (sliceData.licOrigin.w > 0.0) {
         // Streaks around mid-grey: brightness is kept on average.
-        const float3 d = input.local - sliceData.licOrigin.xyz;
-        const float lic = VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_opacityMap, float2(dot(d, sliceData.licU.xyz), dot(d, sliceData.licV.xyz)), 0.0).r;
+        const float lic = VT_MAP_SAMPLE_LEVEL(VT_MAP_LANE_opacityMap, st, 0.0).r;
         color = saturate(color * lerp(1.0, 2.0 * lic, sliceData.licOrigin.w));
     }
     if (sliceData.look.z > 0.0) {
