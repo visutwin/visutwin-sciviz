@@ -3,8 +3,8 @@
 //
 // Created by Arnis Lektauers on 26.12.2026
 //
-// Opens a NetCDF or HDF5 file and shows any of its fields as a volume, a slice or a map, step by
-// step through its time. Steps are read in the background, the next one ahead, and fade into each
+// Opens a NetCDF or HDF5 file and shows any of its fields as a volume, a surface of one value, a
+// slice or a map, step by step through its time. Steps are read in the background, the next one ahead, and fade into each
 // other while playing. A field too large for memory is read in parts, as the view needs them.
 //
 //   visutwin-netcdf-viewer [file [variable]] [--at dimension=index]... [--max-samples count]
@@ -17,6 +17,7 @@
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom      F  focus    R  reset    ESC  quit
 //   V  next variable                        Space  play / pause    Left / Right  a step back / on
 //   D  volume on / off  S  slice on / off   1 2 3  slice across x, y, z    Down / Up  move it
+//   I  surface on / off - =  its value down / up                    P  value under the pointer, on the slice
 //   C  next colour map  M  composite / maximum intensity            B  axes on / off
 //   X  fade between steps while playing, on / off
 //   W  fit the colours to this step (they otherwise stay, so that steps compare)
@@ -41,6 +42,7 @@
 #include "exampleApp.h"
 #include "../components/colorLegend.h"
 #include "../components/isosurface.h"
+#include "../components/probe.h"
 #include "../components/slice.h"
 #include "../components/volumeAxes.h"
 #include "../components/volumeRender.h"
@@ -210,6 +212,21 @@ namespace
         return text;
     }
 
+    /// One axis' coordinate at a fraction of the file's box, as "depth 120 m".
+    std::string placeText(const Frame& frame, const size_t axis, const float at)
+    {
+        const vis::Domain3D& d = frame.fileBox;
+        const std::string& name = frame.data->axisNames[axis];
+        const std::string& unit = frame.data->axisUnits[axis];
+        return (name.empty() ? std::string(1, "xyz"[axis]) : name) + " " +
+               number(d.origin[axis] + double(d.min[axis] + at * (d.max[axis] - d.min[axis]))) + (unit.empty() ? "" : " " + unit);
+    }
+
+    std::string partsText(const int every)
+    {
+        return every == 1 ? "every sample" : "one sample in " + std::to_string(every) + " a side";
+    }
+
     std::string timeText(const vis::io::NetcdfData& data, const size_t step)
     {
         const std::string count = "step " + std::to_string(step + 1) + " of " + std::to_string(data.times.size());
@@ -315,15 +332,22 @@ int main(const int argc, char** argv)
     Entity* boxEntity = nullptr;
     auto* render = vis::example::addScriptEntity<vis::VolumeRender>(app->engine(), "Volume", &volumeEntity);
     auto* slice = vis::example::addScriptEntity<vis::Slice>(app->engine(), "Slice", &sliceEntity);
+    Entity* surfaceEntity = nullptr;
+    Entity* probeEntity = nullptr;
+    auto* surface = vis::example::addScriptEntity<vis::Isosurface>(app->engine(), "Surface", &surfaceEntity);
+    auto* probe = vis::example::addScriptEntity<vis::Probe>(app->engine(), "Probe", &probeEntity);
     // The file's own box, for the axes: a surface that is never there, scaled onto the field.
     auto* box = vis::example::addScriptEntity<vis::Isosurface>(app->engine(), "Box", &boxEntity);
     auto* legend = vis::example::addScriptEntity<vis::ColorLegend>(app->engine(), "Legend");
     auto* axes = vis::example::addScriptEntity<vis::VolumeAxes>(app->engine(), "Axes");
-    if (!render || !box || !slice || !legend || !axes) {
+    if (!render || !box || !slice || !surface || !probe || !legend || !axes) {
         spdlog::error("A viz script is missing");
         return 1;
     }
     box->setIsovalue(1.0f);
+    app->addKeyAndFillLights();     // for the surface; the others draw their colours as they are
+    probe->setSize(0.006f);
+    probe->setColor(Color(1.0f, 1.0f, 1.0f, 1.0f));
     render->setLighting(false);
     render->setSteps(400);
     render->setDensity(6.0f / kAcross);
@@ -346,12 +370,15 @@ int main(const int argc, char** argv)
     ui::Label* timeLabel = panel->label("", {.wrap = true});
     ui::Label* partsLabel = panel->label("", {.wrap = true, .color = muted});
     ui::Label* sliceLabel = panel->label("", {.color = muted});
+    ui::Label* surfaceLabel = panel->label("", {.wrap = true, .color = muted});
+    ui::Label* probeLabel = panel->label("", {.wrap = true});
     ui::Label* problem = panel->label("", {.wrap = true, .color = Color(1.0f, 0.55f, 0.4f, 1.0f)});
 
     size_t step = 0, wantedStep = 0, wantedField = variable;
     int sliceAxis = 2, colours = 0;
     float slicePosition = 0.5f;
-    bool showVolume = true, showSlice = false, playing = false;
+    bool showVolume = true, showSlice = false, showSurface = false, showProbe = false, playing = false;
+    std::optional<Vector2> pointer;     // where it last moved with no button down
     bool fades = true;
     std::future<Frame> pending;
     size_t pendingStep = 0, pendingField = 0;
@@ -361,6 +388,7 @@ int main(const int argc, char** argv)
     float comingFor = 0.0f, faded = 0.0f, sinceStep = 0.0f;
     int comingFrames = 0;
 
+    const std::vector<std::string> presets = vis::presets::names();
     const auto isMap = [&] { return std::count(frame.volume->dims.begin(), frame.volume->dims.end(), 1) > 0; };
     const auto applyLook = [&] {
         const bool map = isMap();
@@ -371,17 +399,16 @@ int main(const int argc, char** argv)
         slice->setPosition(Vector3(axis == 0 ? where : 0.5f, axis == 1 ? where : 0.5f, axis == 2 ? where : 0.5f));
         sliceEntity->setEnabled(map || showSlice);
         volumeEntity->setEnabled(!map && showVolume);
+        surfaceEntity->setEnabled(!map && showSurface);
+        probeEntity->setEnabled(showProbe && sliceEntity->enabled());
+        // The colour its value has in the volume and the slice.
+        const float low = slice->windowMin(), high = slice->windowMax();
+        const vis::Vec4f tint = vis::presets::byName(presets[size_t(colours)]).sample((surface->isovalue() - low) / (high - low));
+        surface->setColor(Color(tint[0], tint[1], tint[2], 1.0f));
         legend->setSource(volumeEntity->enabled() ? volumeEntity->id() : sliceEntity->id());
         for (int a = 0; a < 3; ++a) axes->setShowAxis(a, frame.volume->dims[a] > 1);
 
-        std::string text;
-        if (!map && showSlice) {
-            const auto a = size_t(axis);
-            const vis::Domain3D& d = frame.fileBox;
-            const std::string& name = frame.data->axisNames[a];
-            text = "Slice at " + (name.empty() ? std::string(1, "xyz"[a]) : name) + " " +
-                   number(d.origin[a] + double(d.min[a] + where * (d.max[a] - d.min[a]))) + " " + frame.data->axisUnits[a];
-        }
+        const std::string text = !map && showSlice ? "Slice at " + placeText(frame, size_t(axis), where) : "";
         sliceLabel->setText(text);
         sliceLabel->setVisible(!text.empty());
     };
@@ -400,11 +427,15 @@ int main(const int argc, char** argv)
         const vis::Domain3D& from = frame.fileBox;
         render->setVolume(frame.volume);
         slice->setVolume(frame.volume);
+        surface->setVolume(frame.volume);
+        probe->setVolume(frame.volume);
         render->setBlend(nullptr, 0.0f);
         slice->setBlend(nullptr, 0.0f);
+        surface->setBlend(nullptr, 0.0f);
+        probe->setBlend(nullptr, 0.0f);
         // z up, and turned over where the file counts it downwards.
         const float up = frame.data->zDown ? -1.0f : 1.0f;
-        for (Entity* e : {volumeEntity, sliceEntity}) {
+        for (Entity* e : {volumeEntity, sliceEntity, surfaceEntity, probeEntity}) {
             e->setLocalEulerAngles(-90.0f, 0.0f, 0.0f);
             e->setLocalScale(Vector3(1.0f, 1.0f, up));
         }
@@ -425,7 +456,10 @@ int main(const int argc, char** argv)
                         cz = sz * 0.5f * (from.min[2] + from.max[2]);
             boxEntity->setLocalPosition(-cx, -cz, cy);
         }
-        if (newField || flat) fitColours();
+        if (newField || flat) {
+            fitColours();
+            surface->setIsovalue(0.5f * (slice->windowMin() + slice->windowMax()));
+        }
         const auto& v = fields[variable];
         nameText->setText(v.name + (v.unit.empty() ? "" : " (" + v.unit + ")"));
         aboutText->setText(v.description);
@@ -449,12 +483,39 @@ int main(const int argc, char** argv)
     const Vector3 from = isMap() ? Vector3(0.0f, 0.9f, 0.45f) : Vector3(0.22f, 0.53f, 0.82f);
     app->addOrbitCamera(BoundingBox(Vector3(0, 0, 0), half), from * distance, distance, 1.0f).focusDistance = distance;
 
-    const std::vector<std::string> presets = vis::presets::names();
-    spdlog::info("Controls: V variable, Space play, Left / Right step, D volume, S slice, 1 2 3 + Up / Down place it, C colours, "
-                 "W fit them, X fade, M maximum, B axes, ESC quit");
+    // The place on the slice under the pointer, as fractions of the box; none when it is off it.
+    const auto pointed = [&]() -> std::optional<Vector3> {
+        const auto& camera = app->camera();
+        if (!pointer || !camera.camera || !camera.entity) return std::nullopt;
+        // Into the volume's own coordinates: the entities' turn and flip undone.
+        const float up = frame.data->zDown ? -1.0f : 1.0f;
+        const auto toVolume = [&](const Vector3& v) { return Vector3(v.getX(), -v.getZ(), up * v.getY()); };
+        const Vector3 at = camera.entity->position();
+        const Vector3 eye = toVolume(at), along = toVolume(camera.camera->screenToWorld(pointer->x, pointer->y, 1.0f) - at);
+        const Vector3 normal = slice->normal(), where = slice->position();
+        const vis::Domain3D& d = frame.volume->domain;
+        const float from[3] = {eye.getX(), eye.getY(), eye.getZ()}, to[3] = {along.getX(), along.getY(), along.getZ()};
+        const float plane[3] = {where.getX(), where.getY(), where.getZ()};
+        const size_t axis = normal.getX() > 0.5f ? 0 : normal.getY() > 0.5f ? 1 : 2;
+        const float t = (d.min[axis] + plane[axis] * (d.max[axis] - d.min[axis]) - from[axis]) / to[axis];
+        if (!(t > 0.0f) || !std::isfinite(t)) return std::nullopt;
+        float out[3];
+        for (size_t a = 0; a < 3; ++a) {
+            out[a] = a == axis ? plane[a] : (from[a] + t * to[a] - d.min[a]) / (d.max[a] - d.min[a]);
+            if (!(out[a] >= 0.0f && out[a] <= 1.0f)) return std::nullopt;
+        }
+        return Vector3(out[0], out[1], out[2]);
+    };
+
+    spdlog::info("Controls: V variable, Space play, Left / Right step, D volume, S slice, 1 2 3 + Up / Down place it, I surface, "
+                 "- = its value, P value under the pointer, C colours, W fit them, X fade, M maximum, B axes, ESC quit");
 
     app->run(
         [&](const SDL_Event& event) {
+            if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                if (event.motion.state == 0 && !app->engine().pointerOverUi()) pointer = Vector2(event.motion.x, event.motion.y);
+                return false;
+            }
             if (event.type != SDL_EVENT_KEY_DOWN) {
                 return false;
             }
@@ -479,6 +540,21 @@ int main(const int argc, char** argv)
             case SDLK_S:
                 showSlice = !showSlice;
                 break;
+            case SDLK_I:
+                showSurface = !showSurface;
+                break;
+            case SDLK_MINUS:
+            case SDLK_EQUALS: {
+                const float low = slice->windowMin(), high = slice->windowMax();
+                const float by = (event.key.key == SDLK_EQUALS ? 0.02f : -0.02f) * (high - low);
+                surface->setIsovalue(std::clamp(surface->isovalue() + by, low, high));
+                showSurface = true;
+                break;
+            }
+            case SDLK_P:
+                showProbe = !(showProbe && sliceEntity->enabled());
+                showSlice = showSlice || (showProbe && !isMap());
+                break;
             case SDLK_1:
             case SDLK_2:
             case SDLK_3:
@@ -497,10 +573,10 @@ int main(const int argc, char** argv)
                 render->setTransferFunction(colours);
                 slice->setTransferFunction(colours);
                 spdlog::info("Colours: {}", presets[size_t(colours)]);
-                return true;
+                break;
             case SDLK_W:
                 fitColours();
-                return true;
+                break;
             case SDLK_M:
                 render->setMode(render->mode() == vis::VolumeRender::Mode::Composite ? vis::VolumeRender::Mode::Maximum
                                                                                       : vis::VolumeRender::Mode::Composite);
@@ -523,6 +599,9 @@ int main(const int argc, char** argv)
             const auto blend = [&](const std::shared_ptr<const vis::Volume3D>& next, const float alpha) {
                 render->setBlend(next, alpha);
                 slice->setBlend(next, alpha);
+                probe->setBlend(next, alpha);
+                // One read in parts is made once for each step, not for the times between.
+                surface->setBlend(next, frame.volume->detail ? 0.0f : alpha);
             };
 
             if (!coming && pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -560,7 +639,8 @@ int main(const int argc, char** argv)
                 ++comingFrames;
                 const float each = frame.volume->detail ? kEachLargeStep : kEachStep;
                 const bool hurried = wantedField != variable || wantedStep != comingStep;
-                const bool computing = (volumeEntity->enabled() && render->computing()) || (sliceEntity->enabled() && slice->computing());
+                const bool computing = (volumeEntity->enabled() && render->computing()) || (sliceEntity->enabled() && slice->computing()) ||
+                                       (surfaceEntity->enabled() && surface->computing());
                 const bool sharp = !coming->volume->detail || comingFor > kForBricks || (comingFrames > 2 && !computing);
                 bool now = hurried;
                 if (faded > 0.0f || (sharp && playing && fades && !flat)) {     // once begun, on to a step of the file
@@ -581,11 +661,37 @@ int main(const int argc, char** argv)
 
             const bool detailed = frame.volume->detail && volumeEntity->enabled();
             if (detailed) {
-                const int every = 1 << render->brickLevel();
-                partsLabel->setText("Read in parts: " + (every == 1 ? std::string("every sample") : "one sample in " + std::to_string(every) + " a side") +
-                    " where nearest" + (!render->computing() ? "" : coming ? "; reading the next step" : "; reading"));
+                partsLabel->setText("Read in parts: " + partsText(1 << render->brickLevel()) + " where nearest" +
+                    (!render->computing() ? "" : coming ? "; reading the next step" : "; reading"));
             }
             partsLabel->setVisible(detailed);
+
+            const std::string unit = fields[variable].unit.empty() ? "" : " " + fields[variable].unit;
+            surfaceLabel->setVisible(surfaceEntity->enabled());
+            if (surfaceEntity->enabled()) {
+                surfaceLabel->setText("Surface at " + number(surface->isovalue(), 4) + unit +
+                    (surface->triangleCount() > 0 ? ": " + partsText(surface->step()) : surface->computing() ? "" : ": none here") +
+                    (surface->computing() && !coming ? "; working" : ""));
+            }
+            // Its text first: the value is that of where it was in the last frame.
+            const auto under = probeEntity->enabled() ? pointed() : std::nullopt;
+            probeLabel->setVisible(probeEntity->enabled());
+            if (probeEntity->enabled()) {
+                std::string text = "Point at the slice for its value";
+                if (probe->showMarker()) {
+                    const Vector3 at = probe->position();
+                    const float place[3] = {at.getX(), at.getY(), at.getZ()};
+                    text = probe->valid() ? (probe->computing() && !coming ? "About " : "") + number(probe->value()) + unit : "No data";
+                    bool separator = false;
+                    for (size_t a = 0; a < 3; ++a) if (frame.volume->dims[a] > 1) {
+                        text += (separator ? ", " : " at ") + placeText(frame, a, place[a]);
+                        separator = true;
+                    }
+                }
+                probeLabel->setText(text);
+            }
+            probe->setShowMarker(under.has_value());
+            if (under) probe->setPosition(*under);
 
             if (pending.valid()) return;
             const auto start = [&](const size_t which, const size_t at, const bool ahead) {

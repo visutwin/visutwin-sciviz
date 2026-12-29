@@ -17,6 +17,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -449,11 +450,12 @@ namespace vis::example
 
         // Keys pressed without a keyboard, to drive an example from a script:
         // VISUTWIN_EXAMPLE_KEYS="2:Space 4.5:] 8:Escape" presses each (SDL's key names) that many
-        // seconds after run() starts.
+        // seconds after run() starts; "3:@400,300" moves the pointer there, in window points.
         struct ScriptedKey
         {
             double at = 0.0;
-            SDL_Keycode key = SDLK_UNKNOWN;
+            SDL_Keycode key = SDLK_UNKNOWN;     // unknown: the pointer
+            float x = 0.0f, y = 0.0f;
         };
         void loadScriptedKeys()
         {
@@ -471,6 +473,11 @@ namespace vis::example
                 if (item.empty() || colon == std::string::npos) {
                     continue;
                 }
+                ScriptedKey pointer{.at = std::atof(item.substr(0, colon).c_str())};
+                if (std::sscanf(item.c_str() + colon, ":@%f,%f", &pointer.x, &pointer.y) == 2) {
+                    _scriptedKeys.push_back(pointer);
+                    continue;
+                }
                 const SDL_Keycode key = SDL_GetKeyFromName(item.substr(colon + 1).c_str());
                 if (key == SDLK_UNKNOWN) {
                     spdlog::warn("VISUTWIN_EXAMPLE_KEYS: no key is named '{}'", item.substr(colon + 1));
@@ -485,10 +492,18 @@ namespace vis::example
             const double now = static_cast<double>(SDL_GetPerformanceCounter() - _scriptedFrom) /
                                static_cast<double>(SDL_GetPerformanceFrequency());
             while (_scriptedNext < _scriptedKeys.size() && _scriptedKeys[_scriptedNext].at <= now) {
+                const ScriptedKey& next = _scriptedKeys[_scriptedNext++];
                 SDL_Event event{};
-                event.type = SDL_EVENT_KEY_DOWN;
-                event.key.key = _scriptedKeys[_scriptedNext++].key;
-                event.key.down = true;
+                if (next.key == SDLK_UNKNOWN) {
+                    event.type = SDL_EVENT_MOUSE_MOTION;
+                    event.motion.windowID = SDL_GetWindowID(_window);
+                    event.motion.x = next.x;
+                    event.motion.y = next.y;
+                } else {
+                    event.type = SDL_EVENT_KEY_DOWN;
+                    event.key.key = next.key;
+                    event.key.down = true;
+                }
                 SDL_PushEvent(&event);
             }
         }
