@@ -4,7 +4,7 @@
 // Created by Arnis Lektauers on 26.12.2026
 //
 // Opens a NetCDF or HDF5 file and shows any of its fields as a volume, a slice or a map, step by
-// step through its time. Steps are read in the background, one at a time.
+// step through its time. Steps are read in the background, the next one ahead.
 //
 //   visutwin-netcdf-viewer [file [variable]] [--at dimension=index]...
 //
@@ -165,10 +165,10 @@ namespace
         return Vector3(side[0], side[1], side[2]) * kAcross;
     }
 
-    Frame loadFrame(const std::string& path, const vis::io::NetcdfSelection& select)
+    Frame loadFrame(vis::io::NetcdfSteps& steps, const size_t step)
     {
         Frame out;
-        auto read = vis::io::readNetcdf(path, select);
+        auto read = steps.read(step);
         if (!read) {
             out.error = read.error;
             return out;
@@ -266,14 +266,16 @@ int main(const int argc, char** argv)
         return 1;
     }
 
-    const auto selectionOf = [&](const size_t which, const size_t step) {
-        vis::io::NetcdfSelection select{.variable = fields[which].name, .step = step};
+    const auto stepsOf = [&](const size_t which) {
+        vis::io::NetcdfSelection select{.variable = fields[which].name};
         for (const auto& [name, index] : at) {
             if (std::find(fields[which].dims.begin(), fields[which].dims.end(), name) != fields[which].dims.end()) select.at[name] = index;
         }
-        return select;
+        return std::make_unique<vis::io::NetcdfSteps>(path, std::move(select));
     };
-    Frame frame = loadFrame(path, selectionOf(variable, 0));
+    auto steps = stepsOf(variable);     // of the field asked for last
+    size_t stepsField = variable;
+    Frame frame = loadFrame(*steps, 0);
     if (!frame.volume) {
         spdlog::error("{}", frame.error);
         return 1;
@@ -508,7 +510,13 @@ int main(const int argc, char** argv)
                 pendingField = wantedField;
                 pendingStep = wantedStep;
                 sinceStep = 0.0f;
-                pending = std::async(std::launch::async, loadFrame, path, selectionOf(pendingField, pendingStep));
+                pending = std::async(std::launch::async, [&, which = pendingField, at = pendingStep] {
+                    if (stepsField != which) {
+                        steps = stepsOf(which);
+                        stepsField = which;
+                    }
+                    return loadFrame(*steps, at);
+                });
             }
         });
 

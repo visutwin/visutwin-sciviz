@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 13
+#define VTV_API_VERSION_MINOR 14
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -212,7 +212,8 @@ VTV_API vt_status vtv_pathlines_set_fields(vt_engine* engine, vt_entity entity, 
 
 /* NetCDF and HDF5 files */
 
-/* A file's variables, listed on opening; each read opens the file again. For every step of one:
+/* A file's variables, listed on opening; each read opens the file again. For every step of one
+ * (desc.read_ahead = 1 reads the next one meanwhile):
  *
  *     vtv_netcdf_open(engine, "ocean.nc", &file);
  *     vtv_netcdf_read_desc desc = {sizeof(desc)};
@@ -279,6 +280,7 @@ typedef struct vtv_netcdf_read_desc
     const uint64_t* indices;                /* and that index of each (an ensemble member, say) */
     size_t index_count;
     uint64_t max_samples;       /* since 0.13, for vtv_netcdf_read_volume: see there; 0 reads everything */
+    int32_t read_ahead;         /* since 0.14, for vtv_netcdf_read_volume: 1 reads the next step meanwhile */
 } vtv_netcdf_read_desc;
 
 /** One variable at one step as a new volume, with its quantity, unit and axes; NULL desc for the
@@ -287,9 +289,19 @@ typedef struct vtv_netcdf_read_desc
  *
  *  With desc->max_samples, a variable of more samples is not kept in memory: the volume is a coarser
  *  one of at most that many, and a volumeRender reads the rest from the file as the view needs it,
- *  resampling curved and uneven grids on the way. A flat map over the limit is refused. */
+ *  resampling curved and uneven grids on the way. A flat map over the limit is refused.
+ *
+ *  With desc->read_ahead, for playing a variable's steps: the next step in the direction taken, from
+ *  the last on to the first, is then read on a thread of its own, and reading it waits only for what
+ *  is left (vtv_netcdf_step_ready). It takes the memory of one more step until the file is released,
+ *  for each variable so read. With max_samples, the steps of a curved grid then keep to one box. */
 VTV_API vt_status vtv_netcdf_read_volume(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
     vtv_volume* out);
+
+/** Whether vtv_netcdf_read_volume with this desc, read_ahead set, has the step at hand: 1 or 0 in
+ *  *ready. Until then the one before can be drawn on. Since 0.14. */
+VTV_API vt_status vtv_netcdf_step_ready(vt_engine* engine, vtv_netcdf file, const vtv_netcdf_read_desc* desc,
+    int32_t* ready);
 
 /** The variables x, y and z, on one grid, as a new vector field (z NULL: zero; y and z NULL: x has
  *  a dimension of three components). desc->variable is not used. Vectors with a missing component

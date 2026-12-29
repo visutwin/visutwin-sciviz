@@ -233,6 +233,33 @@ static void testFile(vt_engine* engine)
     check(box.dims[0] == 3 && box.dims[1] == 3 && box.dims[2] == 2 && fabsf(box.domain_max.x - 24.0f) < 1.0f, "with max_samples, a coarser volume");
     vtv_volume_release(engine, volume);
 
+    desc.size = (uint32_t)offsetof(vtv_netcdf_read_desc, read_ahead);
+    box.dims[0] = 0;
+    if (vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK) box = infoOf(engine, volume);
+    check(box.dims[0] == 3, "a desc from 0.13 keeps its max_samples");
+    vtv_volume_release(engine, volume);
+
+    printf("\nsteps read ahead\n");
+    {
+        int32_t ready = 1;
+        long tries = 0;
+        vtv_volume next = 0;
+        memset(&desc, 0, sizeof(desc));
+        desc.size = sizeof(desc);
+        desc.variable = "temp";
+        desc.read_ahead = 1;
+        check(vtv_netcdf_step_ready(engine, file, &desc, &ready) == VT_OK && ready == 0, "nothing before the first is read");
+        check(vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK, "the first");
+        desc.step = 1;
+        while (vtv_netcdf_step_ready(engine, file, &desc, &ready) == VT_OK && !ready && ++tries < 50000000L) {}
+        check(ready == 1 && vtv_netcdf_read_volume(engine, file, &desc, &next) == VT_OK && infoOf(engine, next).dims[0] == 5, "the second, at hand");
+        desc.read_ahead = 0;
+        check(vtv_netcdf_step_ready(engine, file, &desc, &ready) == VT_OK && ready == 0 &&
+            vtv_netcdf_step_ready(engine, file, &desc, NULL) == VT_ERROR_INVALID_ARGUMENT, "only with read_ahead, and an output");
+        vtv_volume_release(engine, volume);
+        vtv_volume_release(engine, next);
+    }
+
     printf("\nrefusals\n");
     memset(&desc, 0, sizeof(desc));
     check(vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_ERROR_INVALID_ARGUMENT, "a desc without its size");

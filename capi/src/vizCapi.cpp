@@ -93,6 +93,13 @@ namespace
         {
             std::string path;
             std::shared_ptr<const vis::io::NetcdfContents> contents;
+            /// The selections read ahead, their steps left out.
+            struct Steps
+            {
+                vis::io::NetcdfSelection select;
+                std::unique_ptr<vis::io::NetcdfSteps> steps;
+            };
+            std::shared_ptr<std::vector<Steps>> steps = std::make_shared<std::vector<Steps>>();
         };
         std::unordered_map<vtv_netcdf, NetcdfFile> netcdfFiles;
 #endif
@@ -358,7 +365,7 @@ namespace
         if (desc->variable) out.variable = desc->variable;
         out.step = static_cast<size_t>(desc->step);
         out.coordinates = desc->sample_numbers == 0;
-        if (desc->size >= sizeof(vtv_netcdf_read_desc)) out.maxSamples = static_cast<size_t>(desc->max_samples);
+        if (desc->size >= offsetof(vtv_netcdf_read_desc, read_ahead)) out.maxSamples = static_cast<size_t>(desc->max_samples);
         for (size_t i = 0; i < desc->index_count; ++i) {
             if (!desc->index_dimensions[i]) {
                 return fail(VT_ERROR_INVALID_ARGUMENT, "index_dimensions[" + std::to_string(i) + "] is NULL");
@@ -366,6 +373,21 @@ namespace
             out.at[desc->index_dimensions[i]] = static_cast<size_t>(desc->indices[i]);
         }
         return VT_OK;
+    }
+
+    bool readsAhead(const vtv_netcdf_read_desc* desc)
+    {
+        return desc && desc->size >= offsetof(vtv_netcdf_read_desc, read_ahead) + sizeof(desc->read_ahead) && desc->read_ahead != 0;
+    }
+
+    /// The steps read ahead of a selection; null when none are yet.
+    vis::io::NetcdfSteps* netcdfStepsOf(const EngineVolumes::NetcdfFile& file, const vis::io::NetcdfSelection& select)
+    {
+        for (const auto& s : *file.steps) {
+            if (s.select.variable == select.variable && s.select.at == select.at && s.select.coordinates == select.coordinates &&
+                s.select.maxSamples == select.maxSamples) return s.steps.get();
+        }
+        return nullptr;
     }
 
     vt_status netcdfDescriptionOf(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc,
@@ -856,10 +878,14 @@ vt_status vtv_netcdf_release(vt_engine* engine, const vtv_netcdf file)
         if (const vt_status status = volumesOf(engine, volumes); status != VT_OK) {
             return status;
         }
+        EngineVolumes::NetcdfFile gone;     // may wait for a step being read, outside the lock
         const std::lock_guard lock(enginesMutex);
-        if (volumes->netcdfFiles.erase(file) == 0) {
+        const auto it = volumes->netcdfFiles.find(file);
+        if (it == volumes->netcdfFiles.end()) {
             return fail(VT_ERROR_NOT_FOUND, "no NetCDF file " + std::to_string(file) + " in this engine");
         }
+        gone = std::move(it->second);
+        volumes->netcdfFiles.erase(it);
         return VT_OK;
     });
 #else
@@ -981,7 +1007,19 @@ vt_status vtv_netcdf_read_volume(vt_engine* engine, const vtv_netcdf file, const
         if (const vt_status status = netcdfSelectionFrom(desc, select); status != VT_OK) {
             return status;
         }
-        auto r = vis::io::readNetcdf(source.path, select);
+        vis::io::Result<vis::io::NetcdfData> r;
+        if (readsAhead(desc)) {
+            vis::io::NetcdfSteps* steps = netcdfStepsOf(source, select);
+            if (!steps) {
+                auto made = std::make_unique<vis::io::NetcdfSteps>(source.path, select);
+                r = made->read(select.step);
+                if (r) source.steps->push_back({select, std::move(made)});
+            } else {
+                r = steps->read(select.step);
+            }
+        } else {
+            r = vis::io::readNetcdf(source.path, select);
+        }
         if (!r) return fail(VT_ERROR_INVALID_ARGUMENT, r.error);
         auto volume = vis::io::asVolume(*r.value);
         if (!volume) return fail(VT_ERROR_INVALID_ARGUMENT, source.path + ": its grid could not be resampled");
@@ -993,6 +1031,32 @@ vt_status vtv_netcdf_read_volume(vt_engine* engine, const vtv_netcdf file, const
     });
 #else
     (void)engine; (void)file; (void)desc; (void)out;
+    return guarded([] { return noNetcdf(); });
+#endif
+}
+
+vt_status vtv_netcdf_step_ready(vt_engine* engine, const vtv_netcdf file, const vtv_netcdf_read_desc* desc, int32_t* ready)
+{
+#ifdef VTV_HAS_NETCDF
+    return guarded([&]() -> vt_status {
+        EngineVolumes* volumes = nullptr;
+        EngineVolumes::NetcdfFile source;
+        if (const vt_status status = netcdfOf(engine, file, volumes, source); status != VT_OK) {
+            return status;
+        }
+        if (!ready) {
+            return fail(VT_ERROR_INVALID_ARGUMENT, "no output");
+        }
+        vis::io::NetcdfSelection select;
+        if (const vt_status status = netcdfSelectionFrom(desc, select); status != VT_OK) {
+            return status;
+        }
+        const vis::io::NetcdfSteps* steps = readsAhead(desc) ? netcdfStepsOf(source, select) : nullptr;
+        *ready = steps && steps->ready(select.step) ? 1 : 0;
+        return VT_OK;
+    });
+#else
+    (void)engine; (void)file; (void)desc; (void)ready;
     return guarded([] { return noNetcdf(); });
 #endif
 }

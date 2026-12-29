@@ -7,15 +7,18 @@
 // packed and missing values, uneven and reversed coordinates, and files that must fail cleanly.
 // A plain HDF5 file, which netcdf-c does not write, comes from support/plainHdf5Fixture.h.
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <netcdf.h>
@@ -927,6 +930,60 @@ int main()
             w.put(v, numbered(2400));
         }
         compare("uneven.nc", {.variable = "temp"}, "uneven axes, falling latitudes");
+        std::cout << "\nsteps read ahead\n";
+        {
+            const auto wait = [](const NetcdfSteps& steps, const size_t step) {
+                for (int i = 0; i < 1000 && !steps.ready(step); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                return steps.ready(step);
+            };
+            const auto samplesOf = [](const VolumeDetail& d) {
+                std::vector<float> out(size_t(d.dims[0]) * size_t(d.dims[1]) * size_t(d.dims[2]));
+                if (!d.read({0, 0, 0}, d.dims, out)) out.clear();
+                return out;
+            };
+            NetcdfSteps steps(file("air.nc"), {.variable = "T", .maxSamples = 400});
+            check(!steps.ready(0), "nothing before the first is asked for");
+            const auto first = steps.read(0);
+            const auto alone = readNetcdf(file("air.nc"), {.variable = "T", .maxSamples = 400});
+            if (check(first && first.value->volume, "the first step")) {
+                const auto a = samplesOf(*first.value->volume->detail), b = samplesOf(*alone.value->volume->detail);
+                check(!a.empty() && a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0, "  as it is by itself");
+            }
+            check(wait(steps, 1), "the next is read meanwhile");
+            const auto second = steps.read(1);
+            const auto whole = readNetcdf(file("air.nc"), {.variable = "T", .step = 1});
+            if (check(second && second.value->volume && second.value->volume->domain.max == first.value->volume->domain.max, "  in the same box")) {
+                const VolumeDetail& d = *second.value->volume->detail;
+                const auto a = samplesOf(d);
+                const auto& grid = *whole.value->curvilinearScalars;
+                size_t n = 0, both = 0, wrong = 0;
+                for (int k = 0; k < d.dims[2]; ++k) for (int j = 0; j < d.dims[1]; ++j) for (int i = 0; i < d.dims[0]; ++i, ++n) {
+                    Vec3f p;
+                    for (size_t axis = 0; axis < 3; ++axis) {
+                        const int at = axis == 0 ? i : axis == 1 ? j : k;
+                        p[axis] = float(d.domain.origin[axis] + d.domain.min[axis] + double(d.domain.max[axis] - d.domain.min[axis]) * at / (d.dims[axis] - 1) -
+                                        grid.domain.origin[axis]);
+                    }
+                    if (std::isnan(a[n]) || !(grid.cellLengthAt(p) > 0.0f)) continue;
+                    ++both;
+                    wrong += std::abs(a[n] - grid.sampleTrilinear(p)) > 0.02f;
+                }
+                check(both > a.size() / 3 && wrong == 0, "  its values where they belong");
+            }
+            check(wait(steps, 0) && steps.read(0) && !steps.read(2), "round to the first, and no step past the last");
+            check(steps.read(1) && steps.read(1), "a step again");
+
+            NetcdfSteps even(file("long-chunked.nc"), {.variable = "temp", .maxSamples = 200'000}), all(file("long-chunked.nc"), {.variable = "temp"}),
+                alone1(file("long-chunked.nc"), {.variable = "temp"}, false);
+            check(even.read(0) && wait(even, 1) && even.read(1).value->volume->detail, "evenly spaced ones too");
+            if (check(all.read(0) && wait(all, 1), "and ones read whole")) {
+                const auto a = all.read(1), b = readNetcdf(file("long-chunked.nc"), {.variable = "temp", .step = 1});
+                const auto &x = a.value->volume->data, &y = b.value->volume->data;
+                check(x.size() == y.size() && std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0, "  as they are by themselves");
+            }
+            check(alone1.read(0) && !alone1.ready(1) && alone1.read(1), "not when it is not asked for");
+        }
+
         const auto flat = readNetcdf(file("uneven.nc"), {.variable = "map", .maxSamples = 100});
         check(!flat && has(flat.error, "flat"), "a flat map over the limit is refused");
         check(readNetcdf(file("uneven.nc"), {.variable = "temp", .coordinates = false, .maxSamples = 100}).value->volume != nullptr, "by sample numbers");

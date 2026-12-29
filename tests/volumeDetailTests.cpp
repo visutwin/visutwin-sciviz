@@ -58,16 +58,19 @@ namespace
             dims = {70, 55, 23};
             for (int j = 0; j < dims[1]; ++j) for (int i = 0; i < dims[0]; ++i) {
                 const bool gone = i > 50 && j < 12;
-                x.push_back(gone ? NAN : 1000.0 + 0.9 * i - 0.4 * j);
-                y.push_back(0.4 * i + 0.9 * j + 0.003 * i * j);
+                x.push_back(gone ? NAN : xOf(i, j));
+                y.push_back(yOf(i, j));
             }
         }
+
+        [[nodiscard]] static double xOf(const int i, const int j) { return 1000.0 + 0.9 * i - 0.4 * j; }
+        [[nodiscard]] static double yOf(const int i, const int j) { return 0.4 * i + 0.9 * j + 0.003 * i * j; }
 
         [[nodiscard]] double height(const int i, const int j, const int k) const
         {
             const double ground = 30.0 * std::exp(-0.004 * ((i - 30) * (i - 30) + (j - 25) * (j - 25)));
             const double t = double(down ? dims[2] - 1 - k : k) / (dims[2] - 1);
-            return ground + (100.0 - ground) * t * t;
+            return (ground + (100.0 - ground) * t * t) * (1.0 + lift);
         }
         [[nodiscard]] static float value(const int i, const int j, const int k)
         {
@@ -85,11 +88,14 @@ namespace
         [[nodiscard]] bool heights(const Vec3i& first, const Vec3i& count, const std::span<double> out) const override
         {
             each(first, count, out, [&](const int i, const int j, const int k) { return bent && k == 7 ? 500.0 : height(i, j, k); });
+            placed += out.size();
             return true;
         }
         [[nodiscard]] bool values(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
         {
-            each(first, count, out, value);
+            each(first, count, out, [&](const int i, const int j, const int k) {
+                return linear ? float(xOf(i, j) + 2.0 * yOf(i, j) + 3.0 * height(i, j, k)) : value(i, j, k);
+            });
             read += out.size();
             return !broken;
         }
@@ -109,8 +115,9 @@ namespace
             return g;
         }
 
-        bool down, bent = false, broken = false;
-        mutable std::atomic<size_t> read{0};
+        bool down, bent = false, broken = false, linear = false;
+        double lift = 0.0;
+        mutable std::atomic<size_t> read{0}, placed{0};
     };
 
     Volume3D noise(const Vec3i dims, const bool gaps)
@@ -245,6 +252,56 @@ int main()
         source = std::make_shared<Hills>(down);
         source->bent = true;
         check(!columnVolume(source, {}, Resampling::Linear, error) && error.find("neither") != std::string::npos, "heights that turn back are refused");
+    }
+
+    std::cout << "\nthe steps of a series\n";
+    {
+        std::string error;
+        std::shared_ptr<const ColumnLayout> layout;
+        const auto step = [&](const double lift, const bool wider, std::shared_ptr<Hills>& source) {
+            source = std::make_shared<Hills>(false);
+            source->linear = true;
+            source->lift = lift;
+            source->atOnce = 5 * 70 * 55;
+            return columnVolume(source, {}, Resampling::Linear, error, &layout, wider);
+        };
+        // Its values say where they stand.
+        const auto right = [](const VolumeDetail& d, const double lift) {
+            std::vector<float> box(size_t(d.dims[0]) * size_t(d.dims[1]) * size_t(d.dims[2]));
+            if (!d.read({0, 0, 0}, d.dims, box)) return false;
+            size_t n = 0, present = 0, wrong = 0;
+            for (int k = 0; k < d.dims[2]; ++k) for (int j = 0; j < d.dims[1]; ++j) for (int i = 0; i < d.dims[0]; ++i, ++n) {
+                if (std::isnan(box[n])) continue;
+                ++present;
+                const auto at = [&](const size_t a, const int m) { return d.domain.origin[a] + d.domain.min[a] + double(d.domain.max[a] - d.domain.min[a]) * m / (d.dims[a] - 1); };
+                const double z = std::min(at(2, k), 100.0 * (1.0 + lift));
+                wrong += std::abs(box[n] - (at(0, i) + 2.0 * at(1, j) + 3.0 * z)) > 2.0;   // half a step below the ground: its value
+            }
+            return present > box.size() / 3 && wrong == 0;
+        };
+        std::shared_ptr<Hills> source;
+        constexpr size_t all = 70 * 55 * 23;
+        const auto first = step(0.0, false, source);
+        check(first && makeOverview(first, 20000) && layout && source->placed == 2 * all && right(*first, 0.0), "the first looks at the heights, then reads them");
+        const auto kept = layout;
+        const auto second = step(0.003, false, source);
+        check(second && makeOverview(second, 20000) && layout == kept && source->placed == all && second->dims == first->dims &&
+            second->domain.max == first->domain.max && right(*second, 0.003), "one a little higher keeps to its box, the heights read once");
+        const auto third = step(0.2, false, source);
+        check(third && !makeOverview(third, 20000), "one far higher does not fit");
+        const auto again = step(0.2, true, source);
+        check(again && makeOverview(again, 20000) && layout != kept && again->domain.max[2] > 120.0f && again->domain.min[2] == first->domain.min[2] &&
+            right(*again, 0.2), "a wider box holds both");
+        const auto lower = step(0.0, false, source);
+        check(lower && makeOverview(lower, 20000) && lower->domain.max == again->domain.max && right(*lower, 0.0), "  and the step before");
+        auto moved = std::make_shared<Hills>(false);
+        moved->x[10] += 0.1;
+        auto other = layout;
+        check(columnVolume(moved, {}, Resampling::Linear, error, &other) && other != layout, "columns that moved are placed anew");
+        moved = std::make_shared<Hills>(false);
+        moved->bent = true;
+        const auto bent = columnVolume(moved, {}, Resampling::Linear, error, &other);
+        check(!bent || !makeOverview(bent, 20000), "heights that turn back are found in a later step too");
     }
 
     std::cout << "\nwhat cannot be read\n";

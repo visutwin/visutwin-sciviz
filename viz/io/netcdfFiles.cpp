@@ -6,14 +6,18 @@
 #include "netcdfFiles.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <mutex>
 #include <numbers>
@@ -24,6 +28,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 
@@ -51,7 +56,57 @@ namespace vis::io
         constexpr int kMaxGroupDepth = 32;
         constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-        std::mutex libraryMutex;
+        /// Taken in the order it is asked for.
+        class FairMutex
+        {
+        public:
+            void lock() { take(true); }
+
+            /// After everyone else, while `patient`: a step read ahead leaves a view its bricks. A turn
+            /// every kPatience all the same.
+            void lockLast(const std::atomic<bool>& patient)
+            {
+                std::unique_lock lock(_mutex);
+                const auto until = Clock::now() + kPatience;
+                while (patient && Clock::now() < until) {
+                    const bool idle = _next == _serving;
+                    if (idle && Clock::now() >= _left + kQuiet) break;
+                    _turn.wait_until(lock, idle ? std::min(until, _left + kQuiet) : until);
+                }
+                lock.unlock();
+                take(false);
+            }
+
+            void unlock()
+            {
+                {
+                    const std::lock_guard lock(_mutex);
+                    ++_serving;
+                    if (_hurried) _left = Clock::now();
+                }
+                _turn.notify_all();
+            }
+
+        private:
+            using Clock = std::chrono::steady_clock;
+            static constexpr std::chrono::milliseconds kPatience{200}, kQuiet{3};   // between a view's reads
+
+            void take(const bool hurried)
+            {
+                std::unique_lock lock(_mutex);
+                const uint64_t ticket = _next++;
+                _turn.wait(lock, [&] { return ticket == _serving; });
+                _hurried = hurried;
+            }
+
+            std::mutex _mutex;
+            std::condition_variable _turn;
+            uint64_t _next = 0, _serving = 0;
+            bool _hurried = false;
+            Clock::time_point _left{};
+        };
+
+        FairMutex libraryMutex;
 
         struct Failure : std::runtime_error
         {
@@ -882,6 +937,54 @@ namespace vis::io
                 }
             }
 
+            /// As read(), in boxes of whole chunks and about kSlabSamples, each by itself under `turn`.
+            template <class Turn>
+            [[nodiscard]] bool readInTurns(const Vec3i& first, const Vec3i& count, const std::span<float> out, const Turn& turn) const
+            {
+                const size_t row = size_t(count[0]), slice = row * size_t(count[1]);
+                const auto pieces = [&](const size_t a, const size_t samples) {   // where each ends, of `samples` a slice
+                    std::vector<int> ends;
+                    size_t chunk = 1;
+                    for (const Along& along : _along) if (along.axis == a) chunk = chunkAlong(along);
+                    const int end = first[a] + count[a];
+                    for (int at = first[a], last = at; at < end; last = at) {
+                        while (at < end && (at == last || size_t(at - last) * samples < kSlabSamples)) {
+                            const int in = int(size_t(_flipped[a] ? _dims[a] - at : at) % chunk);   // cut where the file's chunks end
+                            at = std::min(end, at + (_flipped[a] ? (in == 0 ? int(chunk) : in) : int(chunk) - in));
+                        }
+                        ends.push_back(at);
+                    }
+                    return ends;
+                };
+                std::vector<float> piece;
+                int z = first[2];
+                for (const int zEnd : pieces(2, slice)) {
+                    int y = first[1];
+                    for (const int yEnd : pieces(1, row * size_t(zEnd - z))) {
+                        const Vec3i size{count[0], yEnd - y, zEnd - z};
+                        const size_t block = row * size_t(size[1]), offset = size_t(z - first[2]) * slice + size_t(y - first[1]) * row;
+                        if (block == slice) {
+                            if (!turn([&] { read({first[0], y, z}, size, out.subspan(offset, block * size_t(size[2]))); })) return false;
+                        } else {
+                            piece.resize(block * size_t(size[2]));
+                            if (!turn([&] { read({first[0], y, z}, size, piece); })) return false;
+                            for (size_t k = 0; k < size_t(size[2]); ++k) std::copy_n(piece.data() + k * block, block, out.data() + offset + k * slice);
+                        }
+                        y = yEnd;
+                    }
+                    z = zEnd;
+                }
+                return true;
+            }
+
+            /// Room for a layer of chunks, so that reads that share one do not unpack it again.
+            void keepChunks() const
+            {
+                if (_chunks.empty()) return;
+                const size_t bytes = size_t(slabDepth()) * size_t(_dims[0]) * size_t(_dims[1]) * sizeof(float);
+                (void)nc_set_var_chunk_cache(_v.group, _v.id, std::clamp(bytes + bytes / 4, kChunkCacheBytes, 3 * kChunkCacheBytes), 4099, 0.75f);
+            }
+
             /// Slices along z in a chunk; 1 when not chunked.
             [[nodiscard]] int slabDepth() const
             {
@@ -912,15 +1015,17 @@ namespace vis::io
             Samples change, base;
 
             /// At the centres from `first` on.
-            void read(const Vec3i& first, const Vec3i& count, const std::span<double> out) const
+            template <class Turn>
+            [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<double> out, const Turn& turn) const
             {
                 constexpr double gravity = 9.81;   // WRF's own
                 const size_t layer = size_t(count[0]) * size_t(count[1]);
                 std::vector<float> a(layer * (size_t(count[2]) + 1)), b(a.size());
-                change.read(first, {count[0], count[1], count[2] + 1}, a);
-                base.read(first, {count[0], count[1], count[2] + 1}, b);
+                const Vec3i levels{count[0], count[1], count[2] + 1};
+                if (!change.readInTurns(first, levels, a, turn) || !base.readInTurns(first, levels, b, turn)) return false;
                 const auto height = [&](const size_t i) { return (double(a[i]) + b[i]) / gravity; };
                 for (size_t i = 0; i < out.size(); ++i) out[i] = 0.5 * (height(i) + height(i + layer));
+                return true;
             }
         };
 
@@ -1230,7 +1335,7 @@ namespace vis::io
                 z.stride[1] = size_t(dims[0]);
                 z.stride[2] = z.stride[1] * size_t(dims[1]);
                 z.data.resize(values.size());
-                c.geopotential->read({0, 0, 0}, dims, z.data);
+                (void)c.geopotential->read({0, 0, 0}, dims, z.data, [](const auto& read) { read(); return true; });
                 c.heights = std::move(z);
             }
             auto r = std::make_shared<Curvilinear>();
@@ -1420,12 +1525,52 @@ namespace vis::io
 
         Variable selected(const std::vector<Variable>& variables, const NetcdfSelection& select);
 
+        /// A step being read ahead: to be given up, or to be patient about.
+        struct Ahead
+        {
+            std::atomic<bool> stop{false}, patient{true};
+        };
+
+        /// Runs what reads a part under the lock, and keeps why one failed.
+        class Turns
+        {
+        public:
+            explicit Turns(std::shared_ptr<const Ahead> ahead) : _ahead(std::move(ahead)) {}
+
+            template <class Read>
+            [[nodiscard]] bool operator()(const Read& read) const
+            {
+                if (_ahead && _ahead->patient) libraryMutex.lockLast(_ahead->patient);
+                else libraryMutex.lock();
+                const std::lock_guard lock(libraryMutex, std::adopt_lock);
+                try {
+                    if (_ahead && _ahead->stop) throw Failure("given up");
+                    read();
+                    return true;
+                } catch (const std::exception& e) {
+                    _error = e.what();
+                    return false;
+                }
+            }
+
+            [[nodiscard]] std::string error() const
+            {
+                const std::lock_guard lock(libraryMutex);
+                return _error;
+            }
+
+        private:
+            std::shared_ptr<const Ahead> _ahead;
+            mutable std::string _error;
+        };
+
         /// An evenly spaced variable read a box at a time, from a file it keeps open. Made under the
         /// lock, and let go of outside it.
         class Parts final : public VolumeDetail
         {
         public:
-            Parts(const std::string& path, const NetcdfSelection& select, const size_t count) : _file(std::make_unique<File>(path))
+            Parts(const std::string& path, const NetcdfSelection& select, const size_t count, std::shared_ptr<const Ahead> ahead)
+                : _file(std::make_unique<File>(path)), _turn(std::move(ahead))
             {
                 const Variable v = selected(variablesOf(*_file), select);
                 const Plan p = planOf(v, select);
@@ -1448,33 +1593,23 @@ namespace vis::io
 
             [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
             {
-                const std::lock_guard lock(libraryMutex);
-                try {
-                    _samples->read(first, count, out);
-                    return true;
-                } catch (const std::exception& e) {
-                    _error = e.what();
-                    return false;
-                }
+                return _samples->readInTurns(first, count, out, _turn);
             }
 
-            [[nodiscard]] std::string error() const
-            {
-                const std::lock_guard lock(libraryMutex);
-                return _error;
-            }
+            [[nodiscard]] std::string error() const { return _turn.error(); }
 
         private:
             std::unique_ptr<File> _file;
             std::optional<Samples> _samples;
-            mutable std::string _error;
+            Turns _turn;
         };
 
         /// The same of a variable in columns, or on uneven axes: placed as when it is read whole.
         class ColumnParts final : public ColumnSource
         {
         public:
-            ColumnParts(const std::string& path, const NetcdfSelection& select, const size_t count) : _file(std::make_unique<File>(path))
+            ColumnParts(const std::string& path, const NetcdfSelection& select, const size_t count, std::shared_ptr<const Ahead> ahead)
+                : _file(std::make_unique<File>(path)), _turn(std::move(ahead))
             {
                 const Variable v = selected(variablesOf(*_file), select);
                 Plan p = planOf(v, select);
@@ -1485,6 +1620,10 @@ namespace vis::io
                 (void)nc_set_var_chunk_cache(v.group, v.id, kChunkCacheBytes, 4099, 0.75f);
                 _samples.emplace(v, p, g, *_file);
                 layerDepth = _samples->slabDepth();
+                if (_columns && _columns->geopotential) {
+                    _columns->geopotential->change.keepChunks();
+                    _columns->geopotential->base.keepChunks();
+                }
                 dims = g.dims;
                 if (_columns) for (size_t a = 0; a < 3; ++a) dims[a] -= _columns->staggered[a] ? 1 : 0;
                 else _levels = g.axes[2];
@@ -1507,7 +1646,7 @@ namespace vis::io
             [[nodiscard]] bool heights(const Vec3i& first, const Vec3i& count, const std::span<double> out) const override
             {
                 if (_columns && _columns->geopotential) {
-                    return guard([&] { _columns->geopotential->read(first, count, out); });
+                    return _columns->geopotential->read(first, count, out, _turn);
                 }
                 const size_t row = size_t(count[0]);
                 parallelFor(size_t(count[1]) * size_t(count[2]), [&](const size_t n) {
@@ -1520,21 +1659,17 @@ namespace vis::io
             [[nodiscard]] bool values(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
             {
                 const std::array<bool, 3> staggered = _columns ? _columns->staggered : std::array<bool, 3>{};
-                if (staggered == std::array<bool, 3>{}) return guard([&] { _samples->read(first, count, out); });
+                if (staggered == std::array<bool, 3>{}) return _samples->readInTurns(first, count, out, _turn);
                 Vec3i wider = count;
                 for (size_t a = 0; a < 3; ++a) wider[a] += staggered[a] ? 1 : 0;
                 std::vector<float> samples(size_t(wider[0]) * size_t(wider[1]) * size_t(wider[2]));
-                if (!guard([&] { _samples->read(first, wider, samples); })) return false;
+                if (!_samples->readInTurns(first, wider, samples, _turn)) return false;
                 centre(staggered, wider, samples);
                 std::copy(samples.begin(), samples.end(), out.begin());
                 return true;
             }
 
-            [[nodiscard]] std::string error() const
-            {
-                const std::lock_guard lock(libraryMutex);
-                return _error;
-            }
+            [[nodiscard]] std::string error() const { return _turn.error(); }
 
             Vec3i volumeDims{0, 0, 0};      ///< For uneven axes.
 
@@ -1554,24 +1689,11 @@ namespace vis::io
                 return out;
             }
 
-            template <class Read>
-            [[nodiscard]] bool guard(const Read& read) const
-            {
-                const std::lock_guard lock(libraryMutex);
-                try {
-                    read();
-                    return true;
-                } catch (const std::exception& e) {
-                    _error = e.what();
-                    return false;
-                }
-            }
-
             std::unique_ptr<File> _file;
             std::optional<Samples> _samples;
             std::optional<Columns> _columns;
             std::vector<double> _levels;    ///< Without columns.
-            mutable std::string _error;
+            Turns _turn;
         };
 
         Resampling resamplingOf(const NetcdfData& d) { return d.categories ? Resampling::Nearest : Resampling::Linear; }
@@ -1729,85 +1851,179 @@ namespace vis::io
         return guarded<NetcdfContents>(path, [](const File& file, NetcdfContents& out) { out = contentsOf(variablesOf(file)); });
     }
 
-    Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
+    namespace
     {
-        std::shared_ptr<Parts> parts;
-        std::shared_ptr<ColumnParts> columnParts;
-        auto result = guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
-            const Variable v = selected(variablesOf(file), select);
-            Plan p = planOf(v, select);
-            if (!p.error.empty()) throw Failure(p.error);
-            auto columns = columnsOf(v, p, select, file);
-            describe(out, v, p, columns, select, file);
+        /// `layout`: of the grid of a step read before, and then of this one.
+        Result<NetcdfData> readStep(const std::string& path, const NetcdfSelection& select, std::shared_ptr<const ColumnLayout>& layout,
+            const std::shared_ptr<const Ahead>& ahead = {}, const bool wider = false)
+        {
+            const std::shared_ptr<const ColumnLayout> given = layout;
+            std::shared_ptr<Parts> parts;
+            std::shared_ptr<ColumnParts> columnParts;
+            auto result = guarded<NetcdfData>(path, [&](const File& file, NetcdfData& out) {
+                const Variable v = selected(variablesOf(file), select);
+                Plan p = planOf(v, select);
+                if (!p.error.empty()) throw Failure(p.error);
+                auto columns = columnsOf(v, p, select, file);
+                describe(out, v, p, columns, select, file);
 
-            Grid g = gridOf(p, select.coordinates && !columns, file, select.maxSamples > 0 ? kMaxStreamedSamples : kMaxSamples);
-            if (select.maxSamples > 0 && g.count() > select.maxSamples) {
-                if (std::find(g.dims.begin(), g.dims.end(), 1) != g.dims.end()) {
-                    throw Failure("variable '" + v.name + "' has over maxSamples samples and is flat: it can only be read whole (maxSamples = 0)");
-                }
-                if (columns || !g.even) columnParts = std::make_shared<ColumnParts>(path, select, g.count());
-                else parts = std::make_shared<Parts>(path, select, g.count());
-                return;
-            }
-            auto samples = readSamples(v, p, g, file);
-            if (columns) {
-                centre(*columns, g, samples);
-                if (g.dims[2] > 1) {
-                    out.curvilinearScalars = makeCurvilinear<CurvilinearScalarField3D>(*columns, g.dims, std::move(samples));
+                Grid g = gridOf(p, select.coordinates && !columns, file, select.maxSamples > 0 ? kMaxStreamedSamples : kMaxSamples);
+                if (select.maxSamples > 0 && g.count() > select.maxSamples) {
+                    if (std::find(g.dims.begin(), g.dims.end(), 1) != g.dims.end()) {
+                        throw Failure("variable '" + v.name + "' has over maxSamples samples and is flat: it can only be read whole (maxSamples = 0)");
+                    }
+                    if (columns || !g.even) columnParts = std::make_shared<ColumnParts>(path, select, g.count(), ahead);
+                    else parts = std::make_shared<Parts>(path, select, g.count(), ahead);
                     return;
                 }
-                samples = resampleCurved<CurvilinearScalarField3D>(*columns, g, samples,
-                    [&](const CurvilinearScalarField3D& r) { return resampleToVolume(r, {0, 0, 0}, resamplingOf(out)); });
-            } else if (!g.even) {
-                if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
-                    out.rectilinearScalars = makeRectilinear<RectilinearScalarField3D>(g, std::move(samples));
-                    return;
+                auto samples = readSamples(v, p, g, file);
+                if (columns) {
+                    centre(*columns, g, samples);
+                    if (g.dims[2] > 1) {
+                        out.curvilinearScalars = makeCurvilinear<CurvilinearScalarField3D>(*columns, g.dims, std::move(samples));
+                        return;
+                    }
+                    samples = resampleCurved<CurvilinearScalarField3D>(*columns, g, samples,
+                        [&](const CurvilinearScalarField3D& r) { return resampleToVolume(r, {0, 0, 0}, resamplingOf(out)); });
+                } else if (!g.even) {
+                    if (std::find(g.dims.begin(), g.dims.end(), 1) == g.dims.end()) {
+                        out.rectilinearScalars = makeRectilinear<RectilinearScalarField3D>(g, std::move(samples));
+                        return;
+                    }
+                    samples = resampleFlat<RectilinearScalarField3D>(g, samples,
+                        [&](const RectilinearScalarField3D& r, const Vec3i dims) { return resampleToVolume(r, dims, resamplingOf(out)); });
                 }
-                samples = resampleFlat<RectilinearScalarField3D>(g, samples,
-                    [&](const RectilinearScalarField3D& r, const Vec3i dims) { return resampleToVolume(r, dims, resamplingOf(out)); });
+                auto volume = std::make_shared<Volume3D>();
+                volume->dims = g.dims;
+                volume->domain = evenDomain(g);
+                for (size_t a = 0; a < 3; ++a) {
+                    volume->spacing[a] = (volume->domain.max[a] - volume->domain.min[a]) / float(std::max(g.dims[a] - 1, 1));
+                }
+                volume->data = std::move(samples);
+                volume->quantity = v.name;
+                volume->unit = out.unit;
+                volume->axisNames = out.axisNames;
+                volume->axisUnits = out.axisUnits;
+                volume->markMissing([](const float x) { return !std::isfinite(x); });
+                out.volume = std::move(volume);
+            });
+            if (!result || (!parts && !columnParts)) {
+                return result;
             }
-            auto volume = std::make_shared<Volume3D>();
-            volume->dims = g.dims;
-            volume->domain = evenDomain(g);
-            for (size_t a = 0; a < 3; ++a) {
-                volume->spacing[a] = (volume->domain.max[a] - volume->domain.min[a]) / float(std::max(g.dims[a] - 1, 1));
+            // Outside the lock, which every read of a part takes for itself.
+            NetcdfData& out = *result.value;
+            const auto why = [&] { return parts ? parts->error() : columnParts->error(); };
+            try {
+                std::shared_ptr<VolumeDetail> detail = parts;
+                if (columnParts) {
+                    std::string error;
+                    detail = columnVolume(columnParts, columnParts->volumeDims, resamplingOf(out), error, &layout, wider);
+                    if (!detail) {
+                        return Result<NetcdfData>::fail(path + ": " + (why().empty() ? error + ": read it whole (maxSamples = 0), or with coordinates = false" : why()));
+                    }
+                }
+                detail->nearest = out.categories;
+                out.volume = makeOverview(detail, select.maxSamples);
+            } catch (const std::bad_alloc&) {
+                return Result<NetcdfData>::fail(path + ": not enough memory");
             }
-            volume->data = std::move(samples);
-            volume->quantity = v.name;
-            volume->unit = out.unit;
-            volume->axisNames = out.axisNames;
-            volume->axisUnits = out.axisUnits;
-            volume->markMissing([](const float x) { return !std::isfinite(x); });
-            out.volume = std::move(volume);
-        });
-        if (!result || (!parts && !columnParts)) {
+            if (!out.volume && given && layout == given && why().empty()) {
+                // Its heights have left the box of the steps before.
+                columnParts.reset();
+                return readStep(path, select, layout, ahead, true);
+            }
+            if (!out.volume) {
+                return Result<NetcdfData>::fail(path + ": " + (why().empty() ? "it cannot be read" : why()));
+            }
+            out.volume->quantity = out.variable;
+            out.volume->unit = out.unit;
+            out.volume->axisNames = out.axisNames;
+            out.volume->axisUnits = out.axisUnits;
             return result;
         }
-        // Outside the lock, which every read of a part takes for itself.
-        NetcdfData& out = *result.value;
-        const auto why = [&] { return parts ? parts->error() : columnParts->error(); };
-        try {
-            std::shared_ptr<VolumeDetail> detail = parts;
-            if (columnParts) {
-                std::string error;
-                detail = columnVolume(columnParts, columnParts->volumeDims, resamplingOf(out), error);
-                if (!detail) {
-                    return Result<NetcdfData>::fail(path + ": " + (why().empty() ? error + ": read it whole (maxSamples = 0), or with coordinates = false" : why()));
-                }
+    }
+
+    Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
+    {
+        std::shared_ptr<const ColumnLayout> layout;
+        return readStep(path, select, layout);
+    }
+
+    struct NetcdfSteps::State
+    {
+        std::string path;
+        NetcdfSelection select;
+        bool readAhead = true;
+        std::shared_ptr<const ColumnLayout> layout;
+        size_t steps = 0;                       ///< Once one is read.
+        std::optional<size_t> last;
+        // The step read ahead; its thread has the layout meanwhile.
+        size_t coming = 0;
+        std::shared_ptr<Ahead> how;
+        std::future<Result<NetcdfData>> ahead;
+
+        Result<NetcdfData> readOne(const size_t step, const std::shared_ptr<const Ahead>& given)
+        {
+            NetcdfSelection one = select;
+            one.step = step;
+            return readStep(path, one, layout, given);
+        }
+
+        void giveUp()
+        {
+            if (!ahead.valid()) return;
+            how->stop = true;
+            how->patient = false;
+            ahead.wait();
+            ahead = {};
+        }
+    };
+
+    NetcdfSteps::NetcdfSteps(std::string path, NetcdfSelection select, const bool readAhead) : _state(std::make_unique<State>())
+    {
+        _state->path = std::move(path);
+        _state->select = std::move(select);
+        _state->readAhead = readAhead;
+    }
+
+    NetcdfSteps::~NetcdfSteps() { _state->giveUp(); }
+
+    Result<NetcdfData> NetcdfSteps::read(const size_t step)
+    {
+        State& s = *_state;
+        Result<NetcdfData> out;
+        if (s.ahead.valid() && s.coming == step) {
+            s.how->patient = false;
+            out = s.ahead.get();
+        } else {
+            s.giveUp();
+        }
+        if (!out) out = s.readOne(step, {});
+        if (!out) return out;
+
+        s.steps = out.value->times.size();
+        if (s.readAhead && s.steps > 1) {
+            const bool back = s.last && (step + 1 == *s.last || (*s.last == 0 && step + 1 == s.steps && s.steps > 2));
+            s.coming = (back ? step + s.steps - 1 : step + 1) % s.steps;
+            s.how = std::make_shared<Ahead>();
+            try {
+                s.ahead = std::async(std::launch::async, [&s, how = s.how] {
+                    auto one = s.readOne(s.coming, how);
+                    how->patient = false;   // its bricks are a view's from now on
+                    return one;
+                });
+            } catch (const std::system_error&) {
+                s.ahead = {};   // no thread to be had
             }
-            detail->nearest = out.categories;
-            out.volume = makeOverview(detail, select.maxSamples);
-        } catch (const std::bad_alloc&) {
-            return Result<NetcdfData>::fail(path + ": not enough memory");
         }
-        if (!out.volume) {
-            return Result<NetcdfData>::fail(path + ": " + (why().empty() ? "it cannot be read" : why()));
-        }
-        out.volume->quantity = out.variable;
-        out.volume->unit = out.unit;
-        out.volume->axisNames = out.axisNames;
-        out.volume->axisUnits = out.axisUnits;
-        return result;
+        s.last = step;
+        return out;
+    }
+
+    bool NetcdfSteps::ready(const size_t step) const
+    {
+        const State& s = *_state;
+        return s.ahead.valid() && s.coming == step && s.ahead.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }
 
     Result<NetcdfData> readNetcdfDescription(const std::string& path, const NetcdfSelection& select)

@@ -108,6 +108,36 @@ namespace vis::io
 
     [[nodiscard]] Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select = {});
 
+    /// The steps of a variable one after another, for playing them: the grid is placed once, and the
+    /// next step is read on a thread of its own while the last one is looked at.
+    ///
+    ///   NetcdfSteps steps(path, {.variable = "temp", .maxSamples = 64'000'000});
+    ///   if (steps.ready(n)) volume = steps.read(n).value->volume;     // drawn meanwhile: the one before
+    ///
+    /// With maxSamples, the volumes of a curved grid share one box and size for as long as their
+    /// heights keep to it; readNetcdf() fits each step its own.
+    class NetcdfSteps
+    {
+    public:
+        /// NetcdfSelection::step is not used. Reading ahead takes the memory of one more step.
+        NetcdfSteps(std::string path, NetcdfSelection select, bool readAhead = true);
+        /// Gives up a step being read ahead, at once with maxSamples and else when it is read.
+        ~NetcdfSteps();
+        NetcdfSteps(const NetcdfSteps&) = delete;
+        NetcdfSteps& operator=(const NetcdfSteps&) = delete;
+
+        /// As readNetcdf(); waits for the step if it is being read ahead. Then starts on the one that
+        /// comes next in the direction taken, from the last on to the first. Not from several threads
+        /// at once.
+        [[nodiscard]] Result<NetcdfData> read(size_t step);
+        /// Whether read() has the step at hand.
+        [[nodiscard]] bool ready(size_t step) const;
+
+    private:
+        struct State;
+        std::unique_ptr<State> _state;
+    };
+
     /// What readNetcdf() says of the variable (unit, times, axes) without reading its samples.
     [[nodiscard]] Result<NetcdfData> readNetcdfDescription(const std::string& path, const NetcdfSelection& select = {});
 

@@ -39,12 +39,20 @@ namespace vis
         Vec3i dims{0, 0, 0};
         std::vector<double> x, y;       ///< Of each column, i fastest, NaN for none. columnVolume() takes them.
         int layerDepth = 1;             ///< Layers best read together (a file's chunks).
-        size_t atOnce = size_t{1} << 25;    ///< Samples held while going through the whole; two layers at least.
+        size_t atOnce = size_t{1} << 24;    ///< Samples held while going through the whole, twice over; a layer at least.
     };
+
+    /// Where the columns of a grid stand in a volume, for the other steps of a series.
+    struct ColumnLayout;
 
     /// Goes through the heights once. `dims` {0, 0, 0} picks as fine a volume as resampleDims() does
     /// without a cap. Null, with the reason in `error`, when heights cannot be read or neither rise
     /// nor fall throughout, or the columns do not make a grid.
+    ///
+    /// `layout` is set to the volume's. One given is kept to, box and all, when the columns stand
+    /// where they did; the heights are then only looked at by makeOverview(), which is null when they
+    /// have left the box: call again with `wider` for one that holds both. Heights that move a little
+    /// from step to step so soon stay in one box.
     [[nodiscard]] std::shared_ptr<VolumeDetail> columnVolume(const std::shared_ptr<ColumnSource>& source, Vec3i dims, Resampling how,
-        std::string& error);
+        std::string& error, std::shared_ptr<const ColumnLayout>* layout = nullptr, bool wider = false);
 }
