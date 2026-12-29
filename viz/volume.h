@@ -45,7 +45,7 @@ namespace vis
         /// Call touch() after changing dims, domain or data (resize() does it).
         uint64_t version = 0;
         /// Set when this is the overview of a volume too large for memory (volumeDetail.h), which
-        /// VolumeRender then draws. touch() lets go of it.
+        /// VolumeRender then draws in this one's box. touch() lets go of it, place() does not.
         std::shared_ptr<const VolumeDetail> detail;
 
         // Exported even under hidden inline visibility: one counter per process, not per DSO.
@@ -63,6 +63,14 @@ namespace vis
         {
             version = nextVersion();
             detail.reset();
+        }
+
+        /// Moves the samples to another box.
+        void place(const Domain3D& box)
+        {
+            domain = box;
+            for (size_t a = 0; a < 3; ++a) spacing[a] = (box.max[a] - box.min[a]) / static_cast<float>(std::max(dims[a] - 1, 1));
+            version = nextVersion();
         }
 
         [[nodiscard]] bool valid() const

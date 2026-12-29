@@ -1081,7 +1081,8 @@ namespace vis
         if (!camera) {
             return view;
         }
-        const VolumeDetail& detail = *_volume->detail;
+        const Domain3D& box = _volume->domain;
+        const Vec3i& dims = _volume->detail->dims;
         const Matrix4& world = entity()->worldTransform();
         const Matrix4 projection = camera->projectionMatrix();
         float lens[16];
@@ -1090,11 +1091,11 @@ namespace vis
         // From samples to the volume's space first.
         float largest = 0.0f;
         for (size_t a = 0; a < 3; ++a) {
-            const float step = (detail.domain.max[a] - detail.domain.min[a]) / static_cast<float>(std::max(detail.dims[a] - 1, 1));
+            const float step = (box.max[a] - box.min[a]) / static_cast<float>(std::max(dims[a] - 1, 1));
             const Vector4 axis = world.getColumn(static_cast<int>(a));
             largest = std::max(largest, step * Vector3(axis.getX(), axis.getY(), axis.getZ()).length());
             for (size_t r = 0; r < 4; ++r) {
-                view.toClip[12 + r] += view.toClip[4 * a + r] * detail.domain.min[a];
+                view.toClip[12 + r] += view.toClip[4 * a + r] * box.min[a];
                 view.toClip[4 * a + r] *= step;
             }
         }
@@ -1161,7 +1162,7 @@ namespace vis
         if (streamed) _bricks.reset();
         if (_drawBricks) {
             _drawnDims = shownBricks()->dims;
-            _drawnDomain = shownBricks()->domain;
+            _drawnDomain = _streamed ? _volume->domain : shownBricks()->domain;
         }
         if (_material && _shaderKey == wantedVariant()) {
             bindVolume();

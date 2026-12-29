@@ -190,6 +190,14 @@ int main()
         check(!readBrick(*kept, 1, {0, 0, 0}).empty() && kept->reads == before, "those of a level kept are not read again");
         kept->nearest = true;
         const auto kinds = makeOverview(kept, 40000);
+        {
+            Volume3D moved = *kinds;
+            moved.place({{0, 0, 0}, {2, 4, 8}});
+            check(moved.detail == kinds->detail && moved.version != kinds->version && moved.domain.max[2] == 8.0f &&
+                std::abs(moved.spacing[0] * float(moved.dims[0] - 1) - 2.0f) < 1.0e-5f, "placed in another box it keeps its detail");
+            moved.touch();
+            check(!moved.detail, "changed, it does not");
+        }
         const auto among = [&](const float v) { return v == 0.0f || std::find(whole.data.begin(), whole.data.end(), v) != whole.data.end(); };
         check(kinds && among(kinds->data[1234]) && among(kinds->data[777]) && among(kept->coarse[0].data[555]), "kinds are not averaged");
 

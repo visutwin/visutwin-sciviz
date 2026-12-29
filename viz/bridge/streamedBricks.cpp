@@ -555,7 +555,6 @@ namespace vis
             _changed = true;
 
             const auto decodeOf = [&](const VolumeDetail& d) { return volumeDecodeFor(_shown->precision, d.min, d.max); };
-            _shown->domain = want.detail->domain;
             _shown->decode = decodeOf(*want.detail);
             _shown->nextDecode = want.next ? decodeOf(*want.next) : VolumeDecode{};
             _shown->firstPlane = int(_own) * _shown->counts[2];

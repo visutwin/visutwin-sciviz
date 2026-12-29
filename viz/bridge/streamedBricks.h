@@ -54,7 +54,7 @@ namespace vis
         void update(const Want& want, visutwin::canvas::GraphicsDevice* device);
 
         /// As BrickedVolume::shown(): there from the first update on. `level` is that of the finest
-        /// brick of the first volume, `dims` those of the full volume, `bricks` counts both volumes'.
+        /// brick of the first volume, `dims` those of the full volume, `bricks` counts both volumes'; `domain` is not set.
         [[nodiscard]] const BrickedVolume::Shown* shown() const { return _shown.get(); }
         /// Bricks are still to come.
         [[nodiscard]] bool busy() const { return _stale || _steps[0].missing + _steps[1].missing > 0; }

@@ -4,18 +4,21 @@
 // Created by Arnis Lektauers on 26.12.2026
 //
 // Opens a NetCDF or HDF5 file and shows any of its fields as a volume, a slice or a map, step by
-// step through its time. Steps are read in the background, the next one ahead.
+// step through its time. Steps are read in the background, the next one ahead, and fade into each
+// other while playing. A field too large for memory is read in parts, as the view needs them.
 //
-//   visutwin-netcdf-viewer [file [variable]] [--at dimension=index]...
+//   visutwin-netcdf-viewer [file [variable]] [--at dimension=index]... [--max-samples count]
 //
-// --at picks an index along a dimension that is no axis (an ensemble member). With no file, a small
-// made-up ocean is written to the temporary folder and opened.
+// --at picks an index along a dimension that is no axis (an ensemble member). --max-samples is
+// the largest step kept whole in memory (64e6; 0 for any). With no file, a small made-up ocean is
+// written to the temporary folder and opened.
 //
 // Controls:
 //   LMB/RMB  orbit      Shift/MMB  pan      Wheel/Pinch  zoom      F  focus    R  reset    ESC  quit
 //   V  next variable                        Space  play / pause    Left / Right  a step back / on
 //   D  volume on / off  S  slice on / off   1 2 3  slice across x, y, z    Down / Up  move it
 //   C  next colour map  M  composite / maximum intensity            B  axes on / off
+//   X  fade between steps while playing, on / off
 //   W  fit the colours to this step (they otherwise stay, so that steps compare)
 //
 
@@ -28,6 +31,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +46,7 @@
 #include "../components/volumeRender.h"
 #include "../data/transferFunctionPresets.h"
 #include "../io/netcdfFiles.h"
+#include "../volumeDetail.h"
 
 using namespace visutwin::canvas;
 
@@ -50,6 +55,10 @@ namespace
     constexpr float kAcross = 10.0f;        // the longest side drawn
     constexpr float kTall = 0.35f;          // height to width where the units do not say
     constexpr float kLeastSide = 0.15f;     // of the longest, where they do
+    constexpr size_t kWhole = 64'000'000;   // samples of a step kept in memory
+    constexpr float kEachStep = 0.15f;      // seconds, while playing
+    constexpr float kEachLargeStep = 0.6f;  // of a step read in parts
+    constexpr float kForBricks = 8.0f;      // seconds at most to wait until the next step is sharp: coarse ones have ragged edges
 
     /// Time, uneven depths and packed samples with land missing, as ocean models write them.
     std::string writeSampleOcean()
@@ -182,12 +191,16 @@ namespace
         // Drawn in the scene's units: opacity and shading need sides of one kind of length.
         out.fileBox = out.volume->domain;
         const Vector3 half = drawnSides(*out.volume, out.data->axisUnits) * 0.5f;
-        out.volume->domain = {{-half.getX(), -half.getY(), -half.getZ()}, {half.getX(), half.getY(), half.getZ()}};
-        for (int a = 0; a < 3; ++a) {
-            out.volume->spacing[a] = (out.volume->domain.max[a] - out.volume->domain.min[a]) / float(std::max(out.volume->dims[a] - 1, 1));
-        }
-        out.volume->touch();
+        out.volume->place({{-half.getX(), -half.getY(), -half.getZ()}, {half.getX(), half.getY(), half.getZ()}});
         return out;
+    }
+
+    /// In the file: of a field read in parts the volume has only some.
+    const vis::Vec3i& samplesOf(const vis::Volume3D& v) { return v.detail ? v.detail->dims : v.dims; }
+
+    std::pair<float, float> rangeOf(const vis::Volume3D& v)
+    {
+        return v.detail ? std::pair(v.detail->min, v.detail->max) : v.valueRange();
     }
 
     std::string number(const double value, const int digits = 6)
@@ -215,6 +228,7 @@ int main(const int argc, char** argv)
 
     std::string path, wantedVariable;
     std::map<std::string, size_t> at;
+    size_t maxSamples = kWhole;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--at" && i + 1 < argc) {
@@ -227,8 +241,16 @@ int main(const int argc, char** argv)
                 return 2;
             }
             at[pick.substr(0, equals)] = size_t(index);
+        } else if (arg == "--max-samples" && i + 1 < argc) {
+            char* end = nullptr;
+            const double count = std::strtod(argv[++i], &end);
+            if (end == argv[i] || *end || !(count >= 0.0 && count < 1.0e15)) {
+                spdlog::error("--max-samples takes a count, not '{}'", argv[i]);
+                return 2;
+            }
+            maxSamples = size_t(count);
         } else if (arg.starts_with("--") || !wantedVariable.empty()) {
-            spdlog::error("usage: visutwin-netcdf-viewer [file [variable]] [--at dimension=index]...");
+            spdlog::error("usage: visutwin-netcdf-viewer [file [variable]] [--at dimension=index]... [--max-samples count]");
             return 2;
         } else {
             (path.empty() ? path : wantedVariable) = arg;
@@ -267,10 +289,11 @@ int main(const int argc, char** argv)
     }
 
     const auto stepsOf = [&](const size_t which) {
-        vis::io::NetcdfSelection select{.variable = fields[which].name};
+        vis::io::NetcdfSelection select{.variable = fields[which].name, .maxSamples = maxSamples};
         for (const auto& [name, index] : at) {
             if (std::find(fields[which].dims.begin(), fields[which].dims.end(), name) != fields[which].dims.end()) select.at[name] = index;
         }
+        if (fields[which].dims.size() - select.at.size() < 3) select.maxSamples = 0;    // a map is read whole
         return std::make_unique<vis::io::NetcdfSteps>(path, std::move(select));
     };
     auto steps = stepsOf(variable);     // of the field asked for last
@@ -321,6 +344,7 @@ int main(const int argc, char** argv)
     ui::Label* nameText = panel->label("", {.bold = true});
     ui::Label* aboutText = panel->label("", {.wrap = true, .color = muted});
     ui::Label* timeLabel = panel->label("", {.wrap = true});
+    ui::Label* partsLabel = panel->label("", {.wrap = true, .color = muted});
     ui::Label* sliceLabel = panel->label("", {.color = muted});
     ui::Label* problem = panel->label("", {.wrap = true, .color = Color(1.0f, 0.55f, 0.4f, 1.0f)});
 
@@ -328,9 +352,14 @@ int main(const int argc, char** argv)
     int sliceAxis = 2, colours = 0;
     float slicePosition = 0.5f;
     bool showVolume = true, showSlice = false, playing = false;
+    bool fades = true;
     std::future<Frame> pending;
     size_t pendingStep = 0, pendingField = 0;
-    float sinceStep = 0.0f;
+    bool pendingAhead = false;      // read for playing on, before its turn
+    std::optional<Frame> coming;    // read, and on its way to being shown
+    size_t comingStep = 0;
+    float comingFor = 0.0f, faded = 0.0f, sinceStep = 0.0f;
+    int comingFrames = 0;
 
     const auto isMap = [&] { return std::count(frame.volume->dims.begin(), frame.volume->dims.end(), 1) > 0; };
     const auto applyLook = [&] {
@@ -358,7 +387,7 @@ int main(const int argc, char** argv)
     };
     bool flat = false;   // fitted to a step of one value, as WRF's first often is
     const auto fitColours = [&] {
-        auto [low, high] = frame.volume->valueRange();
+        auto [low, high] = rangeOf(*frame.volume);
         flat = !(high > low);
         if (flat) high = low + 1.0f;
         render->setWindowMin(low);
@@ -371,6 +400,8 @@ int main(const int argc, char** argv)
         const vis::Domain3D& from = frame.fileBox;
         render->setVolume(frame.volume);
         slice->setVolume(frame.volume);
+        render->setBlend(nullptr, 0.0f);
+        slice->setBlend(nullptr, 0.0f);
         // z up, and turned over where the file counts it downwards.
         const float up = frame.data->zDown ? -1.0f : 1.0f;
         for (Entity* e : {volumeEntity, sliceEntity}) {
@@ -404,9 +435,10 @@ int main(const int argc, char** argv)
         problem->setVisible(false);
         applyLook();
         if (newField) {
-            const auto [low, high] = frame.volume->valueRange();
-            spdlog::info("{}: {} x {} x {}, {} to {} {}{}, {} step(s)", v.name, frame.volume->dims[0], frame.volume->dims[1],
-                frame.volume->dims[2], low, high, v.unit, frame.data->volume ? "" : " (resampled)", frame.data->times.size());
+            const auto [low, high] = rangeOf(*frame.volume);
+            const vis::Vec3i& n = samplesOf(*frame.volume);
+            spdlog::info("{}: {} x {} x {}, {} to {} {}{}, {} step(s)", v.name, n[0], n[1], n[2], low, high, v.unit,
+                frame.volume->detail ? " (read in parts)" : frame.data->volume ? "" : " (resampled)", frame.data->times.size());
         }
     };
     show(true);
@@ -419,7 +451,7 @@ int main(const int argc, char** argv)
 
     const std::vector<std::string> presets = vis::presets::names();
     spdlog::info("Controls: V variable, Space play, Left / Right step, D volume, S slice, 1 2 3 + Up / Down place it, C colours, "
-                 "W fit them, M maximum, B axes, ESC quit");
+                 "W fit them, X fade, M maximum, B axes, ESC quit");
 
     app->run(
         [&](const SDL_Event& event) {
@@ -473,6 +505,10 @@ int main(const int argc, char** argv)
                 render->setMode(render->mode() == vis::VolumeRender::Mode::Composite ? vis::VolumeRender::Mode::Maximum
                                                                                       : vis::VolumeRender::Mode::Composite);
                 return true;
+            case SDLK_X:
+                fades = !fades;
+                spdlog::info("Fading between steps: {}", fades ? "on" : "off");
+                return true;
             case SDLK_B:
                 axes->setEnabled(!axes->enabled());
                 return true;
@@ -484,39 +520,90 @@ int main(const int argc, char** argv)
         },
         [&](const float dt) {
             sinceStep += dt;
-            if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto blend = [&](const std::shared_ptr<const vis::Volume3D>& next, const float alpha) {
+                render->setBlend(next, alpha);
+                slice->setBlend(next, alpha);
+            };
+
+            if (!coming && pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 Frame next = pending.get();
-                if (next.volume) {
-                    const bool newField = pendingField != variable;
-                    frame = std::move(next);
-                    variable = pendingField;
-                    step = pendingStep;
-                    show(newField);
-                } else {
+                if (pendingAhead && !playing && wantedStep != pendingStep) {
+                    // Paused before its turn.
+                } else if (!next.volume) {
                     spdlog::error("{}", next.error);
                     problem->setText(next.error);
                     problem->setVisible(true);
                     playing = false;
                     // Stay where it worked, unless something else was asked for meanwhile.
-                    if (wantedField == pendingField && wantedStep == pendingStep) {
+                    if (pendingAhead || (wantedField == pendingField && wantedStep == pendingStep)) {
                         wantedField = variable;
                         wantedStep = step;
                     }
+                } else if (pendingField != variable) {
+                    frame = std::move(next);
+                    variable = pendingField;
+                    step = pendingStep;
+                    sinceStep = 0.0f;
+                    show(true);
+                } else {
+                    coming = std::move(next);
+                    comingStep = pendingStep;
+                    if (playing) wantedStep = comingStep;
+                    comingFor = faded = 0.0f;
+                    comingFrames = 0;
+                    blend(coming->volume, 0.0f);    // its bricks are read meanwhile
                 }
             }
+
+            if (coming) {
+                comingFor += dt;
+                ++comingFrames;
+                const float each = frame.volume->detail ? kEachLargeStep : kEachStep;
+                const bool hurried = wantedField != variable || wantedStep != comingStep;
+                const bool sharp = !coming->volume->detail || !volumeEntity->enabled() || comingFor > kForBricks ||
+                                   (comingFrames > 2 && !render->computing());
+                bool now = hurried;
+                if (faded > 0.0f || (sharp && playing && fades && !flat)) {     // once begun, on to a step of the file
+                    faded += dt / each;
+                    now = now || faded >= 1.0f;
+                    if (!now) blend(coming->volume, faded);
+                } else if (sharp) {
+                    now = now || !playing || sinceStep >= each;
+                }
+                if (now) {
+                    frame = std::move(*coming);
+                    coming.reset();
+                    step = comingStep;
+                    sinceStep = 0.0f;
+                    show(false);
+                }
+            }
+
+            const bool detailed = frame.volume->detail && volumeEntity->enabled();
+            if (detailed) {
+                const int every = 1 << render->brickLevel();
+                partsLabel->setText("Read in parts: " + (every == 1 ? std::string("every sample") : "one sample in " + std::to_string(every) + " a side") +
+                    " where nearest" + (!render->computing() ? "" : coming ? "; reading the next step" : "; reading"));
+            }
+            partsLabel->setVisible(detailed);
+
             if (pending.valid()) return;
-            if (playing && wantedField == variable && sinceStep > 0.15f) wantedStep = (step + 1) % frame.data->times.size();
-            if (wantedField != variable || wantedStep != step) {
-                pendingField = wantedField;
-                pendingStep = wantedStep;
-                sinceStep = 0.0f;
-                pending = std::async(std::launch::async, [&, which = pendingField, at = pendingStep] {
+            const auto start = [&](const size_t which, const size_t at, const bool ahead) {
+                pendingField = which;
+                pendingStep = at;
+                pendingAhead = ahead;
+                pending = std::async(std::launch::async, [&, which, at] {
                     if (stepsField != which) {
                         steps = stepsOf(which);
                         stepsField = which;
                     }
                     return loadFrame(*steps, at);
                 });
+            };
+            if (wantedField != variable || wantedStep != (coming ? comingStep : step)) {
+                start(wantedField, wantedStep, false);
+            } else if (playing) {
+                start(variable, ((coming ? comingStep : step) + 1) % frame.data->times.size(), true);
             }
         });
 
