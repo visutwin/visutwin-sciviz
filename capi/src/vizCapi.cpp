@@ -663,10 +663,12 @@ vt_status vtv_entity_set_blend(vt_engine* engine, const vt_entity entity, const 
         if (!e) {
             return fail(VT_ERROR_NOT_FOUND, "no entity " + std::to_string(entity) + " in this engine");
         }
+        auto* isosurface = viz<vis::Isosurface>(*e);
         auto* render = viz<vis::VolumeRender>(*e);
         auto* slice = viz<vis::Slice>(*e);
-        if (!render && !slice) {
-            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no volumeRender or slice");
+        auto* probe = viz<vis::Probe>(*e);
+        if (!isosurface && !render && !slice && !probe) {
+            return fail(VT_ERROR_NO_TARGET, "entity " + std::to_string(entity) + " has no isosurface, volumeRender, slice or probe");
         }
         if (!std::isfinite(alpha)) {
             return fail(VT_ERROR_INVALID_ARGUMENT, "alpha is not a number");
@@ -682,6 +684,8 @@ vt_status vtv_entity_set_blend(vt_engine* engine, const vt_entity entity, const 
         }
         if (render) render->setBlend(source, alpha);
         if (slice) slice->setBlend(source, alpha);
+        if (isosurface) isosurface->setBlend(source, alpha);
+        if (probe) probe->setBlend(source, alpha);
         return VT_OK;
     });
 }

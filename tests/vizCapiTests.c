@@ -1373,6 +1373,34 @@ int main(void)
                     "a probe of a volume reads the value at its point");
                 check(vtv_probe_profile(engine, reader, distances, read, 8, &n) == VT_OK && n == 1 && fabsf(read[0] - 0.25f) < 1e-5f,
                     "its profile is that one sample");
+                /* Between the ramp and twice the ramp. */
+                {
+                    static float twice[SN * SN * SN];
+                    vtv_volume next = 0;
+                    vt_entity shell = 0;
+                    vtv_volume_desc ndesc = sdesc;
+                    int32_t shells[3] = {-1, -1, -1};
+                    static const float alphas[3] = {0.0f, 0.5f, 0.0f};
+                    int k;
+                    for (i = 0; i < SN * SN * SN; ++i) twice[i] = 2.0f * ramp[i];
+                    ndesc.data = twice;
+                    check(vtv_volume_create(engine, &ndesc, &next) == VT_OK && vtv_entity_set_blend(engine, reader, next, 0.5f) == VT_OK &&
+                        vt_update(engine, dt) == VT_OK && fabsf(floatProperty(engine, reader, "probe.value") - 0.375f) < 1e-5f,
+                        "blended, it reads between two volumes");
+                    check(vtv_entity_set_blend(engine, reader, 0, 0.0f) == VT_OK && vt_update(engine, dt) == VT_OK &&
+                        fabsf(floatProperty(engine, reader, "probe.value") - 0.25f) < 1e-5f, "and no longer");
+                    check(vt_entity_create(engine, 0, "Shell", &shell) == VT_OK && vt_component_add(engine, shell, "isosurface") == VT_OK &&
+                        vtv_entity_set_volume(engine, shell, field) == VT_OK && vt_set_float(engine, shell, property("isosurface.isovalue"), 1.2f) == VT_OK,
+                        "a surface past the ramp's end");
+                    for (k = 0; k < 3; ++k) {
+                        vtv_entity_set_blend(engine, shell, k == 1 ? next : 0, alphas[k]);
+                        vt_update(engine, dt);
+                        shells[k] = intProperty(engine, shell, "isosurface.triangleCount");
+                    }
+                    check(shells[0] == 0 && shells[1] > 0 && shells[2] == 0, "is there only between the two");
+                    vt_entity_destroy(engine, shell);
+                    vtv_volume_release(engine, next);
+                }
                 check(vt_set_text(engine, reader, property("probe.shape"), "line") == VT_OK &&
                     vt_set_vec3(engine, reader, property("probe.position"), (vt_vec3){0, 0.5f, 0.5f}) == VT_OK &&
                     vt_set_vec3(engine, reader, property("probe.end"), (vt_vec3){1, 0.5f, 0.5f}) == VT_OK &&

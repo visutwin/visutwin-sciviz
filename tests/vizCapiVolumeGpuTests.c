@@ -998,8 +998,8 @@ static void slicesFromFile(void)
     /* A probe's numbers. */
     {
         vt_entity probe = 0;
-        float values[2][50], worst = 0;
-        size_t counted[2] = {0, 0};
+        float values[4][50], worst = 0, between = 0;    /* one step, whole and in parts; then between two */
+        size_t counted[4] = {0, 0, 0, 0};
         int k;
         ok = vt_entity_create(s.engine, 0, "Probe", &probe) == VT_OK && vt_component_add(s.engine, probe, "probe") == VT_OK;
         vt_set_text(s.engine, probe, property("probe.shape"), "line");
@@ -1007,17 +1007,23 @@ static void slicesFromFile(void)
         vt_set_bool(s.engine, probe, property("probe.showMarker"), 0);
         vt_set_vec3(s.engine, probe, property("probe.position"), (vt_vec3){0.03f, 0.2f, 0.4f});
         vt_set_vec3(s.engine, probe, property("probe.end"), (vt_vec3){0.93f, 0.7f, 0.6f});
-        for (i = 0; i < 2 && ok; ++i) {
-            ok = vtv_entity_set_volume(s.engine, probe, i ? parts[0] : whole[0]) == VT_OK;
+        for (i = 0; i < 4 && ok; ++i) {
+            const vtv_volume* from = i % 2 ? parts : whole;
+            ok = vtv_entity_set_volume(s.engine, probe, from[0]) == VT_OK &&
+                vtv_entity_set_blend(s.engine, probe, i > 1 ? from[1] : 0, i > 1 ? 0.4f : 0.0f) == VT_OK;
             for (k = 0, computing = 1; k < 5000 && computing; ++k) {
                 vt_frame(s.engine, 1.0f / 60.0f, &quit);
                 if (vt_get_bool(s.engine, probe, property("probe.computing"), &computing) != VT_OK) break;
             }
             ok = ok && !computing && vtv_probe_profile(s.engine, probe, NULL, values[i], 50, &counted[i]) == VT_OK;
         }
-        for (i = 0; i < 50 && ok; ++i) worst = fmaxf(worst, fabsf(values[0][i] - values[1][i]));
-        printf("  a probe's values differ by %.5f at most\n", worst);
-        check(ok && counted[1] == 50 && worst < 1.0e-3f, "a probe reads what it does of the volume in memory");
+        for (i = 0; i < 50 && ok; ++i) {
+            worst = fmaxf(worst, fmaxf(fabsf(values[0][i] - values[1][i]), fabsf(values[2][i] - values[3][i])));
+            between = fmaxf(between, fabsf(values[2][i] - values[0][i]));
+        }
+        printf("  a probe's values differ by %.5f at most; between two steps by %.3f from the first\n", worst, between);
+        check(ok && counted[1] == 50 && counted[3] == 50 && worst < 1.0e-3f, "a probe reads what it does of the volumes in memory");
+        check(between > 0.01f, "and between two steps, not the first alone");
         vt_entity_destroy(s.engine, probe);
     }
     /* A surface's picture. */
@@ -1046,6 +1052,36 @@ static void slicesFromFile(void)
         printf("  a surface of %d and %d triangles: differs by %.3f on average, %d at most; %.2f at first\n", triangles[0], triangles[1], apart, most, coarse);
         check(ok && step == 1 && triangles[0] > 10000 && triangles[1] == triangles[0], "an isosurface at full resolution");
         check(brightness(full, 0, 0, 1, 1) > 5.0 && apart < 0.05 && coarse > 10.0 * apart, "drawn as that of the volume in memory");
+
+        /* Between two steps, then on to the second, made before. */
+        for (i = 0; i < 4 && ok; ++i) {
+            const vtv_volume* from = i % 2 ? parts : whole;
+            const int to = i == 2;      /* 2: the second step alone, whole; 3: the first, the second ahead */
+            ok = vtv_entity_set_volume(s.engine, surface, from[to]) == VT_OK &&
+                vtv_entity_set_blend(s.engine, surface, i == 2 ? 0 : from[1], i < 2 ? 0.4f : 0.0f) == VT_OK;
+            for (k = 0, computing = 1; k < 5000 && computing; ++k) {
+                vt_frame(s.engine, 1.0f / 60.0f, &quit);
+                if (vt_get_bool(s.engine, surface, property("isosurface.computing"), &computing) != VT_OK) break;
+            }
+            ok = ok && !computing;
+            if (i < 2) vt_get_int(s.engine, surface, property("isosurface.triangleCount"), &triangles[i]);
+            if (i == 0) memcpy(first, full, BYTES);     /* the first step alone */
+            draw(&s, i % 2 ? other : full, i % 2 ? "surface-mixed" : "surface-mixed-whole");
+            if (i != 1) continue;
+            apart = difference(full, other, &most);
+            coarse = difference(full, first, &most);
+            printf("  between two, of %d and %d triangles: differs by %.3f, from the first step by %.3f\n", triangles[0], triangles[1], apart, coarse);
+            check(triangles[0] > 10000 && triangles[0] == triangles[1] && apart < 0.05 && coarse > 10.0 * apart, "blended as in memory");
+        }
+        vtv_entity_set_volume(s.engine, surface, parts[1]);
+        vtv_entity_set_blend(s.engine, surface, 0, 0.0f);
+        vt_frame(s.engine, 1.0f / 60.0f, &quit);
+        vt_get_bool(s.engine, surface, property("isosurface.computing"), &computing);
+        vt_camera_read_pixels(s.engine, s.camera, first, BYTES, &w, &h);
+        apart = difference(full, first, &most);
+        coarse = difference(full, other, &most);
+        printf("  the next step's first frame: differs by %.3f, the step before by %.3f\n", apart, coarse);
+        check(ok && !computing && apart < 0.05 && coarse > 10.0 * apart, "the next step's is sharp from its first frame");
         vt_entity_destroy(s.engine, surface);
         vt_entity_destroy(s.engine, lamp);
         vt_set_bool(s.engine, slice, property("slice.enabled"), 1);
