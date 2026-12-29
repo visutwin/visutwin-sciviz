@@ -5,7 +5,8 @@
 //
 // A volume too large for memory: a Volume3D holds a coarser one of the whole (the overview), and
 // its `detail` reads the rest where it is kept, a box at a time. VolumeRender draws the detail the
-// view needs, Slice what its plane cuts and Probe what it reads; everything else works on the overview.
+// view needs, Slice what its plane cuts, Probe what it reads and Isosurface the bricks it passes through;
+// everything else works on the overview.
 //
 //   struct MyDetail : VolumeDetail { bool read(...) const override; };
 //   auto detail = std::make_shared<MyDetail>();                  // sets dims and domain

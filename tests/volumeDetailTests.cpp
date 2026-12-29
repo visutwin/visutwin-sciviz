@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <random>
 #include <set>
@@ -21,7 +22,10 @@
 #include "viz/algorithms/columnVolume.h"
 #include "viz/algorithms/detailProbe.h"
 #include "viz/algorithms/detailSlice.h"
+#include "viz/algorithms/detailSurface.h"
+#include "viz/algorithms/flyingEdges3d.h"
 #include "viz/algorithms/volumeOverview.h"
+#include "viz/temporal/frameBlend.h"
 
 using namespace vis;
 using namespace vis::test;
@@ -39,6 +43,7 @@ namespace
         [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
         {
             ++reads;
+            samples += out.size();
             size_t o = 0;
             for (int z = 0; z < count[2]; ++z) for (int y = 0; y < count[1]; ++y) for (int x = 0; x < count[0]; ++x) {
                 const size_t i = volume.index(first[0] + x, first[1] + y, first[2] + z);
@@ -49,6 +54,7 @@ namespace
 
         Volume3D volume;
         mutable std::atomic<int> reads{0};
+        mutable std::atomic<size_t> samples{0};
         bool broken = false;
     };
 
@@ -204,6 +210,160 @@ namespace
         const std::atomic<bool> stop{true};
         check(probeDetail(broken, v.domain, {0, 10.5f, 9}, {0, 10.5f, 9}, 1).samples.empty() &&
                   probeDetail(detail, v.domain, {0, 10.5f, 9}, {0, 10.5f, 9}, 1, &stop).samples.empty(),
+            "none when it cannot be read, or is given up");
+    }
+
+    /// Surfaces read by themselves, against the volume in memory.
+    void surfacesOfDetail()
+    {
+        const auto wavesOf = [](const Domain3D& domain, const float shift, const bool gaps) {
+            Volume3D v;
+            v.resize({181, 97, 70});
+            v.domain = domain;
+            for (int z = 0; z < 70; ++z) for (int y = 0; y < 97; ++y) for (int x = 0; x < 181; ++x) {
+                v.at(x, y, z) = std::sin(0.13f * float(x) + shift) + std::cos(0.11f * float(y)) * std::sin(0.17f * float(z));
+            }
+            if (gaps) {
+                v.missing.assign(v.data.size(), 0);
+                for (size_t i = 0; i < v.data.size(); i += 1201) v.missing[i] = 1;
+            }
+            return v;
+        };
+        const auto surfaceOf = [](const VolumeDetail& d, const float iso, const size_t most = 8'000'000) {
+            DetailSurfaceParams p;
+            p.isovalue = iso;
+            p.box = p.keep = d.domain;
+            p.maxTriangles = most;
+            return extractDetail(d, p);
+        };
+        // The same vertices and as many triangles, whatever their order.
+        const auto alike = [](const IsosurfaceMesh& a, const IsosurfaceMesh& b) {
+            if (a.vertexCount() != b.vertexCount() || a.triangleCount() != b.triangleCount() || a.empty()) return false;
+            const auto sorted = [](const IsosurfaceMesh& m) {
+                std::vector<IsosurfaceVertex> v = m.vertices;
+                std::sort(v.begin(), v.end(), [](const auto& p, const auto& q) { return p.position < q.position; });
+                return v;
+            };
+            const auto p = sorted(a), q = sorted(b);
+            for (size_t i = 0; i < p.size(); ++i) {
+                float turn = 0.0f;
+                for (size_t k = 0; k < 3; ++k) {
+                    if (std::abs(p[i].position[k] - q[i].position[k]) > 1.0e-4f) return false;
+                    turn += p[i].normal[k] * q[i].normal[k];
+                }
+                if (turn < 0.999f) return false;
+            }
+            return true;
+        };
+        const auto areaVector = [](const IsosurfaceMesh& m) {
+            double area = 0.0, facing = 0.0;
+            for (size_t t = 0; t < m.indices.size(); t += 3) {
+                const auto &a = m.vertices[m.indices[t]], &b = m.vertices[m.indices[t + 1]], &c = m.vertices[m.indices[t + 2]];
+                Vec3f u{}, w{};
+                for (size_t k = 0; k < 3; ++k) {
+                    u[k] = b.position[k] - a.position[k];
+                    w[k] = c.position[k] - a.position[k];
+                }
+                const Vec3f n{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+                area += 0.5 * std::sqrt(double(n[0]) * n[0] + double(n[1]) * n[1] + double(n[2]) * n[2]);
+                facing += 0.5 * (double(n[0]) * a.normal[0] + double(n[1]) * a.normal[1] + double(n[2]) * a.normal[2]);
+            }
+            return std::pair{area, facing};
+        };
+        const auto detailOf = [](const Volume3D& v) {
+            auto d = std::make_shared<InMemory>(v);
+            check(makeOverview(d, v.data.size() / 60) != nullptr, "  an overview");
+            return d;
+        };
+        const Domain3D box{{0, 0, 0}, {180, 96, 69}};
+        for (const bool gaps : {false, true}) {
+            const Volume3D v = wavesOf(box, 0.0f, gaps);
+            const auto d = detailOf(v);
+            MarchingCubesParams p;
+            p.isovalue = 0.3f;
+            const IsosurfaceMesh want = FlyingEdges::extract(v, p);
+            const DetailSurface here = surfaceOf(*d, 0.3f);
+            check(here.status == DetailSurface::Status::Done && here.level == 0 && alike(here.mesh, want),
+                gaps ? "with samples missing too" : "the surface of the whole, each vertex once");
+            const auto [area, facing] = areaVector(here.mesh);
+            const auto [wantArea, wantFacing] = areaVector(want);
+            check(std::abs(area - wantArea) < 1.0e-3 * wantArea && facing > 0.97 * area && std::abs(facing - wantFacing) < 1.0e-3 * wantArea,
+                "  as large, and facing as its normals do");
+            p.flipNormals = true;
+            DetailSurfaceParams q;
+            q.isovalue = 0.3f;
+            q.flipNormals = true;
+            q.box = q.keep = v.domain;
+            const DetailSurface flipped = extractDetail(*d, q);
+            check(alike(flipped.mesh, FlyingEdges::extract(v, p)) && areaVector(flipped.mesh).second > 0.97 * area, "  and flipped");
+        }
+
+        // Between two of them.
+        {
+            const Volume3D a = wavesOf(box, 0.0f, true), b = wavesOf(box, 0.9f, false);
+            const auto from = detailOf(a), to = detailOf(b);
+            DetailSurfaceParams q;
+            q.isovalue = 0.3f;
+            q.box = q.keep = box;
+            q.next = to.get();
+            q.alpha = 0.4f;
+            MarchingCubesParams p;
+            p.isovalue = 0.3f;
+            check(alike(extractDetail(*from, q).mesh, FlyingEdges::extract(*blendFrames(a, b, 0.4f), p)), "part of the way to another volume");
+        }
+
+        // A ball, closed at every level.
+        Volume3D ball;
+        ball.resize({150, 141, 133});
+        ball.domain = {{0, 0, 0}, {149, 140, 132}};
+        for (int z = 0; z < 133; ++z) for (int y = 0; y < 141; ++y) for (int x = 0; x < 150; ++x) {
+            ball.at(x, y, z) = std::hypot(float(x) - 74.3f, float(y) - 70.1f, float(z) - 65.7f);
+        }
+        const auto round = std::make_shared<InMemory>(ball);
+        check(makeOverview(round, 3000) != nullptr && round->coarseLevel >= 4, "a ball");
+        const auto closed = [](const IsosurfaceMesh& m) {
+            std::map<std::pair<uint32_t, uint32_t>, int> sides;
+            for (size_t t = 0; t < m.indices.size(); t += 3) for (size_t k = 0; k < 3; ++k) ++sides[{m.indices[t + k], m.indices[t + (k + 1) % 3]}];
+            return !m.empty() && std::all_of(sides.begin(), sides.end(), [&](const auto& s) {
+                const auto back = sides.find({s.first.second, s.first.first});
+                return s.second == 1 && back != sides.end() && back->second == 1;
+            });
+        };
+        size_t before = 0;
+        for (int level = 0; level < 3; ++level) {
+            const DetailSurface s = surfaceOf(*round, 60.2f, level == 0 ? 8'000'000 : before - 1);
+            float worst = 0.0f;
+            for (const auto& v : s.mesh.vertices) {
+                worst = std::max(worst, std::abs(std::hypot(v.position[0] - 74.3f, v.position[1] - 70.1f, v.position[2] - 65.7f) - 60.2f));
+            }
+            check(s.level == level && closed(s.mesh) && worst < 0.05f * float(1 << (2 * level)) && (level == 0 || s.mesh.triangleCount() < before),
+                "  closed and round of every " + std::to_string(1 << level) + ". sample, when fewer triangles are allowed");
+            before = s.mesh.triangleCount();
+        }
+        check(surfaceOf(*round, 60.2f, 10).status == DetailSurface::Status::TooLarge, "  none finer than the overview when hardly any are");
+        const DetailSurface none = surfaceOf(*round, 1.0e6f);
+        check(none.mesh.empty() && none.status == DetailSurface::Status::Done, "  nothing at a value it does not have");
+
+        // Only the bricks it passes through, and of those the ones that are kept.
+        round->samples = 0;
+        const DetailSurface small = surfaceOf(*round, 9.0f);
+        check(!small.mesh.empty() && round->samples < ball.data.size() / 4, "a small surface reads little");
+        DetailSurfaceParams part;
+        part.isovalue = 60.2f;
+        part.box = ball.domain;
+        part.keep = {{100, 0, 0}, {149, 60, 132}};
+        round->samples = 0;
+        const DetailSurface corner = extractDetail(*round, part);
+        const size_t cornerRead = round->samples;
+        const bool within = std::all_of(corner.mesh.vertices.begin(), corner.mesh.vertices.end(), [](const auto& v) {
+            return v.position[0] >= 100.0f && v.position[1] <= 60.0f;
+        });
+        check(!corner.mesh.empty() && within && cornerRead < ball.data.size() / 2, "  as does a part of a large one");
+
+        round->broken = true;
+        const std::atomic<bool> stop{true};
+        check(surfaceOf(*round, 60.2f).status == DetailSurface::Status::Unreadable &&
+                  extractDetail(*round, part, &stop).status == DetailSurface::Status::Stopped,
             "none when it cannot be read, or is given up");
     }
 
@@ -534,5 +694,7 @@ int main()
     }
     slicesOfDetail();
     probesOfDetail();
+    std::cout << "\nsurfaces of detail\n";
+    surfacesOfDetail();
     return finish("volume-detail");
 }

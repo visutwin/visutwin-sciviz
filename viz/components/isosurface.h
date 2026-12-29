@@ -6,8 +6,10 @@
 // Isosurface of a Volume3D as an entity script ("isosurface" in the property table). Extracted on
 // the CPU in the volume's coordinates and re-extracted only when an input that shapes it changes;
 // material properties change only the material. update() extracts from a small volume at once, from
-// a larger one on a worker thread, the last surface drawn until the new one is done. Optional surface LIC of a vector field
-// (licStrength): a 3D texture sampled per pixel by a forward-fragment-user chunk.
+// a larger one on a worker thread, the last surface drawn until the new one is done. Of a volume read in
+// parts (volumeDetail.h) the coarser one's surface is drawn until the file's own has been extracted.
+// Optional surface LIC of a vector field (licStrength): a 3D texture sampled per pixel by a
+// forward-fragment-user chunk.
 //
 #pragma once
 
@@ -39,6 +41,7 @@ namespace visutwin::canvas
 
 namespace vis
 {
+    struct PackedIsosurface;
     struct VectorField3D;
 
     class Isosurface : public visutwin::canvas::Script, public detail_components::Parkable
@@ -60,6 +63,19 @@ namespace vis
         /// Volume3D::touch() for the surface to follow.
         void setVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
+
+        /// The surface of the volume `alpha` of the way to `next`, of the same dims; null for none. At
+        /// alpha 0 the surface of a `next` read in parts is made ahead of its turn as the volume.
+        void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
+        [[nodiscard]] float blendAlpha() const { return _alpha; }
+
+        /// The most triangles of a surface read in parts: over it, it is made of every 2nd, 4th, ... sample.
+        /// They count before largestRegions and reduction take any away. A tighter clip box leaves room for finer ones.
+        [[nodiscard]] int maxTriangles() const { return _maxTriangles; }
+        void setMaxTriangles(int value) { _maxTriangles = std::clamp(value, 1000, 50'000'000); }
+        /// The drawn surface is made of every step-th sample along each axis: 1 at full resolution.
+        [[nodiscard]] int step() const { return _step; }
 
         [[nodiscard]] float isovalue() const { return _isovalue; }
         void setIsovalue(float value);
@@ -130,8 +146,8 @@ namespace vis
         /// Makes the LIC volume now if it is due, waiting for it: for tests and scripts.
         void computeLicNow();
 
-        /// A surface is being extracted on a worker thread; the counts are the drawn one's.
-        [[nodiscard]] bool computing() const { return _worker.running(); }
+        /// A surface is being extracted on a worker thread, or is still to be read; the counts are the drawn one's.
+        [[nodiscard]] bool computing() const;
         /// Extracts now if it is due, waiting for it: for tests, scripts and still pictures.
         void computeNow() { refresh(true); }
 
@@ -156,8 +172,15 @@ namespace vis
     private:
         struct Key;
         void refresh(bool wait);
-        [[nodiscard]] static IsosurfaceMesh extract(const Volume3D& volume, const Key& key, const std::atomic<bool>& cancel);
-        void draw(const IsosurfaceMesh& surface);
+        struct Shape;
+        struct Details;
+        [[nodiscard]] static PackedIsosurface extract(const Volume3D& volume, const Volume3D* next, const Key& key, const std::atomic<bool>& cancel);
+        [[nodiscard]] static PackedIsosurface finish(IsosurfaceMesh surface, const Shape& shape, const std::atomic<bool>& cancel);
+        [[nodiscard]] Shape shape() const;
+        [[nodiscard]] bool blending() const;
+        [[nodiscard]] bool showDetail(bool wait);
+        void draw(PackedIsosurface surface, int step);
+        [[nodiscard]] std::shared_ptr<visutwin::canvas::Mesh> upload(PackedIsosurface surface) const;
         void show(std::shared_ptr<visutwin::canvas::Mesh> mesh);
         void clear();
         void updateValueRange();
@@ -165,7 +188,10 @@ namespace vis
         void drawLic();
         class LicMaterial;
 
-        std::shared_ptr<const Volume3D> _volume;
+        std::shared_ptr<const Volume3D> _volume, _next;
+        float _alpha = 0.0f;
+        int _maxTriangles = 8'000'000;
+        int _step = 1;
         float _isovalue = 0.5f;
         Algorithm _algorithm = Algorithm::FlyingEdges;
         bool _flipNormals = false;
@@ -203,23 +229,35 @@ namespace vis
         bool _licDrawn = false;
 
         // Inputs of the last surface asked for; any change re-extracts.
-        struct Key
+        struct Shape
         {
-            const Volume3D* volume = nullptr;
-            uint64_t version = 0;
             float isovalue = 0.0f;
-            Algorithm algorithm = Algorithm::FlyingEdges;
             bool flipNormals = false;
             Vec3f clipMin{};
             Vec3f clipMax{};
             int largestRegions = 0;
             int smoothing = 0;
             float reduction = 0.0f;
+            float alpha = 0.0f;
+            bool operator==(const Shape&) const = default;
+
+            [[nodiscard]] bool filtered() const { return largestRegions > 0 || smoothing > 0 || reduction > 0.0f; }
+            [[nodiscard]] Domain3D kept(const Domain3D& box) const;
+        };
+        struct Key
+        {
+            const Volume3D* volume = nullptr;
+            uint64_t version = 0;
+            const Volume3D* next = nullptr;
+            uint64_t nextVersion = 0;
+            Algorithm algorithm = Algorithm::FlyingEdges;
+            Shape shape;
             bool operator==(const Key&) const = default;
         };
         Key _extracted;
         bool _hasExtracted = false;
-        detail_components::SurfaceWorker<IsosurfaceMesh> _worker;
+        std::unique_ptr<detail_components::SurfaceWorker<PackedIsosurface>> _worker;
+        std::unique_ptr<Details> _details;      // of volumes read in parts
 
         const Volume3D* _rangeVolume = nullptr;
         uint64_t _rangeVersion = 0;

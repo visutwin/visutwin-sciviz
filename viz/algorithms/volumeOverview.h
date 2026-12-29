@@ -256,6 +256,23 @@ namespace vis
             }
         }
 
+        /// The mean of a box of samples, NaN where most are missing.
+        inline float boxMean(const float* const first, const size_t row, const size_t slice, const int nx, const int ny, const int nz)
+        {
+            double sum = 0.0;
+            size_t present = 0;
+            for (int k = 0; k < nz; ++k) for (int l = 0; l < ny; ++l) {
+                const float* v = first + size_t(k) * slice + size_t(l) * row;
+                for (int m = 0; m < nx; ++m, ++v) {
+                    if (!std::isfinite(*v)) continue;
+                    sum += *v;
+                    ++present;
+                }
+            }
+            const size_t all = size_t(nx) * size_t(ny) * size_t(nz);
+            return present * 2 < all || present == 0 ? std::numeric_limits<float>::quiet_NaN() : float(sum / double(present));
+        }
+
         inline void settleGaps(Volume3D& v, std::vector<uint8_t>&& gaps)
         {
             if (std::any_of(gaps.begin(), gaps.end(), [](const uint8_t g) { return g != 0; })) v.missing = std::move(gaps);
@@ -430,23 +447,55 @@ namespace vis
                     continue;
                 }
                 for (size_t i = 0; i < kSide; ++i) {
-                    double sum = 0.0;
-                    size_t present = 0, all = 0;
-                    for (int k = 0; k <= zs.last - zs.first; ++k) {
-                        for (int l = 0; l <= ys[j].last - ys[j].first; ++l) {
-                            const float* v = line + size_t(k) * slice + size_t(l) * row + size_t(xs[i].first - from[0]);
-                            for (int m = xs[i].first; m <= xs[i].last; ++m, ++v, ++all) {
-                                if (!std::isfinite(*v)) continue;
-                                sum += *v;
-                                ++present;
-                            }
-                        }
-                    }
-                    *to++ = present * 2 < all || present == 0 ? kVolumeMissingValue : float(sum / double(present));
+                    const float v = boxMean(line + size_t(xs[i].first - from[0]), row, slice, detail_bricks::count(xs[i]), detail_bricks::count(ys[j]),
+                        detail_bricks::count(zs));
+                    *to++ = std::isfinite(v) ? v : kVolumeMissingValue;
                 }
             }
         }, level > 0 && !inMemory ? 2 : 4 * kSide);
         return out;
+    }
+
+    /// Any box of a level's samples, x fastest, missing ones NaN; false when it cannot be read. `scratch`
+    /// is kept between calls to save allocating it.
+    [[nodiscard]] inline bool readLevel(const VolumeDetail& detail, const int level, const Vec3i& first, const Vec3i& count, std::vector<float>& out,
+        std::vector<float>& scratch)
+    {
+        using namespace detail_bricks;
+        const size_t nx = size_t(count[0]), ny = size_t(count[1]), nz = size_t(count[2]);
+        out.resize(nx * ny * nz);
+        if (level == 0) return detail.read(first, count, out);
+        if (level >= detail.coarseLevel) {
+            const Volume3D& coarse = detail.coarse[size_t(level - detail.coarseLevel)];
+            float* to = out.data();
+            for (int z = 0; z < count[2]; ++z) for (int y = 0; y < count[1]; ++y) {
+                const size_t at = coarse.index(first[0], first[1] + y, first[2] + z);
+                for (size_t x = 0; x < nx; ++x) *to++ = coarse.isMissing(at + x) ? std::numeric_limits<float>::quiet_NaN() : coarse.data[at + x];
+            }
+            return true;
+        }
+        std::array<std::vector<Reads>, 3> reads;
+        Vec3i from{}, size{};
+        const int64_t half = reach(level, detail.nearest);
+        for (size_t a = 0; a < 3; ++a) {
+            const int64_t last = detail.dims[a] - 1;
+            for (int i = first[a]; i < first[a] + count[a]; ++i) {
+                reads[a].push_back({int(std::clamp((int64_t(i) << level) - half, int64_t{0}, last)), int(std::min((int64_t(i) << level) + half, last))});
+            }
+            from[a] = reads[a].front().first;
+            size[a] = reads[a].back().last - from[a] + 1;
+        }
+        const size_t row = size_t(size[0]), slice = row * size_t(size[1]);
+        scratch.resize(slice * size_t(size[2]));
+        if (!detail.read(from, size, scratch)) return false;
+        float* to = out.data();
+        for (const Reads& z : reads[2]) for (const Reads& y : reads[1]) {
+            const float* const line = scratch.data() + size_t(z.first - from[2]) * slice + size_t(y.first - from[1]) * row;
+            for (const Reads& x : reads[0]) {
+                *to++ = boxMean(line + size_t(x.first - from[0]), row, slice, detail_bricks::count(x), detail_bricks::count(y), detail_bricks::count(z));
+            }
+        }
+        return true;
     }
 
     /// One of them; empty when it cannot be read.

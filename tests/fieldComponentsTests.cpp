@@ -1066,6 +1066,97 @@ int main()
                 check(!reader->valid() && !reader->computing(), "none without a volume");
             }
         }
+        // An isosurface too: the coarser volume's at once, then the file's own.
+        {
+            struct Ball final : VolumeDetail
+            {
+                explicit Ball(const float x) : middle(x) { dims = {80, 60, 60}; domain = {{0, 0, 0}, {79, 59, 59}}; }
+                [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+                {
+                    size_t o = 0;
+                    for (int z = 0; z < count[2]; ++z) for (int y = 0; y < count[1]; ++y) for (int x = 0; x < count[0]; ++x) {
+                        out[o++] = std::hypot(float(first[0] + x) - middle, float(first[1] + y) - 30.0f, float(first[2] + z) - 30.0f);
+                    }
+                    return readable;
+                }
+                float middle;
+                std::atomic<bool> readable{true};
+            };
+            const auto near30 = std::make_shared<Ball>(30.0f);
+            const std::shared_ptr<Volume3D> left = makeOverview(near30, 8000), right = makeOverview(std::make_shared<Ball>(50.0f), 8000);
+            Entity* skin = addEntity(*engine, "DetailSurface");
+            auto* surface = added<Isosurface>(*skin, "isosurface");
+            const auto settled = [&] {
+                for (int i = 0; i < 5000; ++i) {
+                    engine->update(frame);
+                    if (!surface->computing()) return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                return false;
+            };
+            if (check(left && right && surface, "an isosurface of a volume read in parts")) {
+                surface->setIsovalue(20.0f);
+                surface->setVolume(left);
+                engine->update(frame);
+                const int rough = surface->triangleCount(), coarseStep = 1 << near30->coarseLevel;
+                check(rough > 0 && surface->step() == coarseStep && surface->computing() && read<bool>(*skin, "isosurface.computing") &&
+                          drawnMesh(*skin), "the coarser volume's surface at once");
+                check(settled() && surface->step() == 1 && read<int>(*skin, "isosurface.step") == 1 && surface->triangleCount() > 3 * rough,
+                    "then the one at full resolution");
+                check(near(surface->valueMax(), near30->max, 1e-4f), "the range is the file's");
+                const int fine = surface->triangleCount();
+                const uint64_t made = surface->extractionCount();
+                engine->update(frame);
+                check(surface->extractionCount() == made, "read once");
+
+                surface->setIsovalue(15.0f);
+                engine->update(frame);
+                check(surface->step() == coarseStep && surface->computing(), "another value: the coarser one's again");
+                check(settled() && surface->step() == 1 && surface->triangleCount() < fine, "then its own");
+                surface->setIsovalue(20.0f);
+                check(settled() && surface->step() == 1 && surface->triangleCount() == fine, "and back");
+                write(*skin, "isosurface.maxTriangles", fine - 1);
+                check(settled() && surface->step() == 2 && surface->triangleCount() < fine, "every other sample when it may have fewer triangles");
+                write(*skin, "isosurface.maxTriangles", 1000);
+                check(settled() && surface->step() == coarseStep && surface->triangleCount() == rough, "or the coarser volume's");
+                surface->setMaxTriangles(8'000'000);
+                surface->setClipMax({0.5f, 1.0f, 1.0f});
+                surface->setReduction(0.5f);
+                check(settled() && surface->step() == 1 && surface->triangleCount() > 0 && surface->triangleCount() < fine / 2, "clipped and reduced");
+                surface->setClipMax({1.0f, 1.0f, 1.0f});
+                surface->setReduction(0.0f);
+
+                surface->setBlend(right, 0.0f);
+                check(settled() && surface->triangleCount() == fine, "the next one is read ahead");
+                surface->setVolume(right);
+                surface->setBlend(nullptr, 0.0f);
+                engine->update(frame);
+                check(surface->step() == 1 && !surface->computing() && near(drawnMesh(*skin)->aabb().center().getX(), 50.0f, 0.1f),
+                    "and is there from its first frame");
+                surface->setVolume(left);
+                surface->computeNow();
+                check(surface->step() == 1 && near(drawnMesh(*skin)->aabb().center().getX(), 30.0f, 0.1f), "computeNow() waits for it");
+
+                auto two = std::make_shared<TimeSeries<Volume3D>>();
+                two->push(0.0, left);
+                two->push(1.0, right);
+                auto* clock = added<TimeSeriesSource>(*skin, "timeSeries");
+                clock->setVolumes(two);
+                clock->setInterpolate(true);
+                clock->setTime(0.5f);
+                engine->update(frame);
+                check(settled() && surface->step() == 1 && surface->volume() == left && surface->blendVolume() == right &&
+                          near(drawnMesh(*skin)->aabb().center().getX(), 40.0f, 0.1f), "halfway between two time steps");
+                clock->setVolumes(nullptr);
+                surface->setBlend(nullptr, 0.0f);
+                near30->readable = false;
+                surface->setVolume(left);
+                check(settled() && surface->step() == coarseStep && surface->triangleCount() == rough, "where it cannot be read, the coarser one stays");
+                surface->setVolume(nullptr);
+                engine->update(frame);
+                check(!drawnMesh(*skin) && !surface->computing() && surface->triangleCount() == 0, "none without a volume");
+            }
+        }
         write(*e, "timeSeries.interpolate", false);
 
         // Vector fields: glyphs take the frame in force, pathlines the whole series.

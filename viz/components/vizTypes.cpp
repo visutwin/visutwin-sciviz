@@ -218,8 +218,15 @@ namespace vis
                     .describe("Streak length: samples followed each way.")
                 .property("licComputing", &Isosurface::licComputing)
                     .describe("A LIC volume is being made.")
+                .property("maxTriangles", &Isosurface::maxTriangles, &Isosurface::setMaxTriangles)
+                    .range(100000.0f, 50000000.0f, 100000.0f)
+                    .describe("Of a volume read in parts (max_samples): the most triangles its surface may have. Over it "
+                              "every 2nd, 4th, ... sample is used (step); a tighter clip box leaves room for finer ones.")
+                .property("step", &Isosurface::step)
+                    .describe("The drawn surface is made of every step-th sample along each axis: 1 at full resolution.")
                 .property("computing", &Isosurface::computing)
-                    .describe("A new surface is being extracted on a worker thread, the last one drawn meanwhile.")
+                    .describe("A new surface is being extracted on a worker thread, the last one drawn meanwhile; of a "
+                              "volume read in parts, the coarser one's until the file has been read.")
                 .property("valueMin", &Isosurface::valueMin)
                     .describe("The volume's smallest value.")
                 .property("valueMax", &Isosurface::valueMax)

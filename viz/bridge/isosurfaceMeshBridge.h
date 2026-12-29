@@ -46,17 +46,23 @@ namespace vis
         std::shared_ptr<visutwin::canvas::IndexBuffer> indexBuffer;
     };
 
-    inline IsosurfaceBridgeResult createIsosurfaceMesh(
-        visutwin::canvas::GraphicsDevice* device,
-        const IsosurfaceMesh& isoMesh,
-        const IsosurfaceMaterialParams& matParams = IsosurfaceMaterialParams{})
+    /// The buffers of a mesh as the engine takes them.
+    struct PackedIsosurface
+    {
+        std::vector<uint8_t> vertices, indices;
+        int vertexCount = 0, indexCount = 0;
+        visutwin::canvas::Vector3 minBounds, maxBounds;
+
+        [[nodiscard]] bool empty() const { return vertexCount == 0; }
+    };
+
+    /// Needs no device: for a worker thread, as a large mesh takes a while.
+    [[nodiscard]] inline PackedIsosurface packIsosurface(const IsosurfaceMesh& isoMesh)
     {
         using namespace visutwin::canvas;
-
-        IsosurfaceBridgeResult result;
-
-        if (!device || isoMesh.empty()) {
-            return result;
+        PackedIsosurface out;
+        if (isoMesh.empty()) {
+            return out;
         }
 
         const int vertexCount = static_cast<int>(isoMesh.vertexCount());
@@ -136,18 +142,35 @@ namespace vis
             });
         }
 
-        std::vector<uint8_t> vertexBytes = interleaved.take();
+        out.vertices = interleaved.take();
+        out.indices.resize(isoMesh.indices.size() * sizeof(uint32_t));
+        std::memcpy(out.indices.data(), isoMesh.indices.data(), out.indices.size());
+        out.vertexCount = vertexCount;
+        out.indexCount = static_cast<int>(isoMesh.indices.size());
+        out.minBounds = minBounds;
+        out.maxBounds = maxBounds;
+        return out;
+    }
+
+    inline IsosurfaceBridgeResult createIsosurfaceMesh(
+        visutwin::canvas::GraphicsDevice* device,
+        PackedIsosurface packed,
+        const IsosurfaceMaterialParams& matParams = IsosurfaceMaterialParams{})
+    {
+        using namespace visutwin::canvas;
+
+        IsosurfaceBridgeResult result;
+
+        if (!device || packed.empty()) {
+            return result;
+        }
 
         VertexBufferOptions vbOptions;
-        vbOptions.data = std::move(vertexBytes);
+        vbOptions.data = std::move(packed.vertices);
 
         auto vertexFormat = standardVertexFormat();
-        auto vertexBuffer = device->createVertexBuffer(vertexFormat, vertexCount, vbOptions);
-
-        const int indexCount = static_cast<int>(isoMesh.indices.size());
-        std::vector<uint8_t> indexBytes(isoMesh.indices.size() * sizeof(uint32_t));
-        std::memcpy(indexBytes.data(), isoMesh.indices.data(), indexBytes.size());
-        auto indexBuffer = device->createIndexBuffer(INDEXFORMAT_UINT32, indexCount, indexBytes);
+        auto vertexBuffer = device->createVertexBuffer(vertexFormat, packed.vertexCount, vbOptions);
+        auto indexBuffer = device->createIndexBuffer(INDEXFORMAT_UINT32, packed.indexCount, packed.indices);
 
         auto mesh = std::make_shared<Mesh>();
         mesh->setVertexBuffer(vertexBuffer);
@@ -157,12 +180,12 @@ namespace vis
         primitive.type = PRIMITIVE_TRIANGLES;
         primitive.base = 0;
         primitive.baseVertex = 0;
-        primitive.count = indexCount;
+        primitive.count = packed.indexCount;
         primitive.indexed = true;
         mesh->setPrimitive(primitive, 0);
 
-        const auto center = (minBounds + maxBounds) * 0.5f;
-        const auto halfExtents = (maxBounds - minBounds) * 0.5f;
+        const auto center = (packed.minBounds + packed.maxBounds) * 0.5f;
+        const auto halfExtents = (packed.maxBounds - packed.minBounds) * 0.5f;
         BoundingBox bounds;
         bounds.setCenter(center);
         bounds.setHalfExtents(halfExtents);
@@ -192,6 +215,14 @@ namespace vis
         result.indexBuffer = std::move(indexBuffer);
 
         return result;
+    }
+
+    inline IsosurfaceBridgeResult createIsosurfaceMesh(
+        visutwin::canvas::GraphicsDevice* device,
+        const IsosurfaceMesh& isoMesh,
+        const IsosurfaceMaterialParams& matParams = IsosurfaceMaterialParams{})
+    {
+        return device ? createIsosurfaceMesh(device, packIsosurface(isoMesh), matParams) : IsosurfaceBridgeResult{};
     }
 
     /// Caller owns the returned MeshInstance.

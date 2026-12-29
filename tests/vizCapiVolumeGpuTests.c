@@ -997,6 +997,36 @@ static void slicesFromFile(void)
         check(ok && counted[1] == 50 && worst < 1.0e-3f, "a probe reads what it does of the volume in memory");
         vt_entity_destroy(s.engine, probe);
     }
+    /* A surface's picture. */
+    {
+        vt_entity surface = 0;
+        const vt_entity lamp = lightOf(&s, "directional", (vt_vec3){50, 30, 0});
+        int32_t triangles[2] = {0, 0}, step = 0;
+        int k;
+        vt_set_bool(s.engine, slice, property("slice.enabled"), 0);
+        vtv_entity_set_volume(s.engine, slice, 0);
+        ok = lamp && vt_entity_create(s.engine, 0, "Surface", &surface) == VT_OK && vt_component_add(s.engine, surface, "isosurface") == VT_OK;
+        vt_set_float(s.engine, surface, property("isosurface.isovalue"), 0.45f);
+        for (i = 0; i < 2 && ok; ++i) {
+            ok = vtv_entity_set_volume(s.engine, surface, i ? parts[0] : whole[0]) == VT_OK;
+            for (k = 0, computing = 1; k < 5000 && computing; ++k) {
+                vt_frame(s.engine, 1.0f / 60.0f, &quit);
+                if (vt_get_bool(s.engine, surface, property("isosurface.computing"), &computing) != VT_OK) break;
+                if (i && k == 0) vt_camera_read_pixels(s.engine, s.camera, first, BYTES, &w, &h);
+            }
+            draw(&s, i ? other : full, i ? "surface-parts" : "surface-whole");
+            ok = ok && !computing && vt_get_int(s.engine, surface, property("isosurface.triangleCount"), &triangles[i]) == VT_OK;
+        }
+        vt_get_int(s.engine, surface, property("isosurface.step"), &step);
+        coarse = difference(full, first, &most);
+        apart = difference(full, other, &most);
+        printf("  a surface of %d and %d triangles: differs by %.3f on average, %d at most; %.2f at first\n", triangles[0], triangles[1], apart, most, coarse);
+        check(ok && step == 1 && triangles[0] > 10000 && triangles[1] == triangles[0], "an isosurface at full resolution");
+        check(brightness(full, 0, 0, 1, 1) > 5.0 && apart < 0.05 && coarse > 10.0 * apart, "drawn as that of the volume in memory");
+        vt_entity_destroy(s.engine, surface);
+        vt_entity_destroy(s.engine, lamp);
+        vt_set_bool(s.engine, slice, property("slice.enabled"), 1);
+    }
     vtv_entity_set_volume(s.engine, slice, whole[0]);
     vtv_entity_set_blend(s.engine, slice, whole[1], 0.5f);
     drawSlice(&s, slice, full, "cut-mixed-whole");
