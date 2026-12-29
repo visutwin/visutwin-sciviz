@@ -7,6 +7,7 @@
 // packed and missing values, uneven and reversed coordinates, and files that must fail cleanly.
 // A plain HDF5 file, which netcdf-c does not write, comes from support/plainHdf5Fixture.h.
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <netcdf.h>
@@ -825,13 +827,99 @@ int main(int argc, char** argv)
         }
     }
 
+    std::cout << "\nsamples kept from the first reading\n";
+    {
+        constexpr size_t kLayer = size_t{2100} * 45 * sizeof(float);
+        const auto whole = readNetcdf(file("long-classic.nc"), {.variable = "temp"});
+        const Volume3D& all = *whole.value->volume;
+        const auto wrong = [&all](const VolumeDetail& detail, const Vec3i& first, const Vec3i& count) {
+            std::vector<float> box(size_t(count[0]) * size_t(count[1]) * size_t(count[2]));
+            if (!detail.read(first, count, box)) return box.size();
+            size_t out = 0;
+            for (size_t i = 0; i < box.size(); ++i) {
+                const size_t row = i / size_t(count[0]);
+                const size_t at = all.index(first[0] + int(i % size_t(count[0])), first[1] + int(row % size_t(count[1])), first[2] + int(row / size_t(count[1])));
+                out += all.isMissing(at) ? !std::isnan(box[i]) : box[i] != all.data[at];
+            }
+            return out;
+        };
+        const auto inPieces = [&](const VolumeDetail& d) {
+            size_t out = 0;
+            for (int z = 0; z < 38; z += 5) for (int x = 0; x < 2100; x += 700) out += wrong(d, {x, 3, z}, {700, 31, std::min(9, 38 - z)});
+            return out;
+        };
+        // Once its samples in the file are gone, only those kept are as they were.
+        for (const int kept : {0, 10, 38}) {
+            const std::string name = "gone.nc";
+            std::filesystem::copy_file(file("long-classic.nc"), file(name), std::filesystem::copy_options::overwrite_existing);
+            const auto parts = readNetcdf(file(name), {.variable = "temp", .maxSamples = 200'000, .keepBytes = kLayer * size_t(kept) + 100});
+            const VolumeDetail& detail = *parts.value->volume->detail;
+            const std::string what = std::to_string(kept) + " layers";
+            check(inPieces(detail) == 0 && wrong(detail, {0, 0, 0}, all.dims) == 0, what + ": the file's samples");
+            {
+                std::fstream f(file(name), std::ios::in | std::ios::out | std::ios::binary);
+                const std::vector<char> zeros(std::filesystem::file_size(file(name)) - 65536, 0);
+                f.seekp(65536);
+                f.write(zeros.data(), std::streamsize(zeros.size()));
+            }
+            check((kept == 0 || wrong(detail, {0, 0, 0}, {2100, 45, kept}) == 0) && (kept == 38 || wrong(detail, {0, 0, kept + 1}, {2100, 45, 37 - kept}) > 0),
+                "  those kept are not read again");
+        }
+
+        // Room for a step and a half: the ones before last give theirs up, while they are read.
+        NetcdfSteps steps(file("long-chunked.nc"), {.variable = "temp", .maxSamples = 200'000, .keepBytes = kLayer * 57});
+        const auto first = steps.read(0);
+        std::atomic<bool> stop{false};
+        std::atomic<size_t> bad{0}, times{0};
+        std::thread reader([&] { while (!stop || times == 0) { bad += inPieces(*first.value->volume->detail); ++times; } });
+        std::vector<std::shared_ptr<Volume3D>> held;
+        for (const size_t s : {1, 0, 1, 0, 0}) held.push_back(steps.read(s).value->volume);
+        stop = true;
+        reader.join();
+        check(bad == 0 && inPieces(*first.value->volume->detail) == 0 && inPieces(*held[1]->detail) == 0 && inPieces(*held[4]->detail) == 0,
+            "steps that share the room read as before");
+        check(inPieces(*held[0]->detail) > 0, "  and each its own samples");
+    }
+
+    std::cout << "\nevery type of number\n";
+    {
+        const std::pair<nc_type, const char*> types[] = {{NC_BYTE, "byte"}, {NC_UBYTE, "ubyte"}, {NC_SHORT, "short"}, {NC_USHORT, "ushort"}, {NC_INT, "int"},
+            {NC_UINT, "uint"}, {NC_INT64, "int64"}, {NC_UINT64, "uint64"}, {NC_FLOAT, "float"}, {NC_DOUBLE, "double"}};
+        std::vector<double> data = numbered(4 * 5 * 6);
+        {
+            const Writer w("types.nc");
+            const int k = w.dim("depth", 4), j = w.dim("lat", 5), i = w.dim("lon", 6);
+            const int vx = w.var("lon", NC_DOUBLE, {i});
+            std::vector<int> v;
+            for (const auto& [type, name] : types) {
+                v.push_back(w.var(name, type, {k, j, i}));
+                w.att(v.back(), "_FillValue", type, {7});
+            }
+            w.end();
+            w.put(vx, {5, 4, 3, 2, 1, 0});      // so that rows are turned round
+            for (const int id : v) w.put(id, data);
+        }
+        for (const auto& [type, name] : types) {
+            for (const bool turned : {true, false}) {
+                const auto r = readNetcdf(file("types.nc"), {.variable = name, .coordinates = turned});
+                bool same = r && r.value->volume && r.value->volume->data.size() == data.size();
+                for (size_t n = 0; same && n < data.size(); ++n) {
+                    const size_t at = turned ? n / 6 * 6 + 5 - n % 6 : n;
+                    same = r.value->volume->isMissing(n) == (at == 7) && (at == 7 || r.value->volume->data[n] == float(data[at]));
+                }
+                check(same, std::string(name) + (turned ? "" : ", rows as they are"));
+            }
+        }
+    }
+
     std::cout << "\ncurved and uneven grids read in parts\n";
     {
         // Against the whole file resampled to the same samples.
-        const auto compare = [&](const std::string& name, const NetcdfSelection& select, const char* what) {
+        const auto compare = [&](const std::string& name, const NetcdfSelection& select, const char* what, const size_t keep = size_t{1} << 30) {
             const auto whole = readNetcdf(file(name), select);
             NetcdfSelection some = select;
             some.maxSamples = 400;
+            some.keepBytes = keep;
             const auto parts = readNetcdf(file(name), some);
             if (!check(whole && parts && parts.value->volume && parts.value->volume->detail, std::string(what) + (parts ? "" : ": " + parts.error))) return;
             const Volume3D& coarse = *parts.value->volume;
@@ -952,6 +1040,8 @@ int main(int argc, char** argv)
         compare("air.nc", {.variable = "T", .step = 1}, "WRF");
         compare("air.nc", {.variable = "U"}, "  staggered along x");
         compare("air.nc", {.variable = "W"}, "  staggered along z");
+        compare("air.nc", {.variable = "W"}, "  with some of its layers kept", 8000);
+        compare("air.nc", {.variable = "U"}, "  and none", 0);
         check(!readNetcdf(file("air.nc"), {.variable = "T", .maxSamples = 100'000}).value->volume, "  read whole when it is not too large");
         {
             const Writer w("uneven.nc");

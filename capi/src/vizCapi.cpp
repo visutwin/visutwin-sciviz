@@ -366,6 +366,9 @@ namespace
         out.step = static_cast<size_t>(desc->step);
         out.coordinates = desc->sample_numbers == 0;
         if (desc->size >= offsetof(vtv_netcdf_read_desc, read_ahead)) out.maxSamples = static_cast<size_t>(desc->max_samples);
+        if (desc->size >= offsetof(vtv_netcdf_read_desc, keep_bytes) + sizeof(desc->keep_bytes) && desc->keep_bytes != 0) {
+            out.keepBytes = static_cast<size_t>(desc->keep_bytes);
+        }
         for (size_t i = 0; i < desc->index_count; ++i) {
             if (!desc->index_dimensions[i]) {
                 return fail(VT_ERROR_INVALID_ARGUMENT, "index_dimensions[" + std::to_string(i) + "] is NULL");
@@ -385,7 +388,7 @@ namespace
     {
         for (const auto& s : *file.steps) {
             if (s.select.variable == select.variable && s.select.at == select.at && s.select.coordinates == select.coordinates &&
-                s.select.maxSamples == select.maxSamples) return s.steps.get();
+                s.select.maxSamples == select.maxSamples && s.select.keepBytes == select.keepBytes) return s.steps.get();
         }
         return nullptr;
     }

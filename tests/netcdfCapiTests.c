@@ -238,6 +238,12 @@ static void testFile(vt_engine* engine)
     if (vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK) box = infoOf(engine, volume);
     check(box.dims[0] == 3, "a desc from 0.13 keeps its max_samples");
     vtv_volume_release(engine, volume);
+    desc.size = sizeof(desc);
+    desc.keep_bytes = 100;
+    box.dims[0] = 0;
+    if (vtv_netcdf_read_volume(engine, file, &desc, &volume) == VT_OK) box = infoOf(engine, volume);
+    check(box.dims[0] == 3, "with little memory for samples read");
+    vtv_volume_release(engine, volume);
 
     printf("\nsteps read ahead\n");
     {

@@ -306,7 +306,8 @@ int main(const int argc, char** argv)
     }
 
     const auto stepsOf = [&](const size_t which) {
-        vis::io::NetcdfSelection select{.variable = fields[which].name, .maxSamples = maxSamples};
+        vis::io::NetcdfSelection select{.variable = fields[which].name, .maxSamples = maxSamples,
+            .keepBytes = (size_t(std::max(SDL_GetSystemRAM(), 0)) << 20) / 4};
         for (const auto& [name, index] : at) {
             if (std::find(fields[which].dims.begin(), fields[which].dims.end(), name) != fields[which].dims.end()) select.at[name] = index;
         }

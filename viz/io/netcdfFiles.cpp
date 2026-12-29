@@ -50,7 +50,8 @@ namespace vis::io
         constexpr size_t kMaxSteps = size_t{1} << 24;
         constexpr size_t kMaxVariables = 100'000;
         constexpr size_t kMaxText = size_t{1} << 16;
-        constexpr size_t kSlabSamples = size_t{1} << 22;    // read at a time, in doubles
+        constexpr size_t kSlabSamples = size_t{1} << 22;    // read at a time
+        constexpr size_t kUnpackAtOnce = size_t{1} << 17;   // samples, at least, for each thread
         constexpr size_t kMaxSlabSamples = size_t{1} << 27;
         constexpr size_t kUnquestionedSamples = size_t{1} << 26;
         constexpr double kMaxCompression = 4096.0;
@@ -379,6 +380,24 @@ namespace vis::io
                 if (!(value >= _low && value <= _high)) return kNaN;
                 for (const double m : _missing) if (value == m) return kNaN;
                 return value * _scale + _offset;
+            }
+
+            /// A row of the file's own numbers, `out` going up or down.
+            template <class T>
+            void row(const T* in, const size_t count, float* out, const ptrdiff_t step) const
+            {
+                if constexpr (std::is_same_v<T, float>) {
+                    if (step == 1 && _wrap == 0.0 && _scale == 1.0 && _offset == 0.0) {
+                        const float low = float(_low), high = float(_high), none = std::numeric_limits<float>::quiet_NaN();
+                        for (size_t i = 0; i < count; ++i) out[i] = in[i] >= low && in[i] <= high ? in[i] : none;
+                        for (const double m : _missing) {
+                            const float missing = float(m);
+                            for (size_t i = 0; i < count; ++i) out[i] = in[i] == missing ? none : out[i];
+                        }
+                        return;
+                    }
+                }
+                for (size_t i = 0; i < count; ++i, out += step) *out = float((*this)(double(in[i])));
             }
 
         private:
@@ -912,45 +931,15 @@ namespace vis::io
         {
         public:
             Samples(const Variable& v, const Plan& p, const Grid& g, const File& file)
-                : _v(v), _start(p.index), _dims(g.dims), _flipped(g.flipped), _chunks(checkedChunks(v, g.count(), file)), _unpack(v, file.id)
+                : _v(v), _start(p.index), _dims(g.dims), _flipped(g.flipped), _chunks(checkedChunks(v, g.count(), file)), _type(typeOf(v)), _unpack(v, file.id)
             {
+                withType([&]<class T>(T) { _bytes = sizeof(T); });
                 for (int i = 0; i < int(p.dims.size()); ++i) if (p.axisOf(i) >= 0) _along.push_back({size_t(i), size_t(p.axisOf(i))});
             }
 
-            /// Whole chunks at a time: a compressed one is otherwise inflated again for every layer.
             void read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const
             {
-                const size_t stride[3] = {1, size_t(count[0]), size_t(count[0]) * size_t(count[1])};
-                std::vector<size_t> start = _start, size(_start.size(), 1);
-                for (const auto& [dim, a] : _along) {
-                    start[dim] = size_t(_flipped[a] ? _dims[a] - first[a] - count[a] : first[a]);
-                    size[dim] = size_t(count[a]);
-                }
-                const size_t slow = _along[0].dim, begin = start[slow], end = begin + size[slow];
-                const size_t layer = stride[2] * size_t(count[2]) / size[slow];
-                const size_t chunk = chunkAlong(_along[0]);
-                const size_t thick = std::min(chunk * std::max<size_t>(1, kSlabSamples / layer / chunk), std::max<size_t>(1, kMaxSlabSamples / layer));
-                const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
-                    const size_t a = _along[k].axis;
-                    return (_flipped[a] ? size_t(count[a]) - 1 - i : i) * stride[a];
-                };
-                const bool three = _along.size() == 3;
-                const size_t rows = three ? size[_along[1].dim] : 1, last = _along.size() - 1, columns = size[_along[last].dim];
-                std::vector<double> slab;
-                for (size_t at = begin; at < end;) {
-                    start[slow] = at;
-                    size[slow] = std::min(thick < chunk ? at + thick : at / chunk * chunk + thick, end) - at;
-                    slab.resize(size[slow] * layer);
-                    need(nc_get_vara_double(_v.group, _v.id, start.data(), size.data(), slab.data()), "variable '" + _v.name + "'");
-                    const double* in = slab.data();
-                    for (size_t i = 0; i < size[slow]; ++i) {
-                        for (size_t j = 0; j < rows; ++j) {
-                            const size_t base = place(0, at - begin + i) + (three ? place(1, j) : 0);
-                            for (size_t k = 0; k < columns; ++k) out[base + place(last, k)] = float(_unpack(*in++));
-                        }
-                    }
-                    at += size[slow];
-                }
+                (void)read(first, count, out.data(), {size_t(count[0]), size_t(count[0]) * size_t(count[1])}, [](const auto& fetch) { fetch(); return true; });
             }
 
             /// As read(), in boxes of whole chunks and about kSlabSamples, each by itself under `turn`.
@@ -972,20 +961,12 @@ namespace vis::io
                     }
                     return ends;
                 };
-                std::vector<float> piece;
                 int z = first[2];
                 for (const int zEnd : pieces(2, slice)) {
                     int y = first[1];
                     for (const int yEnd : pieces(1, row * size_t(zEnd - z))) {
-                        const Vec3i size{count[0], yEnd - y, zEnd - z};
-                        const size_t block = row * size_t(size[1]), offset = size_t(z - first[2]) * slice + size_t(y - first[1]) * row;
-                        if (block == slice) {
-                            if (!turn([&] { read({first[0], y, z}, size, out.subspan(offset, block * size_t(size[2]))); })) return false;
-                        } else {
-                            piece.resize(block * size_t(size[2]));
-                            if (!turn([&] { read({first[0], y, z}, size, piece); })) return false;
-                            for (size_t k = 0; k < size_t(size[2]); ++k) std::copy_n(piece.data() + k * block, block, out.data() + offset + k * slice);
-                        }
+                        float* const to = out.data() + size_t(z - first[2]) * slice + size_t(y - first[1]) * row;
+                        if (!read({first[0], y, z}, {count[0], yEnd - y, zEnd - z}, to, {row, slice}, turn)) return false;
                         y = yEnd;
                     }
                     z = zEnd;
@@ -1010,6 +991,66 @@ namespace vis::io
         private:
             struct Along { size_t dim, axis; };   // in the file's order, slowest first
 
+            /// Whole chunks at a time: a compressed one is otherwise inflated again for every layer. Only
+            /// the library's part is under `turn`. `apart` are the rows and slices of `out`.
+            template <class Turn>
+            [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, float* const out, const std::array<size_t, 2>& apart, const Turn& turn) const
+            {
+                const ptrdiff_t stride[3] = {1, ptrdiff_t(apart[0]), ptrdiff_t(apart[1])};
+                std::vector<size_t> start = _start, size(_start.size(), 1);
+                for (const auto& [dim, a] : _along) {
+                    start[dim] = size_t(_flipped[a] ? _dims[a] - first[a] - count[a] : first[a]);
+                    size[dim] = size_t(count[a]);
+                }
+                const size_t slow = _along[0].dim, begin = start[slow], end = begin + size[slow];
+                const size_t layer = size_t(count[0]) * size_t(count[1]) * size_t(count[2]) / size[slow];
+                const size_t chunk = chunkAlong(_along[0]);
+                const size_t thick = std::min(chunk * std::max<size_t>(1, kSlabSamples / layer / chunk), std::max<size_t>(1, kMaxSlabSamples / layer));
+                const auto place = [&](const size_t k, const size_t i) {   // of index i along the k-th axis in the file
+                    const size_t a = _along[k].axis;
+                    return ptrdiff_t(_flipped[a] ? size_t(count[a]) - 1 - i : i) * stride[a];
+                };
+                const bool three = _along.size() == 3;
+                const size_t rows = three ? size[_along[1].dim] : 1, last = _along.size() - 1, columns = size[_along[last].dim];
+                const ptrdiff_t step = _flipped[_along[last].axis] ? -stride[_along[last].axis] : stride[_along[last].axis];
+                std::unique_ptr<std::byte[]> slab;
+                for (size_t at = begin, room = 0; at < end; at += size[slow]) {
+                    start[slow] = at;
+                    size[slow] = std::min(thick < chunk ? at + thick : at / chunk * chunk + thick, end) - at;
+                    if (size[slow] > room) {
+                        room = size[slow];
+                        slab = std::make_unique_for_overwrite<std::byte[]>(room * layer * _bytes);
+                    }
+                    if (!turn([&] { need(nc_get_vara(_v.group, _v.id, start.data(), size.data(), slab.get()), "variable '" + _v.name + "'"); })) return false;
+                    withType([&]<class T>(T) {
+                        const T* const in = reinterpret_cast<const T*>(slab.get());
+                        parallelFor(size[slow] * rows, [&](const size_t n) {
+                            const size_t i = n / rows, j = n % rows;
+                            _unpack.row(in + n * columns, columns, out + place(0, at - begin + i) + (three ? place(1, j) : 0) + place(last, 0), step);
+                        }, std::max<size_t>(1, kUnpackAtOnce / columns));
+                    });
+                }
+                return true;
+            }
+
+            /// Calls `body` with a value of the type the file's numbers are read as: their own.
+            template <class Body>
+            void withType(const Body& body) const
+            {
+                switch (_type) {
+                case NC_BYTE: return body(static_cast<signed char>(0));
+                case NC_UBYTE: return body(static_cast<unsigned char>(0));
+                case NC_SHORT: return body(short{0});
+                case NC_USHORT: return body(static_cast<unsigned short>(0));
+                case NC_INT: return body(0);
+                case NC_UINT: return body(0u);
+                case NC_INT64: return body(0ll);
+                case NC_UINT64: return body(0ull);
+                case NC_FLOAT: return body(0.0f);
+                default: return body(0.0);
+                }
+            }
+
             [[nodiscard]] size_t chunkAlong(const Along& along) const
             {
                 return _chunks.empty() ? 1 : std::clamp<size_t>(_chunks[along.dim], 1, size_t(_dims[along.axis]));
@@ -1020,6 +1061,8 @@ namespace vis::io
             Vec3i _dims;
             std::array<bool, 3> _flipped;
             std::vector<size_t> _chunks;
+            nc_type _type;
+            size_t _bytes = 0;      // of a number in the file
             Unpacker _unpack;
             std::vector<Along> _along;
         };
@@ -1579,12 +1622,146 @@ namespace vis::io
             mutable std::string _error;
         };
 
+        class KeptSamples;
+
+        /// Main memory for samples, shared by the steps of a series.
+        struct KeptSteps
+        {
+            size_t budget = 0;      ///< In bytes.
+            size_t each = 0;        ///< Of it, for one step.
+            std::mutex mutex;       // over the rest, and what every step keeps
+            size_t used = 0;
+            std::vector<KeptSamples*> steps;    // in the order they were opened
+        };
+
+        std::shared_ptr<KeptSteps> keepFor(const NetcdfSelection& select, const size_t steps)
+        {
+            auto out = std::make_shared<KeptSteps>();
+            out->budget = select.keepBytes;
+            out->each = select.keepBytes / steps;
+            return out;
+        }
+
+        /// What a variable's first reading through brings, whole layers in order, as far as there is
+        /// room: views need not read it from the file again.
+        class KeptSamples
+        {
+        public:
+            KeptSamples(std::shared_ptr<KeptSteps> all, const Vec3i& dims) : _all(std::move(all)), _dims(dims)
+            {
+                const std::lock_guard lock(_all->mutex);
+                _all->steps.push_back(this);
+            }
+
+            ~KeptSamples()
+            {
+                const std::lock_guard lock(_all->mutex);
+                std::erase(_all->steps, this);
+                drop();
+            }
+
+            KeptSamples(const KeptSamples&) = delete;
+            KeptSamples& operator=(const KeptSamples&) = delete;
+
+            /// A box, from memory where it is there and else by `file(first, count, out)`.
+            template <class Read>
+            [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out, const Read& file)
+            {
+                if (!_complete) {
+                    if (!file(first, count, out)) return false;
+                    if (count[0] == _dims[0] && count[1] == _dims[1]) add(first[2], count[2], out.data());
+                    return true;
+                }
+                std::vector<Layers> kept;
+                const int end = first[2] + count[2];
+                {
+                    const std::lock_guard lock(_all->mutex);
+                    for (const Layers& l : _kept) if (l.first < end && l.first + l.count > first[2]) kept.push_back(l);
+                }
+                const size_t row = size_t(count[0]), slice = row * size_t(count[1]);
+                const auto fromFile = [&](const int z, const int to) {
+                    return z >= to || file({first[0], first[1], z}, {count[0], count[1], to - z}, out.subspan(size_t(z - first[2]) * slice, size_t(to - z) * slice));
+                };
+                int z = first[2];
+                for (const Layers& l : kept) {
+                    if (!fromFile(z, l.first)) return false;
+                    for (z = std::max(z, l.first); z < std::min(end, l.first + l.count); ++z) {
+                        const float* from = l.samples.get() + (size_t(z - l.first) * size_t(_dims[1]) + size_t(first[1])) * size_t(_dims[0]) + size_t(first[0]);
+                        float* to = out.data() + size_t(z - first[2]) * slice;
+                        for (int y = 0; y < count[1]; ++y, from += _dims[0], to += row) std::copy_n(from, row, to);
+                    }
+                }
+                return fromFile(z, end);
+            }
+
+            /// The variable has been read through. Before any other thread reads.
+            void complete() { _complete = true; }
+
+        private:
+            struct Layers
+            {
+                int first, count;
+                std::shared_ptr<const float[]> samples;
+            };
+
+            void add(int first, int count, const float* samples)
+            {
+                const size_t layer = size_t(_dims[0]) * size_t(_dims[1]);
+                if (!_kept.empty()) {
+                    // Layers may come twice, where neighbours are averaged.
+                    const int again = std::max(_kept.back().first + _kept.back().count - first, 0);
+                    first += again;
+                    count -= again;
+                    samples += size_t(again) * layer;
+                }
+                if (count <= 0) return;
+                {
+                    const std::lock_guard lock(_all->mutex);
+                    if (_dropped) return;
+                    count = int(std::min(size_t(count), (_all->each - std::min(_all->each, _bytes)) / (layer * sizeof(float))));
+                    if (count == 0) return;
+                    const size_t bytes = size_t(count) * layer * sizeof(float);
+                    // The step just before is the one views are about to read.
+                    for (size_t i = 0; i + 2 < _all->steps.size() && _all->used + bytes > _all->budget; ++i) {
+                        if (_all->steps[i] != this) _all->steps[i]->drop();
+                    }
+                    if (_all->used + bytes > _all->budget) return;
+                    _all->used += bytes;
+                    _bytes += bytes;
+                }
+                std::shared_ptr<float[]> copy;
+                try {
+                    copy.reset(new float[size_t(count) * layer]);
+                } catch (const std::bad_alloc&) {
+                    return;     // what is counted stays so: there is no more to be had
+                }
+                parallelFor(size_t(count), [&](const size_t z) { std::copy_n(samples + z * layer, layer, copy.get() + z * layer); },
+                    std::max<size_t>(1, kUnpackAtOnce / layer));
+                const std::lock_guard lock(_all->mutex);
+                if (!_dropped) _kept.push_back({first, count, std::move(copy)});
+            }
+
+            void drop()     // under the lock
+            {
+                _kept.clear();
+                _all->used -= std::exchange(_bytes, 0);
+                _dropped = true;
+            }
+
+            std::shared_ptr<KeptSteps> _all;
+            Vec3i _dims;
+            std::vector<Layers> _kept;      // upwards
+            size_t _bytes = 0;
+            bool _dropped = false, _complete = false;
+        };
+
         /// An evenly spaced variable read a box at a time, from a file it keeps open. Made under the
         /// lock, and let go of outside it.
         class Parts final : public VolumeDetail
         {
         public:
-            Parts(const std::string& path, const NetcdfSelection& select, const size_t count, std::shared_ptr<const Ahead> ahead)
+            Parts(const std::string& path, const NetcdfSelection& select, const size_t count, std::shared_ptr<const Ahead> ahead,
+                std::shared_ptr<KeptSteps> keep)
                 : _file(std::make_unique<File>(path)), _turn(std::move(ahead))
             {
                 const Variable v = selected(variablesOf(*_file), select);
@@ -1593,6 +1770,7 @@ namespace vis::io
                 const Grid g = gridOf(p, select.coordinates, *_file, kMaxStreamedSamples);
                 if (g.count() != count) throw Failure("the file changed while it was read");
                 _samples.emplace(v, p, g, *_file);
+                _kept.emplace(std::move(keep), g.dims);
                 dims = g.dims;
                 domain = evenDomain(g);
                 slabDepth = _samples->slabDepth();
@@ -1606,14 +1784,18 @@ namespace vis::io
 
             [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
             {
-                return _samples->readInTurns(first, count, out, _turn);
+                return _kept->read(first, count, out, [&](const Vec3i& from, const Vec3i& n, const std::span<float> to) {
+                    return _samples->readInTurns(from, n, to, _turn);
+                });
             }
 
             [[nodiscard]] std::string error() const { return _turn.error(); }
+            void complete() { _kept->complete(); }
 
         private:
             std::unique_ptr<File> _file;
             std::optional<Samples> _samples;
+            mutable std::optional<KeptSamples> _kept;
             Turns _turn;
         };
 
@@ -1621,7 +1803,8 @@ namespace vis::io
         class ColumnParts final : public ColumnSource
         {
         public:
-            ColumnParts(const std::string& path, const NetcdfSelection& select, const size_t count, std::shared_ptr<const Ahead> ahead)
+            ColumnParts(const std::string& path, const NetcdfSelection& select, const size_t count, std::shared_ptr<const Ahead> ahead,
+                std::shared_ptr<KeptSteps> keep)
                 : _file(std::make_unique<File>(path)), _turn(std::move(ahead))
             {
                 const Variable v = selected(variablesOf(*_file), select);
@@ -1631,6 +1814,7 @@ namespace vis::io
                 const Grid g = gridOf(p, select.coordinates && !_columns, *_file, kMaxStreamedSamples);
                 if (g.count() != count) throw Failure("the file changed while it was read");
                 _samples.emplace(v, p, g, *_file);
+                _kept.emplace(std::move(keep), g.dims);
                 layerDepth = _samples->slabDepth();
                 dims = g.dims;
                 if (_columns) for (size_t a = 0; a < 3; ++a) dims[a] -= _columns->staggered[a] ? 1 : 0;
@@ -1667,17 +1851,23 @@ namespace vis::io
             [[nodiscard]] bool values(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
             {
                 const std::array<bool, 3> staggered = _columns ? _columns->staggered : std::array<bool, 3>{};
-                if (staggered == std::array<bool, 3>{}) return _samples->readInTurns(first, count, out, _turn);
+                const auto read = [&](const Vec3i& n, const std::span<float> to) {
+                    return _kept->read(first, n, to, [&](const Vec3i& from, const Vec3i& size, const std::span<float> part) {
+                        return _samples->readInTurns(from, size, part, _turn);
+                    });
+                };
+                if (staggered == std::array<bool, 3>{}) return read(count, out);
                 Vec3i wider = count;
                 for (size_t a = 0; a < 3; ++a) wider[a] += staggered[a] ? 1 : 0;
                 std::vector<float> samples(size_t(wider[0]) * size_t(wider[1]) * size_t(wider[2]));
-                if (!_samples->readInTurns(first, wider, samples, _turn)) return false;
+                if (!read(wider, samples)) return false;
                 centre(staggered, wider, samples);
                 std::copy(samples.begin(), samples.end(), out.begin());
                 return true;
             }
 
             [[nodiscard]] std::string error() const { return _turn.error(); }
+            void complete() { _kept->complete(); }
 
             Vec3i volumeDims{0, 0, 0};      ///< For uneven axes.
 
@@ -1699,6 +1889,7 @@ namespace vis::io
 
             std::unique_ptr<File> _file;
             std::optional<Samples> _samples;
+            mutable std::optional<KeptSamples> _kept;
             std::optional<Columns> _columns;
             std::vector<double> _levels;    ///< Without columns.
             Turns _turn;
@@ -1863,7 +2054,7 @@ namespace vis::io
     {
         /// `layout`: of the grid of a step read before, and then of this one.
         Result<NetcdfData> readStep(const std::string& path, const NetcdfSelection& select, std::shared_ptr<const ColumnLayout>& layout,
-            const std::shared_ptr<const Ahead>& ahead = {}, const bool wider = false)
+            const std::shared_ptr<KeptSteps>& keep, const std::shared_ptr<const Ahead>& ahead = {}, const bool wider = false)
         {
             const std::shared_ptr<const ColumnLayout> given = layout;
             std::shared_ptr<Parts> parts;
@@ -1885,8 +2076,8 @@ namespace vis::io
                         columns->geopotential->change.keepChunks();
                         columns->geopotential->base.keepChunks();
                     }
-                    if (columns || !g.even) columnParts = std::make_shared<ColumnParts>(path, select, g.count(), ahead);
-                    else parts = std::make_shared<Parts>(path, select, g.count(), ahead);
+                    if (columns || !g.even) columnParts = std::make_shared<ColumnParts>(path, select, g.count(), ahead, keep);
+                    else parts = std::make_shared<Parts>(path, select, g.count(), ahead, keep);
                     return;
                 }
                 auto samples = readSamples(v, p, g, file);
@@ -1937,13 +2128,15 @@ namespace vis::io
                 }
                 detail->nearest = out.categories;
                 out.volume = makeOverview(detail, select.maxSamples);
+                if (parts) parts->complete();
+                else columnParts->complete();
             } catch (const std::bad_alloc&) {
                 return Result<NetcdfData>::fail(path + ": not enough memory");
             }
             if (!out.volume && given && layout == given && why().empty()) {
                 // Its heights have left the box of the steps before.
                 columnParts.reset();
-                return readStep(path, select, layout, ahead, true);
+                return readStep(path, select, layout, keep, ahead, true);
             }
             if (!out.volume) {
                 return Result<NetcdfData>::fail(path + ": " + (why().empty() ? "it cannot be read" : why()));
@@ -1959,7 +2152,7 @@ namespace vis::io
     Result<NetcdfData> readNetcdf(const std::string& path, const NetcdfSelection& select)
     {
         std::shared_ptr<const ColumnLayout> layout;
-        return readStep(path, select, layout);
+        return readStep(path, select, layout, keepFor(select, 1));
     }
 
     struct NetcdfSteps::State
@@ -1968,6 +2161,7 @@ namespace vis::io
         NetcdfSelection select;
         bool readAhead = true;
         std::shared_ptr<const ColumnLayout> layout;
+        std::shared_ptr<KeptSteps> keep;
         size_t steps = 0;                       ///< Once one is read.
         std::optional<size_t> last;
         // The step read ahead; its thread has the layout meanwhile.
@@ -1979,7 +2173,7 @@ namespace vis::io
         {
             NetcdfSelection one = select;
             one.step = step;
-            return readStep(path, one, layout, given);
+            return readStep(path, one, layout, keep, given);
         }
 
         void giveUp()
@@ -1996,6 +2190,7 @@ namespace vis::io
     {
         _state->path = std::move(path);
         _state->select = std::move(select);
+        _state->keep = keepFor(_state->select, readAhead ? 2 : 1);
         _state->readAhead = readAhead;
     }
 

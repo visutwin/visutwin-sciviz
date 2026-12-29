@@ -75,6 +75,10 @@ namespace vis::io
         /// memory again is used. Curved and uneven grids are resampled as they are read, at about
         /// their own resolution (columnVolume.h); a flat map fails. 0: always read whole.
         size_t maxSamples = 0;
+        /// With maxSamples: how much main memory may keep samples of that reading through, four bytes
+        /// each. What it holds of a variable, its first layers, is not read from the file again. The
+        /// steps of a NetcdfSteps share it, half for each when it reads ahead.
+        size_t keepBytes = size_t{1} << 30;
     };
 
     /// Evenly spaced data is a volume or a vectorField, other data rectilinear or, placed by

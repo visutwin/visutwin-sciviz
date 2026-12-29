@@ -40,7 +40,7 @@ extern "C" {
 #endif
 
 #define VTV_API_VERSION_MAJOR 0
-#define VTV_API_VERSION_MINOR 15
+#define VTV_API_VERSION_MINOR 16
 
 /** The library's API version: (major << 16) | minor, as vt_api_version. */
 VTV_API uint32_t vtv_api_version(void);
@@ -292,6 +292,7 @@ typedef struct vtv_netcdf_read_desc
     size_t index_count;
     uint64_t max_samples;       /* since 0.13, for vtv_netcdf_read_volume: see there; 0 reads everything */
     int32_t read_ahead;         /* since 0.14, for vtv_netcdf_read_volume: 1 reads the next step meanwhile */
+    uint64_t keep_bytes;        /* since 0.16, with max_samples: memory for samples read; 0 for 1 GiB */
 } vtv_netcdf_read_desc;
 
 /** One variable at one step as a new volume, with its quantity, unit and axes; NULL desc for the
@@ -300,7 +301,9 @@ typedef struct vtv_netcdf_read_desc
  *
  *  With desc->max_samples, a variable of more samples is not kept in memory: the volume is a coarser
  *  one of at most that many, and a volumeRender reads the rest from the file as the view needs it,
- *  resampling curved and uneven grids on the way. A flat map over the limit is refused.
+ *  resampling curved and uneven grids on the way. A flat map over the limit is refused. The file is
+ *  read through once: samples of that, four bytes each, stay in memory up to desc->keep_bytes and are
+ *  not read again. With read_ahead a variable's steps share it, half for each.
  *
  *  With desc->read_ahead, for playing a variable's steps: the next step in the direction taken, from
  *  the last on to the first, is then read on a thread of its own, and reading it waits only for what
