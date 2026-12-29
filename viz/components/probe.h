@@ -5,9 +5,13 @@
 // point, or along a line with the least, largest and mean of what it finds, and marks where it
 // reads with a ball (and a rod along the line). Sampled again only when the data or the probe change.
 //
+// Of a volume read in parts (volumeDetail.h) the samples it needs are read at full resolution on a
+// worker thread; the values are the coarser volume's until they are there (computing()).
+//
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -44,6 +48,12 @@ namespace vis
         /// Replaces the vector field. Null (with no field) reads nothing. Call Volume3D::touch() after in-place edits.
         void setVolume(std::shared_ptr<const Volume3D> volume);
         [[nodiscard]] const std::shared_ptr<const Volume3D>& volume() const { return _volume; }
+        /// Reads `alpha` (0-1) of the way from the volume to `next`, as between two frames of a time series.
+        /// Null, 0 or a volume sampled otherwise reads the volume alone. At 0 a `next` read in parts is read
+        /// ahead, to take the volume's place at full resolution.
+        void setBlend(std::shared_ptr<const Volume3D> next, float alpha);
+        [[nodiscard]] const std::shared_ptr<const Volume3D>& blendVolume() const { return _next; }
+        [[nodiscard]] float blendAlpha() const { return _alpha; }
         /// Replaces the volume: the value read is the vector's length.
         void setField(std::shared_ptr<const VectorField3D> field);
         [[nodiscard]] const std::shared_ptr<const VectorField3D>& field() const { return _field; }
@@ -86,6 +96,9 @@ namespace vis
         [[nodiscard]] float length() const { return _profile.length; }
         [[nodiscard]] int validCount() const { return static_cast<int>(_profile.validCount); }
 
+        /// The values are still those of a coarser volume, or the blendVolume() is still being read.
+        [[nodiscard]] bool computing() const;
+
         [[nodiscard]] uint64_t computeCount() const { return _computeCount; }
         [[nodiscard]] bool ownsRenderComponent() const { return _ownsRenderComponent; }
         [[nodiscard]] const visutwin::canvas::Material* drawnMaterial() const;
@@ -95,9 +108,21 @@ namespace vis
         void update(float dt) override;
 
     private:
+        struct Details;
+
         void compute();
+        [[nodiscard]] bool blending() const;
+        [[nodiscard]] int count() const { return _shape == Shape::Line ? _samples : 1; }
+        /// The probe's ends in a volume's box.
+        [[nodiscard]] std::array<Vec3f, 2> ends(const Domain3D& box) const;
+        /// At full resolution when that has been read; its id then, else 0.
+        [[nodiscard]] uint64_t sharpId(const Volume3D& volume) const;
+        [[nodiscard]] ProbeProfile profileOf(const Volume3D& volume) const;
 
         std::shared_ptr<const Volume3D> _volume;
+        std::shared_ptr<const Volume3D> _next;
+        float _alpha = 0.0f;
+        std::unique_ptr<Details> _details;          // of the volume, and of the next
         std::shared_ptr<const VectorField3D> _field;
         Shape _shape = Shape::Point;
         Vec3f _position{0.5f, 0.5f, 0.5f};
@@ -113,6 +138,9 @@ namespace vis
         {
             const void* data = nullptr;
             uint64_t version = 0;
+            const void* next = nullptr;             // while blending
+            uint64_t nextVersion = 0, sharp = 0, nextSharp = 0;
+            float alpha = 0.0f;
             bool vectors = false;
             Shape shape = Shape::Point;
             Vec3f position{}, end{};

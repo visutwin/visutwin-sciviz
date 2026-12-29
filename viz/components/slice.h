@@ -122,7 +122,7 @@ namespace vis
         [[nodiscard]] ColorScale colorScale() const;
 
         /// A volume read in parts is still drawn coarse, or its blendVolume() still being read.
-        [[nodiscard]] bool computing() const { return _computing; }
+        [[nodiscard]] bool computing() const;
 
         /// The volume's range on the slice. In Gpu mode it is sampled when asked for, not per frame.
         [[nodiscard]] float valueMin() const;
@@ -163,7 +163,7 @@ namespace vis
     private:
         class GpuMaterial;
         struct Sharp;
-        struct Reading;
+        struct Details;
 
         void compute();
         [[nodiscard]] bool blending() const;
@@ -175,10 +175,9 @@ namespace vis
         void sampleRange() const;
         /// Reads what the plane cuts of the volumes read in parts; returns what is no longer wanted,
         /// to be let go of once it is not bound.
-        std::vector<std::shared_ptr<Sharp>> updateSharp(visutwin::canvas::GraphicsDevice* device);
+        std::vector<std::shared_ptr<const void>> updateSharp(visutwin::canvas::GraphicsDevice* device);
         /// Null until it is there.
         [[nodiscard]] const Sharp* sharpOf(const Volume3D* volume) const;
-        void stopReading();
         /// Recomputes and uploads the LIC image when its inputs changed; false draws none.
         [[nodiscard]] bool updateLic(visutwin::canvas::GraphicsDevice* device);
 
@@ -234,10 +233,7 @@ namespace vis
         uint64_t _uploadedNextVersion = 0;
         std::shared_ptr<visutwin::canvas::Texture> _transferTexture;
         const Volume3D* _uploadedVolume = nullptr;
-        std::vector<std::shared_ptr<Sharp>> _sharp;     // of the volume, and of the next
-        std::unique_ptr<Reading> _reading;              // one at a time
-        uint64_t _sharpCount = 0;
-        bool _computing = false;
+        std::unique_ptr<Details> _details;          // of the volume, and of the next
         const visutwin::canvas::Texture* _bound = nullptr;
         const visutwin::canvas::Texture* _boundNext = nullptr;
         VolumePrecision _precision = VolumePrecision::Full;

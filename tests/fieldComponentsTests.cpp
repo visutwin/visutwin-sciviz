@@ -8,6 +8,7 @@
 // reported counts, and each component must rebuild only when its inputs change.
 
 #include <chrono>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -993,6 +994,77 @@ int main()
             cloudSource->setLoop(false);
             check(coming(1.2, 0.01f, true) == steps[2] && !coming(1.2, 0.01f, false), "to the last without one, and not when paused");
             cloudSource->setPlaying(false);
+
+            // A probe reads such volumes at full resolution, and between two of them.
+            struct Stripes final : VolumeDetail
+            {
+                Stripes(const float v, const bool good) : value(v), readable(good) { dims = {70, 40, 40}; domain = {{0, 0, 0}, {69, 39, 39}}; }
+                [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+                {
+                    for (size_t i = 0; i < out.size(); ++i) out[i] = (first[0] + int(i % size_t(count[0]))) % 2 ? value : 0.0f;
+                    return readable;
+                }
+                float value;
+                std::atomic<bool> readable;
+            };
+            const auto striped = std::make_shared<Stripes>(2.0f, true);
+            const std::shared_ptr<Volume3D> stripes = makeOverview(striped, 20000), higher = makeOverview(std::make_shared<Stripes>(6.0f, true), 20000);
+            Entity* point = addEntity(*engine, "DetailProbe");
+            auto* reader = added<Probe>(*point, "probe");
+            const auto settle = [&] {
+                for (int i = 0; i < 2000; ++i) {
+                    engine->update(frame);
+                    if (!reader->computing()) return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                return false;
+            };
+            if (check(stripes && higher && reader, "a probe of a volume read in parts")) {
+                reader->setPosition({11.0f / 69.0f, 0.5f, 0.5f});
+                reader->setVolume(stripes);
+                engine->update(frame);
+                check(reader->valid() && reader->value() < 1.9f && reader->computing() && read<bool>(*point, "probe.computing"), "the coarser volume's value at once");
+                check(settle() && near(reader->value(), 2.0f, 1e-3f), "then the sample itself");
+                const uint64_t computed = reader->computeCount();
+                engine->update(frame);
+                check(reader->computeCount() == computed, "read once");
+                reader->setShape(Probe::Shape::Line);
+                reader->setEnd({12.0f / 69.0f, 0.5f, 0.5f});
+                reader->setSamples(3);
+                check(settle() && near(reader->valueMax(), 2.0f, 1e-3f) && near(reader->valueMin(), 0.0f, 1e-3f) && near(reader->mean(), 1.0f, 1e-3f) &&
+                          near(reader->length(), 1.0f, 1e-3f) && near(reader->value(), 2.0f, 1e-3f), "and along a line");
+                reader->setBlend(higher, 0.25f);
+                check(settle() && near(reader->value(), 3.0f, 1e-3f), "a quarter of the way to the next");
+                reader->setBlend(higher, 0.0f);
+                engine->update(frame);
+                check(near(reader->value(), 2.0f, 1e-3f), "or not yet");
+                reader->setVolume(higher);
+                reader->setBlend(nullptr, 0.0f);
+                engine->update(frame);
+                check(!reader->computing() && near(reader->value(), 6.0f, 1e-3f), "the next, read ahead, is there from its first frame");
+
+                auto two = std::make_shared<TimeSeries<Volume3D>>();
+                two->push(0.0, stripes);
+                two->push(1.0, higher);
+                auto* clock = added<TimeSeriesSource>(*point, "timeSeries");
+                clock->setVolumes(two);
+                clock->setInterpolate(true);
+                clock->setTime(0.5f);
+                engine->update(frame);
+                check(settle() && reader->volume() == stripes && reader->blendVolume() == higher && near(reader->value(), 4.0f, 1e-3f),
+                    "a time series hands it both frames");
+                clock->setVolumes(nullptr);
+                reader->setBlend(nullptr, 0.0f);
+                reader->setVolume(stripes);
+                striped->readable = false;
+                reader->setPosition({21.0f / 69.0f, 0.5f, 0.5f});
+                check(settle() && reader->valid() && reader->value() < 1.9f, "where it cannot be read, the coarser value stays");
+                reader->setPosition({31.0f / 69.0f, 0.5f, 0.5f});
+                engine->update(frame);
+                reader->setVolume(nullptr);
+                engine->update(frame);
+                check(!reader->valid() && !reader->computing(), "none without a volume");
+            }
         }
         write(*e, "timeSeries.interpolate", false);
 

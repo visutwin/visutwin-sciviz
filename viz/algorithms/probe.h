@@ -95,33 +95,69 @@ namespace vis
         return s;
     }
 
-    /// `count` samples evenly from `from` to `to`, both ends included (at least 2).
-    template <class Field>
-    [[nodiscard]] ProbeProfile probeLine(const Field& field, const Vec3f& from, const Vec3f& to, const int count)
+    /// The least, largest and mean of the samples.
+    inline void summarize(ProbeProfile& profile)
     {
-        ProbeProfile profile;
-        const int n = std::max(count, 2);
-        const Vec3f along{to[0] - from[0], to[1] - from[1], to[2] - from[2]};
-        const float length = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
-        profile.length = std::isfinite(length) ? length : 0.0f;
-        profile.samples.reserve(static_cast<size_t>(n));
+        profile.validCount = 0;
+        profile.min = profile.max = profile.mean = 0.0f;
         double sum = 0.0;
-        for (int i = 0; i < n; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(n - 1);
-            ProbeSample s = probeAt(field, Vec3f{from[0] + along[0] * t, from[1] + along[1] * t, from[2] + along[2] * t});
-            s.distance = profile.length * t;
-            if (s.valid) {
-                profile.min = profile.validCount == 0 ? s.value : std::min(profile.min, s.value);
-                profile.max = profile.validCount == 0 ? s.value : std::max(profile.max, s.value);
-                sum += s.value;
-                ++profile.validCount;
-            }
-            profile.samples.push_back(s);
+        for (const ProbeSample& s : profile.samples) {
+            if (!s.valid) continue;
+            profile.min = profile.validCount == 0 ? s.value : std::min(profile.min, s.value);
+            profile.max = profile.validCount == 0 ? s.value : std::max(profile.max, s.value);
+            sum += s.value;
+            ++profile.validCount;
         }
         if (profile.validCount > 0) {
             profile.mean = static_cast<float>(sum / static_cast<double>(profile.validCount));
         }
+    }
+
+    /// `count` places evenly from `from` to `to`, both ends included, with no values yet; of 1, `from`.
+    [[nodiscard]] inline ProbeProfile probePlaces(const Vec3f& from, const Vec3f& to, const int count)
+    {
+        ProbeProfile profile;
+        if (count <= 1) {
+            profile.samples.resize(1);
+            profile.samples[0].position = from;
+            return profile;
+        }
+        const Vec3f along{to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+        const float length = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
+        profile.length = std::isfinite(length) ? length : 0.0f;
+        profile.samples.resize(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(count - 1);
+            ProbeSample& s = profile.samples[static_cast<size_t>(i)];
+            s.position = {from[0] + along[0] * t, from[1] + along[1] * t, from[2] + along[2] * t};
+            s.distance = profile.length * t;
+        }
         return profile;
+    }
+
+    /// `count` samples evenly from `from` to `to`, both ends included (at least 2).
+    template <class Field>
+    [[nodiscard]] ProbeProfile probeLine(const Field& field, const Vec3f& from, const Vec3f& to, const int count)
+    {
+        ProbeProfile profile = probePlaces(from, to, std::max(count, 2));
+        for (ProbeSample& s : profile.samples) {
+            const float distance = s.distance;
+            s = probeAt(field, s.position);
+            s.distance = distance;
+        }
+        summarize(profile);
+        return profile;
+    }
+
+    /// `alpha` of the way from one volume's samples to another's at the same places: a value where both have one.
+    inline void blendProfile(ProbeProfile& profile, const ProbeProfile& next, const float alpha)
+    {
+        for (size_t i = 0; i < profile.samples.size(); ++i) {
+            ProbeSample& s = profile.samples[i];
+            s.valid = s.valid && i < next.samples.size() && next.samples[i].valid;
+            s.value = s.valid ? s.value + (next.samples[i].value - s.value) * alpha : 0.0f;
+        }
+        summarize(profile);
     }
 
     /// What marks a probe: a ball at `from`, and for a line a rod to another ball at `to`.

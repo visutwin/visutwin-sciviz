@@ -10,11 +10,8 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstring>
-#include <exception>
-#include <future>
 #include <limits>
 #include <tuple>
 #include <vector>
@@ -46,6 +43,7 @@
 #include "../types/gridHelpers3d.h"
 #include "../volumeDetail.h"
 #include "coloredMesh.h"
+#include "detailReads.h"
 
 namespace vis
 {
@@ -73,23 +71,20 @@ namespace vis
     /// A volume read in parts, at the plane.
     struct Slice::Sharp
     {
+        DetailSlice image;                  // empty when it could not be read
+        std::shared_ptr<Texture> texture;
+        uint64_t id = 0;
+    };
+
+    struct Slice::Details
+    {
         struct Key
         {
             std::shared_ptr<const VolumeDetail> detail;
             Vec3f position{}, normal{}, boxMin{}, boxMax{};
             bool operator==(const Key&) const = default;
         };
-        Key key;
-        uint64_t id = 0;
-        DetailSlice image;                  // empty when it could not be read
-        std::shared_ptr<Texture> texture;
-    };
-
-    struct Slice::Reading
-    {
-        Sharp::Key key;
-        std::atomic<bool> stop{false};
-        std::future<DetailSlice> image;     // the last: its end waits for the thread
+        detail_components::DetailReads<Key, Sharp> reads;
     };
 
     class Slice::GpuMaterial final : public ShaderMaterial
@@ -162,6 +157,7 @@ namespace vis
 
     Slice::Slice()
         : _material(detail_components::vertexColorMaterial("slice", 0.2f, true))
+        , _details(std::make_unique<Details>())
     {
         const auto names = presets::names();
         for (size_t i = 0; i < names.size(); ++i) {
@@ -171,7 +167,6 @@ namespace vis
 
     Slice::~Slice()
     {
-        stopReading();
         // The material keeps raw pointers to the textures.
         if (_gpuMaterial) {
             _gpuMaterial->setBaseColorTexture(nullptr);
@@ -345,86 +340,50 @@ namespace vis
         _valueMax = least <= largest ? largest : 0.0f;
     }
 
-    void Slice::stopReading()
-    {
-        _computing = false;
-        if (!_reading) return;
-        _reading->stop = true;
-        if (_reading->image.wait_for(std::chrono::seconds(0)) == std::future_status::ready) _reading.reset();
-    }
+    bool Slice::computing() const { return _details->reads.computing(); }
 
     const Slice::Sharp* Slice::sharpOf(const Volume3D* volume) const
     {
-        for (const auto& s : _sharp) if (volume && s->key.detail == volume->detail && s->texture) return s.get();
+        for (const auto& e : _details->reads.entries()) if (volume && e->key.detail == volume->detail && e->data.texture) return &e->data;
         return nullptr;
     }
 
-    std::vector<std::shared_ptr<Slice::Sharp>> Slice::updateSharp(GraphicsDevice* device)
+    std::vector<std::shared_ptr<const void>> Slice::updateSharp(GraphicsDevice* device)
     {
-        std::vector<Sharp::Key> wanted;
+        std::vector<Details::Key> wanted;
         for (const Volume3D* v : {_volume.get(), _next.get()}) {
             if (v && v->valid() && v->detail) wanted.push_back({v->detail, _position, _normal, _volume->domain.min, _volume->domain.max});
         }
-        const auto isWanted = [&](const Sharp::Key& key) { return std::find(wanted.begin(), wanted.end(), key) != wanted.end(); };
-        if (_reading) {
-            if (!isWanted(_reading->key)) _reading->stop = true;
-            if (_reading->image.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-                if (!_reading->stop) {
-                    auto fresh = std::make_shared<Sharp>();
-                    fresh->key = _reading->key;
-                    fresh->id = ++_sharpCount;
-                    fresh->image = _reading->image.get();
-                    if (fresh->image.valid()) {
-                        TextureOptions options;
-                        options.width = static_cast<uint32_t>(fresh->image.width);
-                        options.height = static_cast<uint32_t>(fresh->image.height);
-                        options.format = PixelFormat::PIXELFORMAT_R32F;
-                        options.mipmaps = false;
-                        options.numLevels = 1;
-                        options.minFilter = FilterMode::FILTER_LINEAR;
-                        options.magFilter = FilterMode::FILTER_LINEAR;
-                        options.name = "SliceDetail";
-                        fresh->texture = std::make_shared<Texture>(device, options);
-                        clampToEdge(*fresh->texture);
-                        fresh->texture->setLevelData(0, reinterpret_cast<const uint8_t*>(fresh->image.samples.data()),
-                            fresh->image.samples.size() * sizeof(float));
-                        fresh->texture->upload();
-                    } else {
-                        spdlog::warn("[slice] the volume cannot be read at the plane; it stays coarse");
-                    }
-                    _sharp.push_back(std::move(fresh));
-                }
-                _reading.reset();
-            }
-        }
-        std::vector<std::shared_ptr<Sharp>> dropped;
-        std::erase_if(_sharp, [&](const std::shared_ptr<Sharp>& s) {
-            if (isWanted(s->key)) return false;
-            dropped.push_back(s);
-            return true;
+        const auto dropped = _details->reads.update(wanted, [](const Details::Key& key, const std::atomic<bool>& stop) {
+            Sharp out;
+            out.image = readSlice(*key.detail, {key.boxMin, key.boxMax}, key.position, key.normal, 8192, size_t{1} << 24, &stop);
+            if (!out.image.valid() && !stop) spdlog::warn("[slice] the volume cannot be read at the plane; it stays coarse");
+            return out;
         });
-        _computing = false;
-        for (const Sharp::Key& key : wanted) {
-            if (std::any_of(_sharp.begin(), _sharp.end(), [&](const auto& s) { return s->key == key; })) continue;
-            _computing = true;
-            if (_reading) break;
-            _reading = std::make_unique<Reading>();
-            _reading->key = key;
-            _reading->image = std::async(std::launch::async, [key, stop = &_reading->stop]() -> DetailSlice {
-                try {
-                    return readSlice(*key.detail, {key.boxMin, key.boxMax}, key.position, key.normal, 8192, size_t{1} << 24, stop);
-                } catch (const std::exception& e) {
-                    spdlog::warn("[slice] {}", e.what());
-                    return {};
-                }
-            });
+        for (const auto& e : _details->reads.entries()) {
+            Sharp& sharp = e->data;
+            if (sharp.texture || !sharp.image.valid()) continue;
+            sharp.id = e->id;
+            TextureOptions options;
+            options.width = static_cast<uint32_t>(sharp.image.width);
+            options.height = static_cast<uint32_t>(sharp.image.height);
+            options.format = PixelFormat::PIXELFORMAT_R32F;
+            options.mipmaps = false;
+            options.numLevels = 1;
+            options.minFilter = FilterMode::FILTER_LINEAR;
+            options.magFilter = FilterMode::FILTER_LINEAR;
+            options.name = "SliceDetail";
+            sharp.texture = std::make_shared<Texture>(device, options);
+            clampToEdge(*sharp.texture);
+            sharp.texture->setLevelData(0, reinterpret_cast<const uint8_t*>(sharp.image.samples.data()), sharp.image.samples.size() * sizeof(float));
+            sharp.texture->upload();
         }
-        return dropped;
+        return {dropped.begin(), dropped.end()};
     }
 
     void Slice::releaseGpu()
     {
-        stopReading();
+        _details->reads.stop();
         if (!_gpuDrawn) {
             return;
         }
@@ -440,7 +399,7 @@ namespace vis
         _gpuMaterial->setNextTexture(nullptr);
         _gpuMaterial->setLicTexture(nullptr);
         _bound = _boundNext = nullptr;
-        _sharp.clear();
+        _details->reads.clear();
         _licTexture.reset();
         _hasLic = false;
         _volumeTexture.reset();

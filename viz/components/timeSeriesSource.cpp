@@ -165,10 +165,15 @@ namespace vis
             }
             auto* surface = scriptOf<Isosurface>(*e);
             auto* probe = scriptOf<Probe>(*e);
-            if (surface || probe) {
+            // A probe reads the volume when there are both; of ones read in parts, the two frames, as the
+            // mix is of the coarser ones.
+            const bool inParts = pair.from && pair.from->detail;
+            if (probe && inParts) probe->setVolume(pair.from);
+            if (probe) probe->setBlend(inParts ? next : nullptr, pair.alpha);
+            if (surface || (probe && !inParts)) {
                 const auto data = mixedOf(pair, _mixedVolume);
                 if (surface) surface->setVolume(data);
-                if (probe) probe->setVolume(data);   // a probe reads the volume when there are both
+                if (probe && !inParts) probe->setVolume(data);
             } else {
                 _mixedVolume = {};
             }

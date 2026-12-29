@@ -831,6 +831,8 @@ namespace vis
                 .property("mean", &S::mean)
                 .property("length", &S::length)
                     .describe("The line's length in the data's coordinates.")
+                .property("computing", &S::computing)
+                    .describe("A volume read in parts (max_samples) is still being read here: the values are a coarser one's.")
                 .property("validCount", &S::validCount)
                     .describe("How many of the line's samples have a value.");
         }

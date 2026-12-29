@@ -208,7 +208,8 @@ VTV_API vt_status vtv_derived_field_get_volume(vt_engine* engine, vt_entity enti
  *  for a point): the distance from the start and the value (a vector field's is its vectors'
  *  length), NaN where there is none. `count` gets how many samples there are; up to `capacity`
  *  are copied, and either array may be NULL. The least, largest and mean are properties
- *  (probe.valueMin, valueMax, mean). VT_ERROR_NO_TARGET without a probe. */
+ *  (probe.valueMin, valueMax, mean). Of a volume from max_samples they are the coarser one's until
+ *  probe.computing is false. VT_ERROR_NO_TARGET without a probe. */
 VTV_API vt_status vtv_probe_profile(vt_engine* engine, vt_entity entity, float* distances, float* values, size_t capacity,
     size_t* count);
 

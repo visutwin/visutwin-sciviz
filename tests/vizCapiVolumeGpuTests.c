@@ -972,6 +972,31 @@ static void slicesFromFile(void)
         /* In memory it is measured at 64 places a side. */
         check(low <= wholeLow + 0.01f && high >= wholeHigh - 0.01f && low >= -0.001f && high <= 1.001f, "its range, of every sample");
     }
+    /* A probe's numbers. */
+    {
+        vt_entity probe = 0;
+        float values[2][50], worst = 0;
+        size_t counted[2] = {0, 0};
+        int k;
+        ok = vt_entity_create(s.engine, 0, "Probe", &probe) == VT_OK && vt_component_add(s.engine, probe, "probe") == VT_OK;
+        vt_set_text(s.engine, probe, property("probe.shape"), "line");
+        vt_set_int(s.engine, probe, property("probe.samples"), 50);
+        vt_set_bool(s.engine, probe, property("probe.showMarker"), 0);
+        vt_set_vec3(s.engine, probe, property("probe.position"), (vt_vec3){0.03f, 0.2f, 0.4f});
+        vt_set_vec3(s.engine, probe, property("probe.end"), (vt_vec3){0.93f, 0.7f, 0.6f});
+        for (i = 0; i < 2 && ok; ++i) {
+            ok = vtv_entity_set_volume(s.engine, probe, i ? parts[0] : whole[0]) == VT_OK;
+            for (k = 0, computing = 1; k < 5000 && computing; ++k) {
+                vt_frame(s.engine, 1.0f / 60.0f, &quit);
+                if (vt_get_bool(s.engine, probe, property("probe.computing"), &computing) != VT_OK) break;
+            }
+            ok = ok && !computing && vtv_probe_profile(s.engine, probe, NULL, values[i], 50, &counted[i]) == VT_OK;
+        }
+        for (i = 0; i < 50 && ok; ++i) worst = fmaxf(worst, fabsf(values[0][i] - values[1][i]));
+        printf("  a probe's values differ by %.5f at most\n", worst);
+        check(ok && counted[1] == 50 && worst < 1.0e-3f, "a probe reads what it does of the volume in memory");
+        vt_entity_destroy(s.engine, probe);
+    }
     vtv_entity_set_volume(s.engine, slice, whole[0]);
     vtv_entity_set_blend(s.engine, slice, whole[1], 0.5f);
     drawSlice(&s, slice, full, "cut-mixed-whole");

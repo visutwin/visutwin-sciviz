@@ -19,6 +19,7 @@
 #include "support/check.h"
 #include "viz/algorithms/brickSelection.h"
 #include "viz/algorithms/columnVolume.h"
+#include "viz/algorithms/detailProbe.h"
 #include "viz/algorithms/detailSlice.h"
 #include "viz/algorithms/volumeOverview.h"
 
@@ -143,6 +144,67 @@ namespace
             if (a.isMissing(i) != b.isMissing(i) || (!a.isMissing(i) && std::abs(a.data[i] - b.data[i]) > tolerance)) return false;
         }
         return true;
+    }
+
+    /// Points and lines read by themselves, against the volume in memory.
+    void probesOfDetail()
+    {
+        Volume3D v;
+        v.resize({181, 97, 64});
+        v.domain = {{-3.0f, 10.0f, 0.0f}, {5.0f, 11.0f, 400.0f}};
+        for (size_t i = 0; i < v.data.size(); ++i) v.data[i] = std::sin(0.7f * float(i % 181)) + float(i % 97) * 0.01f;
+        v.missing.assign(v.data.size(), 0);
+        for (size_t i = 0; i < v.data.size(); i += 23) v.missing[i] = 1;
+        const InMemory detail(v);
+        const auto alike = [&](const Vec3f& from, const Vec3f& to, const int count) {
+            const ProbeProfile here = probeDetail(detail, v.domain, from, to, count), want = probeLine(v, from, to, count);
+            bool same = here.samples.size() == want.samples.size() && here.validCount == want.validCount && near(here.min, want.min, 1.0e-3f) &&
+                near(here.max, want.max, 1.0e-3f) && near(here.mean, want.mean, 1.0e-3f) && here.length == want.length;
+            for (size_t i = 0; same && i < here.samples.size(); ++i) {
+                const ProbeSample &a = here.samples[i], &b = want.samples[i];
+                same = a.valid == b.valid && near(a.value, b.value, 2.0e-3f) && a.position == b.position && a.distance == b.distance;
+            }
+            return same;
+        };
+        check(alike({-2.9f, 10.013f, 3.0f}, {4.87f, 10.97f, 391.0f}, 500), "a line through it: the volume's values, missing ones left out");
+        check(alike({-3.0f, 10.0f, 0.0f}, {5.0f, 11.0f, 400.0f}, 64), "from corner to corner");
+        check(alike({-9.0f, 10.5f, 100.0f}, {9.0f, 10.5f, 100.0f}, 90), "from outside it to outside");
+        check(alike({-9.0f, 10.5f, 100.0f}, {-8.0f, 10.5f, 100.0f}, 4), "wholly outside");
+        bool points = true;
+        for (int i = 0; i < 200; ++i) {
+            const Vec3f at{-3.0f + 0.0391f * float(i), 10.0f + 0.005f * float(i), 2.0f * float(i)};
+            const ProbeProfile one = probeDetail(detail, v.domain, at, at, 1);
+            const ProbeSample want = probeAt(v, at);
+            points = points && one.samples.size() == 1 && one.samples[0].valid == want.valid && near(one.samples[0].value, want.value, 2.0e-3f) &&
+                one.validCount == (want.valid ? 1u : 0u) && one.mean == one.samples[0].value;
+        }
+        check(points, "single points");
+
+        // Far less than the box about a slanting line.
+        struct Counted final : VolumeDetail
+        {
+            Counted() { dims = {2000, 2000, 2000}; }
+            [[nodiscard]] bool read(const Vec3i& first, const Vec3i& count, const std::span<float> out) const override
+            {
+                samples += out.size();
+                size_t o = 0;
+                for (int z = 0; z < count[2]; ++z) for (int y = 0; y < count[1]; ++y) for (int x = 0; x < count[0]; ++x) {
+                    out[o++] = float(first[0] + x + first[1] + y + first[2] + z);
+                }
+                return true;
+            }
+            mutable std::atomic<size_t> samples{0};
+        } large;
+        const ProbeProfile slanting = probeDetail(large, {{0, 0, 0}, {1, 1, 1}}, {0, 0, 0}, {1, 1, 1}, 1000);
+        check(slanting.validCount == 1000 && near(slanting.max, 5997.0f, 0.1f) && near(slanting.mean, 2998.5f, 0.5f) && large.samples < 10'000'000,
+            "a slanting line reads little of 8 billion samples");
+
+        InMemory broken(v);
+        broken.broken = true;
+        const std::atomic<bool> stop{true};
+        check(probeDetail(broken, v.domain, {0, 10.5f, 9}, {0, 10.5f, 9}, 1).samples.empty() &&
+                  probeDetail(detail, v.domain, {0, 10.5f, 9}, {0, 10.5f, 9}, 1, &stop).samples.empty(),
+            "none when it cannot be read, or is given up");
     }
 
     /// Planes read by themselves, against the volume in memory.
@@ -471,5 +533,6 @@ int main()
         check(one.size() == 1 && one[0] == BrickId{0, 70}, "only those that show");
     }
     slicesOfDetail();
+    probesOfDetail();
     return finish("volume-detail");
 }
