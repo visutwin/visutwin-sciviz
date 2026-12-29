@@ -14,7 +14,9 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "framework/appOptions.h"
 #include "framework/components/componentSystem.h"
@@ -32,6 +34,7 @@
 #include "platform/graphics/vertexBuffer.h"
 
 #include "support/check.h"
+#include "viz/bridge/isosurfaceMeshBridge.h"
 #include "viz/components/backgroundReads.h"
 #include "viz/components/isosurface.h"
 #include "viz/components/vizTypes.h"
@@ -427,6 +430,61 @@ int main()
         check(large->computing() && type->removeFrom(*b) && !b->script(), "removed during an extraction, it is gone");
         waitForBackgroundReads(data.get());
         check(data.use_count() == 1, "and nothing holds the volume");
+    }
+
+    std::cout << "\na surface sent in parts\n";
+    {
+        IsosurfaceMesh strip;       // of squares, each vertex in up to three triangles
+        for (uint32_t i = 0; i < 12; ++i) strip.vertices.push_back({{float(i / 2), float(i % 2), 0.0f}, {0.0f, 0.0f, 1.0f}});
+        for (uint32_t i = 0; i < 10; ++i) strip.indices.insert(strip.indices.end(), {i, i + 1, i + 2});
+        const auto cornersOf = [](const PackedIsosurface& p, std::vector<Vec3f>& out) {
+            for (int i = 0; i < p.indexCount; ++i) {
+                uint32_t index = 0;
+                std::memcpy(&index, p.indices.data() + size_t(i) * sizeof(index), sizeof(index));
+                if (index >= uint32_t(p.vertexCount)) return false;
+                Vec3f at;
+                std::memcpy(at.data(), p.vertices.data() + size_t(index) * 14 * sizeof(float), sizeof(at));
+                out.push_back(at);
+            }
+            return true;
+        };
+        std::vector<Vec3f> whole, together;
+        const std::vector<PackedIsosurface> parts = packIsosurfaceParts(strip, 4);
+        bool inside = cornersOf(packIsosurface(strip), whole);
+        for (const PackedIsosurface& p : parts) inside = cornersOf(p, together) && inside;
+        check(parts.size() == 3 && parts[0].indexCount == 12 && parts[0].vertexCount == 6 && parts[2].indexCount == 6 && parts[2].vertexCount == 4,
+            "ten triangles in parts of four, each with the vertices it uses");
+        check(inside && together == whole, "the triangles are those of the whole, in its order");
+        check(packIsosurfaceParts(strip, 10).size() == 1 && packIsosurfaceParts({}, 4).empty(), "one part when it fits, none of nothing");
+
+        Entity* c = addEntity(*engine, "Parts");
+        type->addTo(*c);
+        engine->update(frame);
+        auto* huge = dynamic_cast<Isosurface*>(c->script()->get("isosurface"));
+        const auto drawn = [&] {
+            auto* render = c->findComponent<RenderComponent>();
+            std::pair<size_t, int> out{0, 0};
+            for (const MeshInstance* m : render ? render->meshInstances() : std::vector<MeshInstance*>{}) {
+                ++out.first;
+                out.second += m->mesh()->getPrimitive().count / 3;
+            }
+            return out;
+        };
+        huge->setVolume(distanceVolume(257));
+        bool always = true;
+        for (const float isovalue : {0.8f, 0.7f}) {
+            huge->setIsovalue(isovalue);
+            engine->update(frame);
+            for (int i = 0; i < 5000 && huge->computing(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                engine->update(frame);
+                always = always && drawn().second == huge->triangleCount();
+            }
+            const auto [meshes, triangles] = drawn();
+            check(!huge->computing() && meshes == size_t(triangles - 1) / 131072 + 1 && meshes > 1, "a large surface is several meshes");
+        }
+        check(always && huge->extractionCount() == 2, "never drawn before it is whole");
+        type->removeFrom(*c);
     }
 
     std::cout << "\nwithout a volume\n";

@@ -5,6 +5,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -149,6 +152,38 @@ namespace vis
         out.indexCount = static_cast<int>(isoMesh.indices.size());
         out.minBounds = minBounds;
         out.maxBounds = maxBounds;
+        return out;
+    }
+
+    /// The same in parts of at most `triangles`, to upload one after another. A vertex is in each part that uses it.
+    [[nodiscard]] inline std::vector<PackedIsosurface> packIsosurfaceParts(const IsosurfaceMesh& isoMesh, const size_t triangles)
+    {
+        std::vector<PackedIsosurface> out;
+        if (isoMesh.empty()) {
+            return out;
+        }
+        if (isoMesh.triangleCount() <= triangles) {
+            out.push_back(packIsosurface(isoMesh));
+            return out;
+        }
+        constexpr uint32_t kNone = std::numeric_limits<uint32_t>::max();
+        std::vector<uint32_t> to(isoMesh.vertices.size(), kNone);
+        IsosurfaceMesh part;
+        for (size_t begin = 0; begin < isoMesh.indices.size(); begin += triangles * 3) {
+            const size_t end = std::min(begin + triangles * 3, isoMesh.indices.size());
+            part.vertices.clear();
+            part.indices.clear();
+            for (size_t i = begin; i < end; ++i) {
+                const uint32_t vertex = isoMesh.indices[i];
+                if (to[vertex] == kNone) {
+                    to[vertex] = static_cast<uint32_t>(part.vertices.size());
+                    part.vertices.push_back(isoMesh.vertices[vertex]);
+                }
+                part.indices.push_back(to[vertex]);
+            }
+            for (size_t i = begin; i < end; ++i) to[isoMesh.indices[i]] = kNone;
+            out.push_back(packIsosurface(part));
+        }
         return out;
     }
 

@@ -523,9 +523,12 @@ namespace vis
             for (size_t s = fixedSlots(); s < _slots.size(); ++s) {
                 if (_slots[s].used != _selection) spare.push_back({standsIn(_slots[s]), _slots[s].used, uint32_t(s)});
             }
-            const size_t some = std::min(spare.size(), _refill ? spare.size() : PartlyWritable<Texture> ? kUploadsPerFrame : kReadAhead);
+            // With nothing else to draw, a new atlas takes all of it at once.
+            const bool atOnce = _refill && (!PartlyWritable<Texture> || !_held);
+            const size_t some = std::min(spare.size(), atOnce ? spare.size() : PartlyWritable<Texture> ? kUploadsPerFrame : kReadAhead);
             std::partial_sort(spare.begin(), spare.begin() + std::ptrdiff_t(some), spare.end());
             size_t next = 0;
+            _refill = _refill && !atOnce;
             for (const size_t s : order) {
                 Step& step = _steps[s];
                 if (step.missing == 0) continue;
@@ -537,8 +540,14 @@ namespace vis
                     else if (!step.loader->failed(id)) ++step.missing;
                 }
             }
+            if (next < some || next == spare.size()) _refill = false;       // no more to take, or no room
+        } else {
+            _refill = false;
         }
-        _refill = false;
+        if (!_refill) {
+            _held.reset();
+            _heldOf.reset();
+        }
         if (boxes.empty()) {
             return;
         }
@@ -617,15 +626,28 @@ namespace vis
             }
             _tree = BrickTree(std::move(ranges), want.detail->levels());
             _fixed = _tree.level(_tree.levels() - 1).size();
+            if (!keeps || want.detail != _heldOf) {
+                _held.reset();
+                _heldOf.reset();
+            }
             if (!keeps) {
                 for (size_t s = 0; s < 2; ++s) setStep(s, nullptr, 0);
             }
             bool fits = keeps && sameBudget;
             if (fits && want.next) {
                 const Vec3i two = layoutFor(true, kBrickTexels * bytesPerSample(precision), maxVolumeTextureSize(*device));
-                fits = size_t(two[0]) * size_t(two[1]) * size_t(two[2]) <= _slots.size();
+                // The GPU takes a while over the first use of a large texture: not for a few more bricks.
+                fits = _slots.size() > 2 * _fixed && size_t(two[0]) * size_t(two[1]) * size_t(two[2]) <= _slots.size() + _slots.size() / 4;
             }
             if (!fits) {
+                if (PartlyWritable<Texture> && keeps && present == want.detail && !_held) {
+                    _held = std::move(_shown);
+                    _heldOf = want.detail;
+                    if (_steps[1 - _own].detail != want.next) {     // it has none of the next one's: a blend shows its own
+                        _held->nextPlane = _held->firstPlane;
+                        _held->nextDecode = _held->decode;
+                    }
+                }
                 makeAtlas(want, device);
             } else if (want.next && !std::exchange(_two, true)) {
                 for (size_t i = _fixed; i < fixedSlots(); ++i) {    // room for its coarsest level
@@ -661,7 +683,7 @@ namespace vis
         bringIn(device);
         sendIndex(device);
         // After a new atlas has taken what it could.
-        for (const Step& step : _steps) if (step.loader) step.loader->setMemory(want.memoryBytes / (want.next ? 2 : 1));
+        for (const Step& step : _steps) if (step.loader && !_refill) step.loader->setMemory(want.memoryBytes / (want.next ? 2 : 1));
         _shown->bricks = 0;
         _shown->level = _tree.levels() - 1;
         for (const Slot& s : _slots) {

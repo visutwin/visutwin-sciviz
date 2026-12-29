@@ -798,6 +798,29 @@ static void blendedSteps(void)
     }
     vt_set_text(s.engine, cloud, property("volumeRender.precision"), "full");
 
+    /* A larger atlas, for two steps, is filled over some frames: the one before is drawn meanwhile. */
+    vtv_entity_set_volume(s.engine, cloud, parts[0]);
+    vtv_entity_set_blend(s.engine, cloud, 0, 0.0f);
+    vt_set_float(s.engine, cloud, property("volumeRender.textureBudget"), 512.0f);
+    draw(&s, full, "steps-one");
+    {
+        float before = 0.0f, after = 0.0f;
+        double worst = 0.0;
+        vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &before);
+        vtv_entity_set_blend(s.engine, cloud, parts[1], 0.0f);
+        computing = 1;
+        for (i = 0; i < 5000 && computing; ++i) {
+            vt_frame(s.engine, 1.0f / 60.0f, &quit);
+            vt_get_bool(s.engine, cloud, property("volumeRender.computing"), &computing);
+            vt_camera_read_pixels(s.engine, s.camera, other, BYTES, &w, &h);
+            apart = difference(full, other, &most);
+            if (apart > worst) worst = apart;
+        }
+        vt_get_float(s.engine, cloud, property("volumeRender.textureMemory"), &after);
+        printf("  from %.0f to %.0f MiB in %d frames: differs by %.3f at most\n", before, after, i, worst);
+        check(!computing && after > before && worst < 0.1, "the next step read ahead, no frame of this one changes");
+    }
+
     /* On to the next step, its bricks read before. */
     for (i = 0; i < 2; ++i) {
         const int from = i == 0 ? 1 : 0, to = i == 0 ? 2 : 1;   /* ahead, then a step back and on again */

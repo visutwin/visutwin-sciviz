@@ -76,6 +76,10 @@ namespace vis
         constexpr size_t kInlineSamples = size_t{1} << 19;
         constexpr size_t kInlineFilteredSamples = size_t{1} << 16;
 
+        // A large surface goes to the GPU over some frames: in parts of about 5 MB, for this long in each.
+        constexpr size_t kPartTriangles = size_t{1} << 17;
+        constexpr auto kUploadTime = std::chrono::milliseconds(3);
+
         /// The lit colour times the LIC, read where the fragment lies in the volume's box. The box
         /// is written in: it changes with the volume's, which recompiles the variant, while the
         /// strength is in the texture's values.
@@ -114,6 +118,15 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         }
     }
 
+    /// A surface made, drawn once all its parts are on the GPU.
+    struct Isosurface::Surface
+    {
+        int step = 1;
+        int vertexCount = 0, triangleCount = 0;
+        std::vector<PackedIsosurface> parts;        ///< Those not sent yet, the last first.
+        std::vector<std::shared_ptr<Mesh>> meshes;
+    };
+
     /// The surfaces of volumes read in parts.
     struct Isosurface::Details
     {
@@ -125,17 +138,9 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
             int maxTriangles = 0;
             bool operator==(const Key&) const = default;
         };
-        struct Surface
-        {
-            bool usable = false;            ///< Finer than the coarser volume's.
-            int step = 1;
-            PackedIsosurface packed;        ///< Until it is drawn,
-            std::shared_ptr<Mesh> mesh;     ///< and from then on.
-            int vertexCount = 0, triangleCount = 0;
-        };
         using Clock = std::chrono::steady_clock;
 
-        detail_components::DetailReads<Key, std::shared_ptr<Surface>> reads;
+        detail_components::DetailReads<Key, std::shared_ptr<Surface>> reads;       // null: none finer than the coarser volume's
         Shape shape;                        // the last asked for, and since when
         int maxTriangles = 0;
         std::optional<Clock::time_point> since;
@@ -145,7 +150,6 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
 
     Isosurface::Isosurface()
         : _material(std::make_shared<LicMaterial>())
-        , _worker(std::make_unique<detail_components::SurfaceWorker<PackedIsosurface>>())
         , _details(std::make_unique<Details>())
     {
         // The look createIsosurfaceMesh gives a surface by default.
@@ -185,7 +189,7 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         return _volume && _next && _alpha > 0.0f && _next != _volume && _next->valid() && _next->dims == _volume->dims;
     }
 
-    bool Isosurface::computing() const { return _worker->running() || _details->waiting; }
+    bool Isosurface::computing() const { return _worker.running() || _coming || _details->waiting; }
 
     void Isosurface::setIsovalue(const float value)
     {
@@ -406,9 +410,11 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
 
     void Isosurface::refresh(const bool wait)
     {
-        std::optional<PackedIsosurface> surface = _worker->take(wait, "isosurface");
+        // One made is drawn before the next is taken, or a moving isovalue would show none.
+        if (!_coming) _coming = _worker.take(wait, "isosurface").value_or(nullptr);
         if (!_volume || !_volume->valid()) {
-            _worker->discard();
+            _worker.discard();
+            _coming.reset();
             _details->reads.stop();
             _details->reads.clear();
             _details->waiting = false;
@@ -422,30 +428,33 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
             updateValueRange();
         }
         if (showDetail(wait)) {
-            _worker->discard();
+            _worker.discard();
+            _coming.reset();
             return;
         }
-        const int step = _volume->detail ? 1 << _volume->detail->coarseLevel : 1;
-        if (surface) {
-            draw(std::move(*surface), step);
+        if (_coming && upload(*_coming, wait)) {
+            draw(*_coming);
+            _coming.reset();
         }
         const bool mixing = blending();
         const Key key{_volume.get(), _volume->version, mixing ? _next.get() : nullptr, mixing ? _next->version : 0, _algorithm, shape()};
         // One extraction at a time; a change meanwhile starts the next when it is done.
-        if ((_hasExtracted && key == _extracted) || _worker->running()) {
+        if ((_hasExtracted && key == _extracted) || _worker.running()) {
             return;
         }
         _extracted = key;
         _hasExtracted = true;
         const std::shared_ptr<const Volume3D> next = mixing ? _next : nullptr;
         if (wait || _volume->data.size() <= (key.shape.filtered() ? kInlineFilteredSamples : kInlineSamples)) {
-            draw(extract(*_volume, next.get(), key, std::atomic<bool>{false}), step);
+            const std::shared_ptr<Surface> surface = extract(*_volume, next.get(), key, std::atomic<bool>{false});
+            (void)upload(*surface, true);
+            draw(*surface);
             return;
         }
         auto nextRead = std::make_shared<std::optional<detail_components::BackgroundRead>>();
         if (next) nextRead->emplace(next);
-        _worker->start(_volume, [volume = _volume, next, nextRead, key](const std::atomic<bool>& cancel) {
-            PackedIsosurface out = extract(*volume, next.get(), key, cancel);
+        _worker.start(_volume, [volume = _volume, next, nextRead, key](const std::atomic<bool>& cancel) {
+            std::shared_ptr<Surface> out = extract(*volume, next.get(), key, cancel);
             nextRead->reset();
             return out;
         });
@@ -475,7 +484,7 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         const Details::Key current = wanted.front();
         if (!mixing && _next && _next != _volume && _next->valid() && _next->detail) want(*_next, nullptr);
 
-        const auto entryOf = [&](const Details::Key& key) -> std::shared_ptr<Details::Surface> {
+        const auto entryOf = [&](const Details::Key& key) -> std::shared_ptr<Surface> {
             for (const auto& e : d.reads.entries()) if (e->key == key) return e->data;
             return nullptr;
         };
@@ -489,8 +498,7 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         const bool still = wait || Details::Clock::now() - *d.since >= kStill;
         if (!still) std::erase_if(wanted, [&](const Details::Key& key) { return !known(key); });
 
-        const auto read = [](const Details::Key& key, const std::atomic<bool>& stop) {
-            auto out = std::make_shared<Details::Surface>();
+        const auto read = [](const Details::Key& key, const std::atomic<bool>& stop) -> std::shared_ptr<Surface> {
             DetailSurfaceParams params;
             params.isovalue = key.shape.isovalue;
             params.flipNormals = key.shape.flipNormals;
@@ -503,12 +511,9 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
             if (surface.status == DetailSurface::Status::Unreadable) {
                 spdlog::warn("[isosurface] the volume cannot be read; the surface is a coarser one's");
             }
-            if (surface.status != DetailSurface::Status::Done) return out;
-            out->packed = finish(std::move(surface.mesh), key.shape, stop);
-            out->vertexCount = out->packed.vertexCount;
-            out->triangleCount = out->packed.indexCount / 3;
+            if (surface.status != DetailSurface::Status::Done) return nullptr;
+            std::shared_ptr<Surface> out = finish(std::move(surface.mesh), key.shape, stop);
             out->step = 1 << surface.level;
-            out->usable = true;
             return out;
         };
         d.reads.update(wanted, read);
@@ -518,18 +523,18 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         }
         d.waiting = !still || d.reads.computing();
 
-        const std::shared_ptr<Details::Surface> sharp = entryOf(current);
-        if (!sharp || !sharp->usable) return false;
+        const std::shared_ptr<Surface> sharp = entryOf(current);
+        // The one drawn before stays until all of this one is there.
+        const bool there = sharp && upload(*sharp, wait);
+        d.waiting = d.waiting || (sharp && !there);
+        if (wanted.size() > 1 && (!sharp || there)) {
+            if (const std::shared_ptr<Surface> ahead = entryOf(wanted.back()); ahead && !upload(*ahead, false)) d.waiting = true;
+        }
+        if (!sharp) return false;
         uint64_t id = 0;
         for (const auto& e : d.reads.entries()) if (e->key == current) id = e->id;
-        if (d.drawn == id) return true;
-        if (!sharp->mesh && sharp->triangleCount > 0) sharp->mesh = upload(std::move(sharp->packed));
-        sharp->packed = {};
-        show(sharp->mesh);
-        ++_extractionCount;
-        _vertexCount = sharp->vertexCount;
-        _triangleCount = sharp->triangleCount;
-        _step = sharp->step;
+        if (!there || d.drawn == id) return true;
+        draw(*sharp);
         d.drawn = id;
         _hasExtracted = false;      // the coarser one is no longer drawn
         return true;
@@ -552,7 +557,8 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         return out;
     }
 
-    PackedIsosurface Isosurface::extract(const Volume3D& volume, const Volume3D* next, const Key& key, const std::atomic<bool>& cancel)
+    std::shared_ptr<Isosurface::Surface> Isosurface::extract(const Volume3D& volume, const Volume3D* next, const Key& key,
+        const std::atomic<bool>& cancel)
     {
         const std::shared_ptr<const Volume3D> mixed = next ? blendFrames(volume, *next, key.shape.alpha) : nullptr;
         const Volume3D& from = mixed ? *mixed : volume;
@@ -567,10 +573,12 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         if (key.shape.clipMin != Vec3f{0.0f, 0.0f, 0.0f} || key.shape.clipMax != Vec3f{1.0f, 1.0f, 1.0f}) {
             surface = clipped(surface, key.shape.kept(volume.domain));
         }
-        return finish(std::move(surface), key.shape, cancel);
+        std::shared_ptr<Surface> out = finish(std::move(surface), key.shape, cancel);
+        out->step = volume.detail ? 1 << volume.detail->coarseLevel : 1;
+        return out;
     }
 
-    PackedIsosurface Isosurface::finish(IsosurfaceMesh surface, const Shape& shape, const std::atomic<bool>& cancel)
+    std::shared_ptr<Isosurface::Surface> Isosurface::finish(IsosurfaceMesh surface, const Shape& shape, const std::atomic<bool>& cancel)
     {
         if (shape.largestRegions > 0 && !cancel) {
             surface = keepLargestRegions(surface, static_cast<size_t>(shape.largestRegions));
@@ -586,40 +594,53 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
             decimate.reduction = shape.reduction;
             surface = decimateMesh(surface, decimate);
         }
-        return cancel ? PackedIsosurface{} : packIsosurface(surface);
+        auto out = std::make_shared<Surface>();
+        if (cancel) return out;
+        out->vertexCount = static_cast<int>(surface.vertexCount());
+        out->triangleCount = static_cast<int>(surface.triangleCount());
+        out->parts = packIsosurfaceParts(surface, kPartTriangles);
+        std::reverse(out->parts.begin(), out->parts.end());
+        return out;
     }
 
-    void Isosurface::draw(PackedIsosurface surface, const int step)
+    bool Isosurface::upload(Surface& surface, const bool all) const
     {
-        ++_extractionCount;
-        _vertexCount = surface.vertexCount;
-        _triangleCount = surface.indexCount / 3;
-        _step = step;
-        _details->drawn = 0;
-        show(surface.empty() ? nullptr : upload(std::move(surface)));
-    }
-
-    std::shared_ptr<Mesh> Isosurface::upload(PackedIsosurface surface) const
-    {
+        if (surface.parts.empty()) return true;
         Engine* engine = entity() ? entity()->findEngine() : nullptr;
         GraphicsDevice* device = engine ? engine->graphicsDevice().get() : nullptr;
         if (!device) {
             spdlog::warn("[isosurface] entity '{}' has no engine with a graphics device; nothing drawn",
                 entity() ? entity()->name() : std::string{});
-            return nullptr;
+            surface.parts.clear();
+            return true;
         }
-        // Keep our own material so a change of look never re-extracts.
-        return createIsosurfaceMesh(device, std::move(surface)).mesh;
+        const auto begun = std::chrono::steady_clock::now();
+        do {
+            // Its material is not used: with our own, a change of look never re-extracts.
+            surface.meshes.push_back(createIsosurfaceMesh(device, std::move(surface.parts.back())).mesh);
+            surface.parts.pop_back();
+        } while (!surface.parts.empty() && (all || std::chrono::steady_clock::now() - begun < kUploadTime));
+        return surface.parts.empty();
     }
 
-    void Isosurface::show(std::shared_ptr<Mesh> mesh)
+    void Isosurface::draw(const Surface& surface)
+    {
+        ++_extractionCount;
+        _vertexCount = surface.vertexCount;
+        _triangleCount = surface.triangleCount;
+        _step = surface.step;
+        _details->drawn = 0;
+        show(surface.meshes);
+    }
+
+    void Isosurface::show(const std::vector<std::shared_ptr<Mesh>>& meshes)
     {
         Entity* e = entity();
         if (!e) {
             return;
         }
         auto* render = e->findComponent<RenderComponent>();
-        if (!mesh) {
+        if (meshes.empty()) {
             if (render) {
                 detail_components::removeDrawn(*render, _material.get());
             }
@@ -637,7 +658,7 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         // "asset": the render component draws the given mesh, building no primitive of its own.
         render->setType("asset");
         detail_components::removeDrawn(*render, _material.get());
-        render->addMeshInstance(std::make_unique<MeshInstance>(std::move(mesh), _material, e));
+        for (const std::shared_ptr<Mesh>& mesh : meshes) render->addMeshInstance(std::make_unique<MeshInstance>(mesh, _material, e));
     }
 
     void Isosurface::clear()
@@ -647,7 +668,7 @@ float3 forwardUserFragmentEnd(float3 color, float3 worldPos, float3 worldNormal)
         _step = 1;
         _vertexCount = 0;
         _triangleCount = 0;
-        show(nullptr);
+        show({});
     }
 
     void Isosurface::updateValueRange()

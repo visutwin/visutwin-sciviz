@@ -56,9 +56,9 @@ namespace vis
 
         /// As BrickedVolume::shown(): there from the first update on. `level` is that of the finest
         /// brick of the first volume, `dims` those of the full volume, `bricks` counts both volumes'; `domain` is not set.
-        [[nodiscard]] const BrickedVolume::Shown* shown() const { return _shown.get(); }
+        [[nodiscard]] const BrickedVolume::Shown* shown() const { return _held ? _held.get() : _shown.get(); }
         /// Bricks are still to come.
-        [[nodiscard]] bool busy() const { return _stale || _steps[0].missing + _steps[1].missing > 0; }
+        [[nodiscard]] bool busy() const { return _stale || _held || _steps[0].missing + _steps[1].missing > 0; }
 
     private:
         class Loader;
@@ -100,12 +100,15 @@ namespace vis
         bool _gaps = false;                         // in a step so far
         BrickTree _tree;                            // of what either step holds
         std::unique_ptr<BrickedVolume::Shown> _shown;
+        /// The atlas before, drawn while a larger one takes what is in main memory, over some frames.
+        std::unique_ptr<BrickedVolume::Shown> _held;
+        std::shared_ptr<const VolumeDetail> _heldOf;
 
         Vec3i _layout{1, 1, 1};
         std::vector<Slot> _slots;
         bool _two = false;                          // each step has its fixed slots; else the first alone
         size_t _fixed = 0;                          // slots of the coarsest level, for each step
-        bool _refill = false;                       // a new atlas takes what is in main memory at once
+        bool _refill = false;                       // a new atlas has not yet taken all that is in main memory
         std::vector<uint8_t> _atlasTexels;          // only for engines that cannot write a part of a texture
         std::vector<uint8_t> _shows;                // of the finest bricks, under _look
         std::vector<float> _index;                  // PackedBricks::index, with a scale for the 1; a step after the other

@@ -20,6 +20,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "core/math/color.h"
 #include "core/math/vector3.h"
@@ -41,7 +42,6 @@ namespace visutwin::canvas
 
 namespace vis
 {
-    struct PackedIsosurface;
     struct VectorField3D;
 
     class Isosurface : public visutwin::canvas::Script, public detail_components::Parkable
@@ -174,14 +174,17 @@ namespace vis
         void refresh(bool wait);
         struct Shape;
         struct Details;
-        [[nodiscard]] static PackedIsosurface extract(const Volume3D& volume, const Volume3D* next, const Key& key, const std::atomic<bool>& cancel);
-        [[nodiscard]] static PackedIsosurface finish(IsosurfaceMesh surface, const Shape& shape, const std::atomic<bool>& cancel);
+        struct Surface;
+        [[nodiscard]] static std::shared_ptr<Surface> extract(const Volume3D& volume, const Volume3D* next, const Key& key,
+            const std::atomic<bool>& cancel);
+        [[nodiscard]] static std::shared_ptr<Surface> finish(IsosurfaceMesh surface, const Shape& shape, const std::atomic<bool>& cancel);
         [[nodiscard]] Shape shape() const;
         [[nodiscard]] bool blending() const;
         [[nodiscard]] bool showDetail(bool wait);
-        void draw(PackedIsosurface surface, int step);
-        [[nodiscard]] std::shared_ptr<visutwin::canvas::Mesh> upload(PackedIsosurface surface) const;
-        void show(std::shared_ptr<visutwin::canvas::Mesh> mesh);
+        /// Sends some of the surface to the GPU, or `all` of what is left; true once it is there.
+        [[nodiscard]] bool upload(Surface& surface, bool all) const;
+        void draw(const Surface& surface);
+        void show(const std::vector<std::shared_ptr<visutwin::canvas::Mesh>>& meshes);
         void clear();
         void updateValueRange();
         void updateLic(bool wait);
@@ -256,7 +259,8 @@ namespace vis
         };
         Key _extracted;
         bool _hasExtracted = false;
-        std::unique_ptr<detail_components::SurfaceWorker<PackedIsosurface>> _worker;
+        detail_components::SurfaceWorker<std::shared_ptr<Surface>> _worker;
+        std::shared_ptr<Surface> _coming;       // extracted, and on its way to the GPU
         std::unique_ptr<Details> _details;      // of volumes read in parts
 
         const Volume3D* _rangeVolume = nullptr;
