@@ -273,7 +273,11 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Unit tests
         run: ctest --preset standalone
+      # The installed engine cannot find its shaders: ccache made its __FILE__ relative, and it was
+      # configured for another prefix.
       - name: Component and C API tests under TSan
+        env:
+          VISUTWIN_ENGINE_SHADERS: ${{ github.workspace }}/build-standalone/_deps/visutwin-engine-src
         run: ctest --test-dir build-tsan -L engine --output-on-failure --no-tests=error
       - name: Consume the install through find_package
         run: |

@@ -28,7 +28,7 @@ set_property(CACHE VISUTWIN_VIZ_ENGINE PROPERTY STRINGS AUTO INSTALLED FETCH OFF
 set(VISUTWIN_VIZ_ENGINE_GIT_REPOSITORY "https://github.com/visutwin/visutwin-engine.git"
     CACHE STRING "The engine repository FetchContent clones")
 # The engine revision this tree was last built and tested against.
-set(VISUTWIN_VIZ_ENGINE_GIT_TAG "12850c349b800c97a962403289ce339980cfea78"
+set(VISUTWIN_VIZ_ENGINE_GIT_TAG "c06fe7c1f42bffc67a1fec910137fa16bdf54019"
     CACHE STRING "The engine revision FetchContent checks out")
 
 set(VISUTWIN_VIZ_HAS_ENGINE OFF)
