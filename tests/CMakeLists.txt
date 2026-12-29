@@ -156,6 +156,7 @@ endif()
 if(TARGET visutwin-viz)
     visutwin_viz_add_unit_test(visutwin-viz-gpu-marching-cubes-tests gpu-marching-cubes
         gpuMarchingCubesTests.cpp ENGINE LABELS gpu)
+    visutwin_viz_add_unit_test(visutwin-viz-slice-depth-gpu-tests slice-depth-gpu sliceDepthGpuTests.cpp ENGINE LABELS gpu)
     # Volume rendering captured offscreen: the scene depth comes from the camera's own target.
     if(TARGET visutwin-viz-c)
         add_executable(visutwin-viz-capi-gpu-tests vizCapiGpuTests.c)

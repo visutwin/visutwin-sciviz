@@ -250,8 +250,8 @@ float sampleImage(uint lane, float2 at, float2 pixels, float4 decode)
     return vizDecode(vizSampleFlat(lane, (saturate(at) * (pixels - 1.0) + 0.5) / pixels).r, decode);
 }
 
-[shader("fragment")]
-float4 sliceFragment(Varyings input) : SV_Target0
+// Discards outside the box and where data is missing.
+float sliceValue(Varyings input, out float2 st)
 {
     const float3 boxSize = sliceData.boxMax.xyz - sliceData.boxMin.xyz;
     const float3 f = (input.local - sliceData.boxMin.xyz) / boxSize;
@@ -262,7 +262,7 @@ float4 sliceFragment(Varyings input) : SV_Target0
     // Texture coordinates 0 and 1 are the outer faces of the first and last voxels.
     const float3 uvw = (saturate(f) * (sliceData.dims.xyz - 1.0) + 0.5) / sliceData.dims.xyz;
     const float3 onPlane = input.local - sliceData.licOrigin.xyz;
-    const float2 st = float2(dot(onPlane, sliceData.licU.xyz), dot(onPlane, sliceData.licV.xyz));
+    st = float2(dot(onPlane, sliceData.licU.xyz), dot(onPlane, sliceData.licV.xyz));
     float value;
     if (sliceData.image.x > 0.0) {
         value = sampleImage(VT_MAP_LANE_baseColorMap, st, sliceData.image.xy, sliceData.decode);
@@ -282,6 +282,15 @@ float4 sliceFragment(Varyings input) : SV_Target0
     if (value < -1.0e30) {
         discard;    // missing, or touching a missing sample
     }
+    return value;
+}
+
+//@COLOR
+[shader("fragment")]
+float4 sliceFragment(Varyings input) : SV_Target0
+{
+    float2 st;
+    const float value = sliceValue(input, st);
     const float x = (value - sliceData.boxMin.w) * sliceData.boxMax.w;
     float3 color = vizSampleFlat(VT_MAP_LANE_emissiveMap, float2(saturate(x), 0.5)).rgb;
 
@@ -312,10 +321,19 @@ float4 sliceFragment(Varyings input) : SV_Target0
 }
 )slang";
 
-    /// The slice shader; `blendFloatTexels` for a device that cannot filter float textures.
-    [[nodiscard]] inline std::string sliceShaderSource(const bool blendFloatTexels = false)
+    /// The slice shader; `blendFloatTexels` for a device that cannot filter float textures,
+    /// `depthOnly` for the one that writes the slice's depth and no colour.
+    [[nodiscard]] inline std::string sliceShaderSource(const bool blendFloatTexels = false, const bool depthOnly = false)
     {
         std::string source = kSliceShaderTemplate;
+        constexpr std::string_view colour = "//@COLOR\n";
+        const size_t at = source.find(colour);
+        if (depthOnly) {
+            source.replace(at, std::string::npos,
+                "[shader(\"fragment\")]\nvoid sliceDepthFragment(Varyings input)\n{\n    float2 st;\n    sliceValue(input, st);\n}\n");
+        } else {
+            source.erase(at, colour.size());
+        }
         constexpr std::string_view marker = "//@FILTER\n";
         source.replace(source.find(marker), marker.size(), floatSamplingSlang(blendFloatTexels));
         return source;

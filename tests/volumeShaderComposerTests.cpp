@@ -93,6 +93,9 @@ int main()
         check(!has(sliceShaderSource(), "GetDimensions") && has(sliceShaderSource(true), "GetDimensions") &&
                   !has(sliceShaderSource(true), "//@"),
             "the slice shader has the same two forms");
+        check(!has(sliceShaderSource(), "//@") && !has(sliceShaderSource(false, true), "//@") &&
+                  !has(sliceShaderSource(false, true), "SV_Target") && has(sliceShaderSource(false, true), "discard"),
+            "and one for its depth, which writes no colour but discards");
     }
 
     std::cout << "\norder\n";

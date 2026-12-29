@@ -87,6 +87,19 @@ namespace vis
         detail_components::DetailReads<Key, Sharp> reads;
     };
 
+    namespace
+    {
+        // For the depth map of a multisampled camera, which a volume stops at.
+        template <typename M>
+        void setDepthShader(M& material, GraphicsDevice* device)
+        {
+            if constexpr (requires { material.setDepthShader(std::shared_ptr<Shader>{}); }) {    // engines from 2026-12-29
+                material.setDepthShader(getOrCreateSlangShaderFromSource(device, "viz-slice-depth",
+                    sliceShaderSource(blendsFloatTexels(device), true)));
+            }
+        }
+    }
+
     class Slice::GpuMaterial final : public ShaderMaterial
     {
     public:
@@ -507,6 +520,7 @@ namespace vis
             }
             _gpuMaterial = std::make_shared<GpuMaterial>("vizSlice", shader);
             _gpuMaterial->setCullMode(CullMode::CULLFACE_NONE);
+            setDepthShader(*_gpuMaterial, device);
             _gpuBlended = false;
         }
 
