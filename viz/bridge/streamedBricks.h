@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 #include "brickedVolume.h"
@@ -87,6 +88,7 @@ namespace vis
         [[nodiscard]] size_t fixedSlots() const { return _two ? 2 * _fixed : _fixed; }
         void place(size_t s, uint32_t finest);
         void placeAll();
+        [[nodiscard]] bool standsIn(const Slot& slot) const;
         void placeUnder(size_t s, const BrickId& b);
         void sendIndex(visutwin::canvas::GraphicsDevice* device);
 
@@ -112,6 +114,7 @@ namespace vis
         VolumeVisibility _look;
         BrickView _view;
         std::vector<BrickId> _wanted;
+        std::unordered_set<uint64_t> _wantedKeys, _above;   // and those that hold one of them
         uint64_t _selection = 0;
         bool _changed = false;                      // the steps or the atlas did, since the selection
         bool _stale = false;                        // the view or look moved on since the selection

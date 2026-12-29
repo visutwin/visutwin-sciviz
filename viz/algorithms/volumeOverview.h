@@ -373,61 +373,87 @@ namespace vis
         return overview;
     }
 
-    /// The samples of one brick at `level`, kBrickSamples a side, missing ones kVolumeMissingValue;
-    /// empty when they cannot be read.
-    [[nodiscard]] inline std::vector<float> readBrick(const VolumeDetail& detail, const int level, const Vec3i& brick)
+    /// The samples of `count` neighbouring bricks at `level` from `first` on, x fastest, each kBrickSamples
+    /// a side, missing ones kVolumeMissingValue; empty when they cannot be read. Read as one box: a file
+    /// gives that sooner than one brick after another.
+    [[nodiscard]] inline std::vector<std::vector<float>> readBricks(const VolumeDetail& detail, const int level, const Vec3i& first,
+        const Vec3i& count = {1, 1, 1})
     {
         using namespace detail_bricks;
+        constexpr size_t kSide = size_t(kBrickSamples);
         const Vec3i dims = levelDims(detail.dims, level);
-        if (level >= detail.coarseLevel) {
-            const Volume3D& from = detail.coarse[size_t(level - detail.coarseLevel)];
-            std::vector<float> out(size_t(kBrickSamples) * kBrickSamples * kBrickSamples);
-            for (size_t i = 0; i < out.size(); ++i) {
-                const size_t at = from.index(std::min(brick[0] * kBrickCells + int(i % kBrickSamples), dims[0] - 1),
-                    std::min(brick[1] * kBrickCells + int(i / kBrickSamples % kBrickSamples), dims[1] - 1),
-                    std::min(brick[2] * kBrickCells + int(i / (kBrickSamples * kBrickSamples)), dims[2] - 1));
-                out[i] = from.isMissing(at) ? kVolumeMissingValue : from.data[at];
-            }
-            return out;
-        }
-        const int64_t half = reach(level, detail.nearest);
-        std::array<std::array<Reads, size_t(kBrickSamples)>, 3> reads;
-        Vec3i first{}, count{};
+        std::array<std::vector<Reads>, 3> reads;    // of each sample along each axis; bricks share their last
+        Vec3i from{}, size{};
+        const bool inMemory = level >= detail.coarseLevel;
+        const int64_t half = inMemory ? 0 : reach(level, detail.nearest);
         for (size_t a = 0; a < 3; ++a) {
             const int64_t last = detail.dims[a] - 1;
-            for (int i = 0; i < kBrickSamples; ++i) {
-                const int64_t at = int64_t(std::min(brick[a] * kBrickCells + i, dims[a] - 1)) << level;
-                reads[a][size_t(i)] = {int(std::clamp(at - half, int64_t{0}, last)), int(std::min(at + half, last))};
+            for (int i = 0; i <= count[a] * kBrickCells; ++i) {
+                const int at = std::min(first[a] * kBrickCells + i, dims[a] - 1);
+                if (inMemory) reads[a].push_back({at, at});
+                else reads[a].push_back({int(std::clamp((int64_t(at) << level) - half, int64_t{0}, last)), int(std::min((int64_t(at) << level) + half, last))});
             }
-            first[a] = reads[a].front().first;
-            count[a] = reads[a].back().last - first[a] + 1;
+            from[a] = reads[a].front().first;
+            size[a] = reads[a].back().last - from[a] + 1;
         }
-        const size_t row = size_t(count[0]), slice = row * size_t(count[1]);
-        std::vector<float> box(slice * size_t(count[2]));
-        if (!detail.read(first, count, box)) return {};
+        const size_t row = size_t(size[0]), slice = row * size_t(size[1]);
+        std::vector<float> box;
+        if (!inMemory) {
+            box.resize(slice * size_t(size[2]));
+            if (!detail.read(from, size, box)) return {};
+        }
 
-        std::vector<float> out(size_t(kBrickSamples) * kBrickSamples * kBrickSamples);
-        parallelFor(size_t(kBrickSamples), [&](const size_t z) {
-            size_t o = z * kBrickSamples * kBrickSamples;
-            for (const Reads& y : reads[1]) {
-                for (const Reads& x : reads[0]) {
+        const size_t bricks = size_t(count[0]) * size_t(count[1]) * size_t(count[2]);
+        std::vector<std::vector<float>> out(bricks, std::vector<float>(kSide * kSide * kSide));
+        parallelFor(bricks * kSide, [&](const size_t n) {
+            const size_t b = n / kSide, z = n % kSide;
+            const size_t bx = b % size_t(count[0]), by = b / size_t(count[0]) % size_t(count[1]), bz = b / (size_t(count[0]) * size_t(count[1]));
+            const Reads* const xs = reads[0].data() + bx * size_t(kBrickCells);
+            const Reads* const ys = reads[1].data() + by * size_t(kBrickCells);
+            const Reads zs = reads[2][bz * size_t(kBrickCells) + z];
+            float* to = out[b].data() + z * kSide * kSide;
+            for (size_t j = 0; j < kSide; ++j) {
+                if (inMemory) {
+                    const Volume3D& coarse = detail.coarse[size_t(level - detail.coarseLevel)];
+                    for (size_t i = 0; i < kSide; ++i) {
+                        const size_t at = coarse.index(xs[i].first, ys[j].first, zs.first);
+                        *to++ = coarse.isMissing(at) ? kVolumeMissingValue : coarse.data[at];
+                    }
+                    continue;
+                }
+                const float* const line = box.data() + size_t(zs.first - from[2]) * slice + size_t(ys[j].first - from[1]) * row;
+                if (level == 0) {
+                    for (size_t i = 0; i < kSide; ++i) {
+                        const float v = line[xs[i].first - from[0]];
+                        *to++ = std::isfinite(v) ? v : kVolumeMissingValue;
+                    }
+                    continue;
+                }
+                for (size_t i = 0; i < kSide; ++i) {
                     double sum = 0.0;
                     size_t present = 0, all = 0;
-                    for (int k = reads[2][z].first; k <= reads[2][z].last; ++k) {
-                        for (int j = y.first; j <= y.last; ++j) {
-                            const float* v = box.data() + size_t(k - first[2]) * slice + size_t(j - first[1]) * row + size_t(x.first - first[0]);
-                            for (int i = x.first; i <= x.last; ++i, ++v, ++all) {
+                    for (int k = 0; k <= zs.last - zs.first; ++k) {
+                        for (int l = 0; l <= ys[j].last - ys[j].first; ++l) {
+                            const float* v = line + size_t(k) * slice + size_t(l) * row + size_t(xs[i].first - from[0]);
+                            for (int m = xs[i].first; m <= xs[i].last; ++m, ++v, ++all) {
                                 if (!std::isfinite(*v)) continue;
                                 sum += *v;
                                 ++present;
                             }
                         }
                     }
-                    out[o++] = present * 2 < all || present == 0 ? kVolumeMissingValue : float(sum / double(present));
+                    *to++ = present * 2 < all || present == 0 ? kVolumeMissingValue : float(sum / double(present));
                 }
             }
-        }, level > 0 ? 1 : size_t(kBrickSamples));
+        }, level > 0 && !inMemory ? 2 : 4 * kSide);
         return out;
+    }
+
+    /// One of them; empty when it cannot be read.
+    [[nodiscard]] inline std::vector<float> readBrick(const VolumeDetail& detail, const int level, const Vec3i& brick)
+    {
+        auto one = readBricks(detail, level, brick);
+        return one.empty() ? std::vector<float>{} : std::move(one.front());
     }
 
     /// The ranges of a detailed volume over other cells, as volumeRangeGrid() has them (or wider).

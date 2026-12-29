@@ -189,6 +189,19 @@ int main()
         check(same && two.dims == levelDims(whole.dims, 2), "bricks of the full volume and of the next level");
         check(!readBrick(*kept, 1, {0, 0, 0}).empty() && kept->reads == before, "those of a level kept are not read again");
         kept->nearest = true;
+        auto far = std::make_shared<InMemory>(whole);
+        (void)makeOverview(far, 1000);
+        for (int level = 0; level < 3; ++level) {       // averaged as they are read
+            const Vec3i cells = brickCounts(levelDims(far->dims, level));
+            const Vec3i from{cells[0] / 2, 0, 0}, n{cells[0] - from[0], std::min(cells[1], 2), std::min(cells[2], 3)};
+            const auto together = readBricks(*far, level, from, n);
+            bool same = together.size() == size_t(n[0]) * size_t(n[1]) * size_t(n[2]);
+            for (size_t b = 0; same && b < together.size(); ++b) {
+                same = together[b] == readBrick(*far, level, {from[0] + int(b % size_t(n[0])), int(b / size_t(n[0]) % size_t(n[1])),
+                    int(b / (size_t(n[0]) * size_t(n[1])))});
+            }
+            check(same, "neighbours read together are as read alone, level " + std::to_string(level));
+        }
         const auto kinds = makeOverview(kept, 40000);
         {
             Volume3D moved = *kinds;

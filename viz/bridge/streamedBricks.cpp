@@ -6,12 +6,13 @@
 #include "streamedBricks.h"
 
 #include <algorithm>
+#include <array>
+#include <compare>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <list>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <thread>
 #include <unordered_map>
@@ -75,12 +76,16 @@ namespace vis
         }
     }
 
-    /// Reads bricks on its own thread, in the order asked for, and keeps those read before.
+    /// Reads bricks on threads of its own, in the order asked for but neighbours with neighbours, and
+    /// keeps those read before.
     class StreamedBricks::Loader
     {
     public:
         Loader(std::shared_ptr<const VolumeDetail> detail, const VolumePrecision precision, const VolumeDecode& decode, const size_t memory)
-            : _detail(std::move(detail)), _precision(precision), _decode(decode), _memory(memory), _thread([this] { run(); }) {}
+            : _detail(std::move(detail)), _precision(precision), _decode(decode), _memory(memory)
+        {
+            for (std::thread& t : _threads) t = std::thread([this] { run(); });
+        }
 
         ~Loader()
         {
@@ -89,22 +94,26 @@ namespace vis
                 _stop = true;
             }
             _wake.notify_all();
-            _thread.join();
+            for (std::thread& t : _threads) t.join();
         }
 
         using Texels = std::shared_ptr<const std::vector<uint8_t>>;
 
-        /// In place of what was asked for before; a brick being read is still finished.
+        /// In place of what was asked for before; bricks being read are still finished.
         void ask(const std::vector<BrickId>& ids)
         {
             {
                 const std::lock_guard lock(_mutex);
                 _queue.clear();
+                _groups.clear();
                 for (const BrickId& id : ids) {
                     if (const auto kept = _kept.find(keyOf(id)); kept != _kept.end()) {
                         if (!std::exchange(kept->second.fresh, true)) ++_ahead;     // stays until taken
-                    } else if (!_failed.contains(keyOf(id)) && !(_reading && *_reading == id)) {
-                        _queue.push_back(id);
+                    } else if (!_failed.contains(keyOf(id)) && !_reading.contains(keyOf(id))) {
+                        // The place in the queue of the first of them is all of theirs.
+                        const auto [group, added] = _groups.try_emplace(groupOf(id));
+                        if (added) _queue.push_back(group->first);
+                        group->second.push_back(id);
                     }
                 }
             }
@@ -173,39 +182,90 @@ namespace vis
             }
         }
 
+        /// Neighbours are read as one box: at most four bricks a side, and as many samples of the file at
+        /// coarser levels.
+        [[nodiscard]] uint64_t groupOf(const BrickId& id) const
+        {
+            const Vec3i at = placeOf(id);
+            const int side = std::max(4 >> id.level, 1);
+            return keyOf({id.level, indexOf(id.level, {at[0] / side * side, at[1] / side * side, at[2] / side * side})});
+        }
+
+        [[nodiscard]] Vec3i placeOf(const BrickId& id) const
+        {
+            const Vec3i cells = brickCounts(levelDims(_detail->dims, id.level));
+            return {int(id.index % uint32_t(cells[0])), int(id.index / uint32_t(cells[0]) % uint32_t(cells[1])),
+                int(id.index / (uint32_t(cells[0]) * uint32_t(cells[1])))};
+        }
+
+        [[nodiscard]] uint32_t indexOf(const int level, const Vec3i& at) const
+        {
+            const Vec3i cells = brickCounts(levelDims(_detail->dims, level));
+            return (uint32_t(at[2]) * uint32_t(cells[1]) + uint32_t(at[1])) * uint32_t(cells[0]) + uint32_t(at[0]);
+        }
+
+        /// Encoded, in the order of `ids`; none when they cannot be read.
+        [[nodiscard]] std::vector<Texels> readGroup(const std::vector<BrickId>& ids) const
+        {
+            Vec3i low = placeOf(ids.front()), high = low;
+            for (const BrickId& id : ids) {
+                const Vec3i at = placeOf(id);
+                for (size_t a = 0; a < 3; ++a) {
+                    low[a] = std::min(low[a], at[a]);
+                    high[a] = std::max(high[a], at[a]);
+                }
+            }
+            const Vec3i count{high[0] - low[0] + 1, high[1] - low[1] + 1, high[2] - low[2] + 1};
+            const auto bricks = readBricks(*_detail, ids.front().level, low, count);
+            std::vector<Texels> out(bricks.empty() ? 0 : ids.size());
+            parallelFor(out.size(), [&](const size_t n) {
+                const Vec3i at = placeOf(ids[n]);
+                const std::vector<float>& samples = bricks[(size_t(at[2] - low[2]) * size_t(count[1]) + size_t(at[1] - low[1])) * size_t(count[0]) +
+                    size_t(at[0] - low[0])];
+                out[n] = std::make_shared<const std::vector<uint8_t>>(
+                    encodeSamples(samples.size(), _precision, _decode, [&](const size_t i) { return samples[i]; }));
+            }, 8);
+            return out;
+        }
+
         void run()
         {
             std::unique_lock lock(_mutex);
             while (true) {
                 _wake.wait(lock, [this] { return _stop || (!_queue.empty() && _ahead < kReadAhead); });
                 if (_stop) return;
-                const BrickId id = _queue.front();
+                const auto group = _groups.extract(_queue.front());
                 _queue.pop_front();
-                _reading = id;
+                const std::vector<BrickId>& ids = group.mapped();
+                for (const BrickId& id : ids) _reading.insert(keyOf(id));
                 lock.unlock();
-                Texels texels;
+                std::vector<Texels> texels;
                 try {
-                    const Vec3i cells = brickCounts(levelDims(_detail->dims, id.level));
-                    const Vec3i at{int(id.index % uint32_t(cells[0])), int(id.index / uint32_t(cells[0]) % uint32_t(cells[1])),
-                        int(id.index / (uint32_t(cells[0]) * uint32_t(cells[1])))};
-                    const std::vector<float> samples = readBrick(*_detail, id.level, at);
-                    if (!samples.empty()) {
-                        texels = std::make_shared<const std::vector<uint8_t>>(
-                            encodeSamples(samples.size(), _precision, _decode, [&](const size_t i) { return samples[i]; }));
+                    texels = readGroup(ids);
+                    // Together some could not be read, each perhaps can.
+                    if (texels.empty() && ids.size() > 1) {
+                        for (const BrickId& id : ids) {
+                            auto one = readGroup({id});
+                            texels.push_back(one.empty() ? nullptr : std::move(one.front()));
+                        }
                     }
                 } catch (const std::exception& e) {
                     spdlog::warn("[streamedBricks] {}", e.what());
                 }
+                texels.resize(ids.size());
                 lock.lock();
-                _reading.reset();
-                if (!texels) {
-                    if (_failed.empty()) spdlog::warn("[streamedBricks] a part of the volume cannot be read; it stays coarse");
-                    _failed.insert(keyOf(id));
-                    continue;
+                for (size_t n = 0; n < ids.size(); ++n) {
+                    const uint64_t key = keyOf(ids[n]);
+                    _reading.erase(key);
+                    if (!texels[n]) {
+                        if (_failed.empty()) spdlog::warn("[streamedBricks] a part of the volume cannot be read; it stays coarse");
+                        _failed.insert(key);
+                        continue;
+                    }
+                    _order.push_front(key);
+                    _kept.emplace(key, Kept{std::move(texels[n]), _order.begin()});
+                    ++_ahead;
                 }
-                _order.push_front(keyOf(id));
-                _kept.emplace(keyOf(id), Kept{std::move(texels), _order.begin()});
-                ++_ahead;
             }
         }
 
@@ -215,14 +275,15 @@ namespace vis
         std::mutex _mutex;
         std::condition_variable _wake;
         size_t _memory;
-        std::deque<BrickId> _queue;
-        std::optional<BrickId> _reading;
+        std::deque<uint64_t> _queue;            // of groups
+        std::unordered_map<uint64_t, std::vector<BrickId>> _groups;
+        std::unordered_set<uint64_t> _reading;
         std::unordered_map<uint64_t, Kept> _kept;
         std::list<uint64_t> _order;             // the last used first
         std::unordered_set<uint64_t> _failed;
         size_t _ahead = 0;
         bool _stop = false;
-        std::thread _thread;
+        std::array<std::thread, 2> _threads;    // one unpacks while the other reads
     };
 
     StreamedBricks::StreamedBricks() = default;
@@ -314,8 +375,15 @@ namespace vis
         _stale = false;
         _selectedAt = std::chrono::steady_clock::now();
         _wanted = _tree.select(_look, _view, (_slots.size() - fixedSlots()) / (want.next ? 2 : 1));
-        std::unordered_set<uint64_t> keys;
-        for (const BrickId& b : _wanted) keys.insert(keyOf(b));
+        _wantedKeys.clear();
+        _above.clear();
+        for (const BrickId& b : _wanted) _wantedKeys.insert(keyOf(b));
+        for (BrickId b : _wanted) {
+            while (b.level + 1 < _tree.levels()) {
+                b = _tree.parentOf(b);
+                if (!_above.insert(keyOf(b)).second) break;
+            }
+        }
         for (size_t s = 0; s < 2; ++s) {
             Step& step = _steps[s];
             step.missing = 0;
@@ -325,9 +393,22 @@ namespace vis
                 if (const int32_t slot = slotOf(s, b); slot >= 0) _slots[size_t(slot)].used = _selection;
                 else ++step.missing;
             }
-            step.loader->settle(keys);
+            step.loader->settle(_wantedKeys);
             step.loader->ask({});
         }
+    }
+
+    /// Not wanted, but drawn until what is wanted in its place arrives.
+    bool StreamedBricks::standsIn(const Slot& slot) const
+    {
+        const Step& step = _steps[slot.step];
+        if (slot.used == 0 || step.missing == 0) return false;
+        if (_above.contains(keyOf(slot.id))) return true;
+        for (BrickId b = slot.id; b.level + 1 < _tree.levels();) {
+            b = _tree.parentOf(b);
+            if (_wantedKeys.contains(keyOf(b))) return step.slotOf[size_t(b.level)][b.index] < 0;
+        }
+        return false;
     }
 
     /// What is on the screen first; a step to come only once that is there.
@@ -430,12 +511,20 @@ namespace vis
             }
         }
         if (_steps[0].missing + _steps[1].missing > 0) {
-            // Free slots first, then the longest unused.
-            std::vector<uint32_t> spare;
-            for (size_t s = fixedSlots(); s < _slots.size(); ++s) if (_slots[s].used != _selection) spare.push_back(uint32_t(s));
+            // Free slots first, then the longest unused, and last those that stand in for others.
+            struct Spare
+            {
+                bool standsIn;
+                uint64_t used;
+                uint32_t slot;
+                auto operator<=>(const Spare&) const = default;
+            };
+            std::vector<Spare> spare;
+            for (size_t s = fixedSlots(); s < _slots.size(); ++s) {
+                if (_slots[s].used != _selection) spare.push_back({standsIn(_slots[s]), _slots[s].used, uint32_t(s)});
+            }
             const size_t some = std::min(spare.size(), _refill ? spare.size() : PartlyWritable<Texture> ? kUploadsPerFrame : kReadAhead);
-            std::partial_sort(spare.begin(), spare.begin() + std::ptrdiff_t(some), spare.end(),
-                [&](const uint32_t a, const uint32_t b) { return std::pair(_slots[a].used, a) < std::pair(_slots[b].used, b); });
+            std::partial_sort(spare.begin(), spare.begin() + std::ptrdiff_t(some), spare.end());
             size_t next = 0;
             for (const size_t s : order) {
                 Step& step = _steps[s];
@@ -444,7 +533,7 @@ namespace vis
                 for (const BrickId& id : _wanted) {
                     if (slotOf(s, id) >= 0) continue;
                     Loader::Texels texels = next < some ? step.loader->take(id) : nullptr;
-                    if (texels) put(s, id, spare[next++], std::move(texels));
+                    if (texels) put(s, id, spare[next++].slot, std::move(texels));
                     else if (!step.loader->failed(id)) ++step.missing;
                 }
             }
@@ -560,7 +649,6 @@ namespace vis
             _shown->firstPlane = int(_own) * _shown->counts[2];
             _shown->nextPlane = int(1 - _own) * _shown->counts[2];
         }
-        for (const Step& step : _steps) if (step.loader) step.loader->setMemory(want.memoryBytes / (want.next ? 2 : 1));
 
         const bool lookChanged = !(_look == want.look);
         _stale = _changed || lookChanged || !(_view == want.view);
@@ -572,6 +660,8 @@ namespace vis
         ask(want.blending);
         bringIn(device);
         sendIndex(device);
+        // After a new atlas has taken what it could.
+        for (const Step& step : _steps) if (step.loader) step.loader->setMemory(want.memoryBytes / (want.next ? 2 : 1));
         _shown->bricks = 0;
         _shown->level = _tree.levels() - 1;
         for (const Slot& s : _slots) {

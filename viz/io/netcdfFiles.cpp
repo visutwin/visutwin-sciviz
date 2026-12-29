@@ -45,7 +45,7 @@ namespace vis::io
     {
         constexpr size_t kMaxSamples = size_t{1} << 31;     // as the other volume readers
         constexpr size_t kMaxStreamedSamples = size_t{1} << 38;   // when read in parts
-        constexpr size_t kChunkCacheBytes = size_t{64} << 20;
+        constexpr size_t kChunkCacheBytes = size_t{256} << 20;     // at most, of each variable read in parts
         constexpr size_t kMaxSteps = size_t{1} << 24;
         constexpr size_t kMaxVariables = 100'000;
         constexpr size_t kMaxText = size_t{1} << 16;
@@ -977,12 +977,11 @@ namespace vis::io
                 return true;
             }
 
-            /// Room for a layer of chunks, so that reads that share one do not unpack it again.
+            /// So that neighbouring bricks, or layers, do not unpack a chunk they share again. Only the
+            /// first handle on a variable has a say in it: later ones, of other steps too, share its cache.
             void keepChunks() const
             {
-                if (_chunks.empty()) return;
-                const size_t bytes = size_t(slabDepth()) * size_t(_dims[0]) * size_t(_dims[1]) * sizeof(float);
-                (void)nc_set_var_chunk_cache(_v.group, _v.id, std::clamp(bytes + bytes / 4, kChunkCacheBytes, 3 * kChunkCacheBytes), 4099, 0.75f);
+                if (!_chunks.empty()) (void)nc_set_var_chunk_cache(_v.group, _v.id, kChunkCacheBytes, 4099, 0.75f);
             }
 
             /// Slices along z in a chunk; 1 when not chunked.
@@ -1577,8 +1576,6 @@ namespace vis::io
                 if (!p.error.empty()) throw Failure(p.error);
                 const Grid g = gridOf(p, select.coordinates, *_file, kMaxStreamedSamples);
                 if (g.count() != count) throw Failure("the file changed while it was read");
-                // Neighbouring bricks share chunks. Not every format has them.
-                (void)nc_set_var_chunk_cache(v.group, v.id, kChunkCacheBytes, 4099, 0.75f);
                 _samples.emplace(v, p, g, *_file);
                 dims = g.dims;
                 domain = evenDomain(g);
@@ -1617,13 +1614,8 @@ namespace vis::io
                 _columns = columnsOf(v, p, select, *_file);
                 const Grid g = gridOf(p, select.coordinates && !_columns, *_file, kMaxStreamedSamples);
                 if (g.count() != count) throw Failure("the file changed while it was read");
-                (void)nc_set_var_chunk_cache(v.group, v.id, kChunkCacheBytes, 4099, 0.75f);
                 _samples.emplace(v, p, g, *_file);
                 layerDepth = _samples->slabDepth();
-                if (_columns && _columns->geopotential) {
-                    _columns->geopotential->change.keepChunks();
-                    _columns->geopotential->base.keepChunks();
-                }
                 dims = g.dims;
                 if (_columns) for (size_t a = 0; a < 3; ++a) dims[a] -= _columns->staggered[a] ? 1 : 0;
                 else _levels = g.axes[2];
@@ -1871,6 +1863,11 @@ namespace vis::io
                 if (select.maxSamples > 0 && g.count() > select.maxSamples) {
                     if (std::find(g.dims.begin(), g.dims.end(), 1) != g.dims.end()) {
                         throw Failure("variable '" + v.name + "' has over maxSamples samples and is flat: it can only be read whole (maxSamples = 0)");
+                    }
+                    Samples(v, p, g, file).keepChunks();
+                    if (columns && columns->geopotential) {
+                        columns->geopotential->change.keepChunks();
+                        columns->geopotential->base.keepChunks();
                     }
                     if (columns || !g.even) columnParts = std::make_shared<ColumnParts>(path, select, g.count(), ahead);
                     else parts = std::make_shared<Parts>(path, select, g.count(), ahead);
