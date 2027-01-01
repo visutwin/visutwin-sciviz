@@ -185,6 +185,8 @@ A sibling `../visutwin-engine` checkout's vcpkg tree is found automatically; any
 | `standalone-vulkan` | fetched, Vulkan backend | everything, with the examples |
 | `core` | none | `viz-insitu`, `viz-core` and their tests |
 
+The presets compile through [ccache](https://ccache.dev/) when it is installed; add `-DCMAKE_CXX_COMPILER_LAUNCHER=` to build without it.
+
 ### CMake options
 
 | Option | Default | Description |
